@@ -43,7 +43,7 @@ def file_name(serial: str) -> str:
     clean = re.sub(r"[^A-Za-z0-9._-]", "_", serial)
     if clean == serial:
         return serial + ".json"
-    return "%s-%s.json" % (clean, hashlib.sha1(serial.encode("utf-8")).hexdigest()[:8])
+    return "%s-%s.json" % (clean, hashlib.sha1(serial.encode("utf-8", "backslashreplace")).hexdigest()[:8])
 
 
 class Journal:
@@ -52,16 +52,33 @@ class Journal:
         self.folder = Path(folder) if folder else default_folder()
         self.file = self.folder / file_name(serial)
         # Before the name was cleaned the file used the raw serial: a leftover there is still read
-        # and restored, and removed once the new file takes over (leftovers are never lost).
-        self.old_file = self.folder / f"{serial}.json"
+        # and restored, and removed once its entries are saved in the new file (leftovers are never
+        # lost). The old name is used only when it stays inside the folder (no path in the serial).
+        self.old_file = self._old_file(serial)
         self.entries = self.load()
 
+    def _old_file(self, serial: str) -> Path:
+        old = self.folder / f"{serial}.json"
+        if any(c in serial for c in ("/", "\\", os.sep)) or os.path.isabs(serial) or old.parent != self.folder:
+            return self.file
+        try:
+            os.fsencode(old)
+        except UnicodeError:  # a lone surrogate: no such file name could ever have been written
+            return self.file
+        return old
+
     def load(self) -> List[Entry]:
-        source = self.file
+        entries = self._read(self.file)
+        if self.old_file != self.file:
+            # Both files can exist (an older build wrote the old name after a newer one wrote the
+            # new): merge, new entries first, old ones whose key is not there yet.
+            known = {e.key for e in entries}
+            entries += [e for e in self._read(self.old_file) if e.key not in known]
+        return entries
+
+    def _read(self, source: Path) -> List[Entry]:
         if not self._exists(source):
-            source = self.old_file
-            if source == self.file or not self._exists(source):
-                return []
+            return []
         return [Entry(**e) for e in json.loads(source.read_text())["entries"]]
 
     @staticmethod
