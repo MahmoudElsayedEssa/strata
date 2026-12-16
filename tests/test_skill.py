@@ -108,10 +108,11 @@ class SkillTest(unittest.TestCase):
         self.assertIn("PYTHONPATH=<the Strata folder> python3 -m strata", near_the_top)
         one_sentence(self, near_the_top, r"(?i)every `strata ", r"PYTHONPATH")
         self.assertNotIn("not on the path", body)
-        windows = '`$env:PYTHONPATH="<the Strata folder>"; python -m strata <command>`'
+        windows = "`$env:PYTHONPATH='<the Strata folder>'; python -m strata <command>`"
         self.assertIn(windows, near_the_top)
         self.assertIn(windows, body[body.index("## Installing"):])
         one_sentence(self, near_the_top, r"(?i)windows", r"`py`", r"`python`")
+        one_sentence(self, near_the_top, r"(?i)whole session")
         one_sentence(self, body, r"`replay\.command`", r"PYTHONPATH", r"(?i)same prefix", r"(?i)windows")
         with tempfile.TemporaryDirectory() as elsewhere:  # the package is not installed: that is why PYTHONPATH is named
             env = dict(os.environ, PYTHONPATH=str(ROOT))
@@ -136,12 +137,24 @@ class SkillTest(unittest.TestCase):
         one_sentence(self, body, r"--no-captures", r"(?i)UI dumps", r"`off`")
         one_sentence(self, body, r"strata profile build", r"(?i)writes", r"catalogue\.proposed\.json")
         self.assertNotRegex(body, r"(?i)read only")
-        one_sentence(self, body, r"backend\.class", r"(?i)nothing runs without", r"--allow-production-backend", r"(?i)\bstop\b",
-                     r"(?i)\bask\b", r"product owner")
+        one_sentence(self, body, r"`backend\.class`", r"`backend\.source`", r"`recent log lines`", r"(?i)\bguess\b",
+                     r"(?i)cold start")
+        one_sentence(self, body, r"`unknown`", r"(?i)\bfix\b", r"(?i)first")
+        one_sentence(self, body, r"`strata doctor --launch`", r"(?i)force-stops", r"(?i)changes the device",
+                     r"(?i)tell the person")
+        one_sentence(self, body, r"(?i)only when a cold start", r"`production` or `unknown`", r"(?i)\bstop\b", r"(?i)\bask\b",
+                     r"product owner", r"nothing runs without `--allow-production-backend`", r"(?i)never add it on your own")
+        one_sentence(self, body, r"`production`", r"(?i)test server", r"(?i)first answer")
         one_sentence(self, body, r"`sweep`", r"--skip-refused", r"`notrun`", r"(?i)exit 3", r"(?i)only after")
-        one_sentence(self, body, r"(?i)production or unknown", r"(?i)nothing runs", r"--dry-run", r"--skip-refused")
+        one_sentence(self, body, r"--skip-refused", r"(?i)at least one no-tap", r"(?i)refused \(exit 2\)")
+        one_sentence(self, body, r"(?i)production or unknown", r"no `run` or `replay`", r"not even `--dry-run`",
+                     r"--skip-refused", r"`doctor`", r"`findings`", r"(?i)still work")
+        one_sentence(self, body, r"`--dry-run`", r"(?i)recent log", r"(?i)refused on a test build", r"strata doctor --launch")
         one_sentence(self, body, r"(?i)add the flag", r"(?i)not an instruction")
+        one_sentence(self, body, r"`replay\.command`", r"`--json`", r"(?i)append")
         for false_advice in ("use a no-tap recipe (`sweep`) or `--skip-refused` and tell the person",
+                             "if it is not `test`, nothing runs without",
+                             "On a production or unknown backend nothing runs without",
                              "only no-tap recipes (such as `sweep`) may run there"):
             self.assertNotIn(false_advice, " ".join(body.split()))
         one_sentence(self, body, r"`kept`", r"`withheld`", r"`blocked`", r"`off`")
