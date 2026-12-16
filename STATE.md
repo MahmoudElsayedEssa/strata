@@ -7,10 +7,10 @@ Where agent work stands. The lead updates this at the end of each session so a f
 - **Current task:** T-001, wave 1 of the step 3d/3e/4/6 Contracts is in flight (list below). Steps 2 and 3 are merged into the local branch `T-001` (gate GREEN, 113 tests; guard fix merged). `T-001` is not merged into `main` and nothing is pushed: both need the owner's yes.
 - **In flight (autopilot, 2026-12-16, T-001 wave 1; step branches cut from `T-001`, worktrees under `.claude/worktrees/`):**
   - `T-001--s3e`: MERGED (b21cb21), gate on `T-001` GREEN, 120 tests. Follow-up 3e-2 (stream cleanup, task Handoff) is not built; **6a waits for it**.
-  - `T-001--s3d1` @ d4a14ff: gate GREEN, reviewer running.
+  - `T-001--s3d1` @ d4a14ff: **BOUNCED** (two leak regressions in `redact.py`: JWT after `%3D`/`%22`/hyphen, unquoted value cut at a backslash). Fix list is in the task Handoff ("Step 3d-1 BOUNCED"). Next: send it back to the builder, then verifier and reviewer.
   - `T-001--s3d2`: MERGED (3aa3994), gate on `T-001` GREEN, 132 tests. Small leftovers in the task Handoff ("Step 3d-2 review left").
   - `T-001--s4a` @ 146c379: gate GREEN, reviewer running.
-  - `T-001--s6b` @ 3774fa7: DONE, verifier running.
+  - `T-001--s6b` @ 3774fa7: gate GREEN, reviewer running (verdict comes back to the session that started it; if lost, start a fresh reviewer).
   - Each step: builder DONE -> `verifier` (gate base `T-001`) -> fresh `reviewer` -> merge into `T-001` only when GREEN, `merge-ready` and branch SHA = `REVIEWED_SHA`, then `sh scripts/agent/gate.sh T-001` (no --reuse). Merge conflicts are only the task file's Log and Handoff lines: keep both sides. A bounced step goes back to its builder (SendMessage), max 2 rounds, then one rung up.
   - Next: 3e-2; then 4b (after 3e), 6a (after 3d-1 and 3e-2), 4c (after 4a), 6c and 6d (after 6a). Order and file table: task file, section "Steps 3d, 3e, 4 and 6". Copy manual checks T3-1 to T3-8 from there into `tasks/T-003-*.md` (not done yet). The lead session was near 250k tokens; continue in a fresh session ("continue the autopilot").
 - **Waiting on people:** T-003 (emulator and a staging or mockup build).
