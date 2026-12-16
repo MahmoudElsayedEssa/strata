@@ -155,6 +155,37 @@ class BurstTests(unittest.TestCase):
         self.assertEqual(len(inputs(script)), 25)
         self.assertRegex(events.make_burst(1, {}, AREA, 3, "t3b2").splitlines()[4], r"^RunCmd\(log -t STRATA t3b2e1\)$")
 
+    def test_marker_tag_is_letters_and_digits_for_any_test_id_and_burst(self):
+        from strata.events import make_burst as make
+        for marker in ("t1b1", "t12b345", "t0b9"):
+            script = make(3, {"mix": ALL_KINDS, "markerEvery": 3}, AREA, 40, marker)
+            marks = [l for l in body(script) if kind(l) == "RunCmd"]
+            self.assertGreater(len(marks), 5)
+            for line in marks:
+                tag = re.fullmatch(r"RunCmd\(log -t STRATA (\w+)\)", line).group(1)
+                self.assertRegex(tag, r"^[A-Za-z0-9]+$")
+                self.assertTrue(tag.startswith(marker + "e"), tag)
+
+    def test_a_none_marker_spacing_means_the_default(self):
+        script = burst({"mix": {"tap": 1}, "markerEvery": None}, count=25)
+        self.assertEqual(sum(1 for l in body(script) if kind(l) == "RunCmd"), 3)
+
+    def test_a_marker_never_falls_between_the_two_taps_of_a_double_tap(self):
+        for every in (1, 2, 3, 4, 5, 7, 10):
+            lines = body(burst({"mix": {"doubleTap": 1}, "markerEvery": every}, count=60, seed=every))
+            for i, line in enumerate(lines):
+                if kind(line) == "RunCmd" and 0 < i < len(lines) - 1:
+                    self.assertNotEqual(lines[i - 1], lines[i + 1], (every, i))
+            marks = [l for l in lines if kind(l) == "RunCmd"]
+            self.assertGreater(len(marks), 0)
+            self.assertEqual(len(inputs("\n".join(["type= raw events", "count= 1", "speed= 1.0", "start data >>"] + lines))), 60)
+
+    def test_a_marker_is_numbered_with_the_first_event_of_the_group_it_precedes(self):
+        lines = body(burst({"mix": {"doubleTap": 1}, "markerEvery": 5}, count=20, marker="m"))
+        self.assertEqual(lines[0], "RunCmd(log -t STRATA me1)")
+        numbers_seen = [int(re.search(r"e(\d+)\)", l).group(1)) for l in lines if kind(l) == "RunCmd"]
+        self.assertEqual(numbers_seen[:3], [1, 5, 11])
+
     def test_default_marker_spacing_is_ten_events(self):
         script = burst({"mix": {"tap": 1}}, count=25, marker="t1b1")
         self.assertEqual(sum(1 for l in body(script) if kind(l) == "RunCmd"), 3)
@@ -170,6 +201,8 @@ class BurstTests(unittest.TestCase):
         self.assertEqual(position(PROBE, 36), 3)
         self.assertEqual(position(PROBE, 36), events.count_events(PROBE))
         self.assertEqual(position(PROBE, 8), 1)
+        self.assertEqual(position(PROBE, 15), 1)
+        self.assertEqual(position(PROBE, 16), 1)
         self.assertEqual(position(PROBE, 17), 2)
         self.assertEqual(position(PROBE, 30), 2)
         self.assertEqual(position(PROBE, 0), 0)
@@ -201,14 +234,14 @@ class AreaTests(unittest.TestCase):
         self.assertLess(from_facts.right, 1080)
         self.assertGreater(from_facts.right, 1000)
 
-    def test_side_insets_cut_left_and_right_and_bottom_cuts_from_below(self):
+    def test_side_insets_cut_left_and_right_and_bottom_cuts_from_below_leaving_the_bars_out(self):
         text = (
             "Physical size: 1000x2000\n---strata---\n"
             "InsetsSource id=1 type=navigationBars frame=[0,1900][1000,2000] visible=true flags= sideHint=BOTTOM\n"
             "InsetsSource id=2 type=systemGestures frame=[0,0][40,2000] visible=true flags= sideHint=LEFT\n"
             "InsetsSource id=3 type=systemGestures frame=[960,0][1000,2000] visible=true flags= sideHint=RIGHT\n"
         )
-        self.assertEqual(parse_area(text, FACTS)[0], Area(40, 0, 960, 1900))
+        self.assertEqual(parse_area(text, FACTS)[0], Area(40, 0, 959, 1899))
 
     def test_unreadable_insets_fall_back_to_fixed_margins_and_say_so(self):
         area, note = parse_area("Physical size: 1000x2000\n---strata---\nmCurrentRotation=ROTATION_0\n", FACTS)

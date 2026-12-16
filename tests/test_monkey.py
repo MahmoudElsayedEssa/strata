@@ -43,6 +43,80 @@ class ScriptTests(unittest.TestCase):
             self.assertIn(f"cat > {FILE} <<'STRATA_EOF'\nTap(1,2)\nSTRATA_EOF", device.log)
 
 
+class ReadBackTests(unittest.TestCase):
+    def test_put_script_returns_the_change_with_the_read_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            device = FakeDevice(answers={f"ls {FILE} 2>/dev/null": FILE})
+            change = put_script(device, Journal(device, "s1", Path(folder)), "Tap(1,2)\n")
+            self.assertEqual(change.now, FILE)
+
+    def test_an_empty_read_back_is_an_error_and_monkey_is_not_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            device = FakeDevice()
+            change = put_script(device, Journal(device, "s1", Path(folder)), "Tap(1,2)\n")
+            device.log.clear()
+            result = run(device, PACKAGE, 250, 10, script=change)
+            self.assertEqual(result.error, "the event list was not written to the device")
+            self.assertNotIn(COMMAND, device.log)
+            self.assertEqual(result.injected, 0)
+
+    def test_a_present_read_back_lets_monkey_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            device = FakeDevice(answers={f"ls {FILE} 2>/dev/null": FILE, COMMAND: "Events injected: 5\n// Monkey finished\n"})
+            change = put_script(device, Journal(device, "s1", Path(folder)), "Tap(1,2)\n")
+            self.assertIsNone(run(device, PACKAGE, 250, 5, script=change).error)
+
+    def test_zero_injected_with_events_asked_and_no_crash_is_an_error(self):
+        device = FakeDevice(answers={COMMAND: "Events injected: 0\n// Monkey finished\n"})
+        result = run(device, PACKAGE, 250, 10)
+        self.assertEqual(result.error, "Monkey injected no events although 10 were listed")
+        self.assertEqual(run(device, PACKAGE, 250, 0).error, None)
+
+    def test_zero_injected_after_a_crash_or_anr_is_not_that_error(self):
+        output = "// CRASH: com.etisalat (pid 9)\n// Short Msg: boom\nEvents injected: 0\n"
+        result = run(FakeDevice(answers={COMMAND: output}), PACKAGE, 250, 10)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.crash["pid"], 9)
+
+
+class NeverRaisesTests(unittest.TestCase):
+    @staticmethod
+    def hang():
+        raise DeviceTimeout("slow")
+
+    def test_a_timed_out_stop_after_a_timed_out_monkey_is_reported_not_raised(self):
+        device = FakeDevice()
+        device.on(COMMAND, self.hang)
+        device.on(journal_module.STOP_MONKEY, self.hang)
+        result = run(device, PACKAGE, 250, 100, timeout=12)
+        self.assertIn("Monkey did not finish within 12 s", result.error)
+        self.assertIn("stopping it timed out", result.error)
+        self.assertEqual(device.log, [COMMAND, journal_module.STOP_MONKEY, f"rm -f {FILE}"])
+
+    def test_a_timed_out_rm_after_a_timed_out_monkey_is_added_to_the_error(self):
+        device = FakeDevice()
+        device.on(COMMAND, self.hang)
+        device.on(f"rm -f {FILE}", self.hang)
+        result = run(device, PACKAGE, 250, 100, timeout=12)
+        self.assertTrue(result.error.startswith("Monkey did not finish within 12 s"))
+        self.assertIn("removing the event list timed out", result.error)
+
+    def test_a_timed_out_rm_keeps_a_parsed_crash_and_notes_it_in_the_tail(self):
+        output = "// CRASH: com.etisalat (pid 9)\n// Short Msg: boom\nEvents injected: 7\n"
+        device = FakeDevice(answers={COMMAND: output})
+        device.on(f"rm -f {FILE}", self.hang)
+        result = run(device, PACKAGE, 250, 10)
+        self.assertEqual((result.injected, result.crash["shortMsg"], result.error), (7, "boom", None))
+        self.assertIn("removing the event list timed out", result.tail)
+        self.assertIn("boom", result.tail)
+
+    def test_a_timed_out_rm_after_a_clean_run_keeps_the_result(self):
+        device = FakeDevice(answers={COMMAND: "Events injected: 5\n// Monkey finished\n"})
+        device.on(f"rm -f {FILE}", self.hang)
+        result = run(device, PACKAGE, 250, 5)
+        self.assertEqual((result.injected, result.finished, result.error), (5, True, None))
+
+
 class RunTests(unittest.TestCase):
     def test_monkey_runs_the_script_with_the_package_guard_and_throttle(self):
         device = FakeDevice(answers={COMMAND: "Events injected: 5\n// Monkey finished\n"})

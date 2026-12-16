@@ -66,15 +66,16 @@ def _turned(text: str) -> bool:
 
 
 def _cut(area: Area, frame: Tuple[int, int, int, int], side: str) -> Area:
+    """The area is inclusive: a bar's frame starts at its first pixel, so the area ends one pixel before it."""
     left, top, right, bottom = frame
     if side == "TOP":
         return area._replace(top=max(area.top, bottom))
     if side == "BOTTOM":
-        return area._replace(bottom=min(area.bottom, top))
+        return area._replace(bottom=min(area.bottom, top - 1))
     if side == "LEFT":
         return area._replace(left=max(area.left, right))
     if side == "RIGHT":
-        return area._replace(right=min(area.right, left))
+        return area._replace(right=min(area.right, left - 1))
     return area
 
 
@@ -190,14 +191,15 @@ def _lines(rng: random.Random, kind: str, area: Area, no_tap: bool, room: int) -
 def make_burst(seed: int, recipe: dict, area: Area, count: int, marker: str) -> str:
     rng = random.Random(seed)
     weights, no_tap = _weights(recipe), recipe.get("noTap") is True
-    every = max(1, int(recipe.get("markerEvery", DEFAULT_MARKER_EVERY)))
+    every = max(1, int(recipe.get("markerEvery") or DEFAULT_MARKER_EVERY))
     lines, sent = [], 0
     while sent < count:
-        for line in _lines(rng, _choose(rng, weights), area, no_tap, count - sent):
-            if sent % every == 0:
-                lines.append(f"RunCmd(log -t STRATA {marker}e{sent + 1})")
-            lines.append(line)
-            sent += 1
+        group = _lines(rng, _choose(rng, weights), area, no_tap, count - sent)
+        # a marker never splits a group (a double tap's two taps stay ~300 ms apart); it carries the group's first number
+        if any((sent + i) % every == 0 for i in range(len(group))):
+            lines.append(f"RunCmd(log -t STRATA {marker}e{sent + 1})")
+        lines.extend(group)
+        sent += len(group)
     return HEADER + "".join(f"{line}\n" for line in lines)
 
 

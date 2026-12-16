@@ -3,7 +3,7 @@
 The script file goes through the recovery journal. A run never raises for a device problem: it reports `error`.
 """
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from strata import journal as journal_module
@@ -32,9 +32,10 @@ class MonkeyResult:
 
 
 def put_script(device, journal, text: str):
+    """Returns the journal's Change: `.now` is what `ls` read back, empty when the file is not there."""
     device.shell(f"rm -f {SCRIPT_FILE}")
     body = text if text.endswith("\n") else text + "\n"
-    journal.change(
+    return journal.change(
         SCRIPT_KEY,
         read=f"ls {SCRIPT_FILE} 2>/dev/null",
         apply=f"cat > {SCRIPT_FILE} <<'STRATA_EOF'\n{body}STRATA_EOF",
@@ -95,17 +96,35 @@ def parse(output: str, package: str) -> MonkeyResult:
     )
 
 
-def run(device, package: str, throttle_ms: int, events: int, timeout: Optional[float] = None) -> MonkeyResult:
+def _note(result: MonkeyResult, text: str, parsed: bool) -> MonkeyResult:
+    if parsed:
+        return replace(result, tail=(result.tail + "\n" if result.tail else "") + text)
+    return replace(result, error=f"{result.error}; {text}" if result.error else text)
+
+
+def run(device, package: str, throttle_ms: int, events: int, timeout: Optional[float] = None, script=None) -> MonkeyResult:
+    """`script` is what `put_script` returned; an empty read-back means the list is not on the device and Monkey is not run."""
     if not _PACKAGE.match(package):
         raise ValueError(f"not a package name: {package!r}")
+    if script is not None and not (script.now or "").strip():
+        return MonkeyResult(0, False, None, None, "the event list was not written to the device", "")
     if timeout is None:
         timeout = TIMEOUT_BASE_S + events * (throttle_ms + 100) / 1000
     command = f"monkey -p {package} -f {SCRIPT_FILE} --throttle {int(throttle_ms)} -v 1"
+    parsed = True
     try:
         result = parse(device.shell(command, timeout=timeout), package)
+        if result.error is None and result.injected == 0 and events > 0 and not result.crash and not result.anr:
+            result = replace(result, error=f"Monkey injected no events although {events} were listed")
     except DeviceTimeout:
-        device.shell(journal_module.STOP_MONKEY)
+        parsed = False
         result = MonkeyResult(0, False, None, None, f"Monkey did not finish within {timeout:g} s", "")
-    finally:
+        try:
+            device.shell(journal_module.STOP_MONKEY)
+        except DeviceTimeout:
+            result = _note(result, "stopping it timed out", False)
+    try:
         device.shell(f"rm -f {SCRIPT_FILE}")
+    except DeviceTimeout:
+        result = _note(result, "removing the event list timed out", parsed)
     return result
