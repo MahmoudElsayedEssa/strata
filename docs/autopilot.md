@@ -36,7 +36,7 @@ Each Progress Log line says who did the work and on which model; `python scripts
 - **Hand off by file, not by conversation.** The Contract, the Handoff and the receipt carry the work between agents. Briefs are pointers: 10 lines or fewer (task file, step, base, branch, migration version, "report DONE/CHECKPOINT/BLOCKED").
 - **Plan on the top tier, build on the mid tier, never both in one context.** The loop runs on the mid tier: `/autopilot` stops on another model unless the product owner says to go on, and planning goes to the `planner`. Building in a top-tier lead's context pays that price on a big context for every call.
 - **Never switch model mid-session.** The prompt cache is per model, so a switch rewrites the whole context at the new model's price. Start a session on the model the work needs.
-- **New topic, new session.** Past about 200k tokens per call, finish the thread, write what matters into the task file, and start fresh. The `context-size` hook (`.claude/hooks/context-size.sh`) says so on every prompt past that size. Past 250k tokens per call it also refuses to start another build from the lead; the lead writes `STATE.md` and hands over. Verifying, reviewing and writing the board still work.
+- **New topic, new session.** A new topic starts fresh. The `context-size` hook (`.claude/hooks/context-size.sh`) reports a context past 200k tokens per call; it never blocks. The autopilot lead does not stop for size (owner, 2026-12-16): it keeps going, and when the context fills Claude Code compacts it and the lead carries on from `STATE.md` and the task file.
 - **The lead does not babysit.** Every agent or job that finishes wakes the lead, and every wake re-sends its whole context. Steps run through the workflow, one wake per step; no forks.
 
 ## The loop
@@ -150,7 +150,7 @@ Merging into or committing on a protected branch; pushing; opening a PR; deployi
 
 - Builders are sessions or workflow agents with fresh context, never forks of the lead. Routing rules: see the formula above.
 - Build output goes to a log in `build/`; agents read only the failures.
-- Hand over after 3 merged steps or about 60 lead tool calls, or at 250k tokens per call: update `STATE.md`, start a fresh lead.
+- No hand-over for size: update `STATE.md` and the task Log after every merge so work survives a compaction, and keep going.
 - Measure: `python scripts/agent/usage.py`. When most input tokens are cache reads (`usage.py` shows the share), cost is the size of each call; long sessions and Opus doing long reads are what to cut.
 
 ## Standing permissions
