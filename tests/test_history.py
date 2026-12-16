@@ -1,6 +1,8 @@
 import json
 import os
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -219,6 +221,14 @@ class HistoryTest(unittest.TestCase):
                 self.assertEqual(given["F-0001"]["state"], "new")
                 (entry,) = history.load(self.root)["findings"].values()
                 self.assertIsNone(entry["eventsToHit"])
+
+    def test_a_first_sighting_at_event_0_of_burst_1_took_0_events(self):
+        """FR-I2: intended; 0 events before the first one is a count (not unknown), the same as a crash at launch."""
+        data = results(RUN1, [test_entry(state="found")], [finding(burst=1, event=0)])
+        self.assertEqual(history.events_to_hit(data, data["findings"][0]), 0)
+        self.update(data)
+        (entry,) = history.load(self.root)["findings"].values()
+        self.assertEqual(entry["eventsToHit"], 0)
 
     def test_a_burst_listed_twice_with_different_counts_has_no_count(self):
         def entry(n, events):
@@ -448,7 +458,7 @@ class HistoryTest(unittest.TestCase):
             lock, now = self.aged_lock("4242", 61)
             given = history.update(self.root, results(RUN1, [test_entry()]), clock=clock.clock, sleep=clock.sleep,
                                    alive=lambda pid: True, now=now)
-            self.assertNotIn("_note", given)
+            self.assertIn("index.lock of process 4242 was older than 60 s and was taken over", given["_note"])
             self.assertEqual(clock.sleeps, [])
             self.assertFalse(lock.exists())
         with self.subTest("59 seconds"):
@@ -458,6 +468,158 @@ class HistoryTest(unittest.TestCase):
                                    alive=lambda pid: True, now=now)
             self.assertIn("lock", given["_note"].lower())
             self.assertEqual(lock.read_text(encoding="utf-8"), "4242")
+
+    def take(self, data, now, alive=lambda pid: True):
+        clock = FakeClock()
+        given = history.update(self.root, data, clock=clock.clock, sleep=clock.sleep, alive=alive, now=now)
+        return given, clock
+
+    def test_a_lock_with_non_ascii_digits_is_not_a_pid(self):
+        """\u00b2 passes str.isdigit but int() raises: not a pid, so the blank-lock rule applies."""
+        lock, now = self.aged_lock("\u00b2", 3)
+        given, clock = self.take(results(RUN1, [test_entry()]), now)
+        self.assertNotIn("_note", given)
+        self.assertEqual(clock.sleeps, [])
+        self.assertFalse(lock.exists())
+        self.assertEqual([r["runId"] for r in history.load(self.root)["runs"]], [RUN1])
+
+    def test_a_huge_pid_is_not_a_pid(self):
+        def alive(pid):
+            raise OverflowError("Python int too large to convert to C int")
+
+        lock, now = self.aged_lock("9" * 20, 3)
+        given, clock = self.take(results(RUN1, [test_entry()]), now, alive)
+        self.assertNotIn("_note", given)
+        self.assertEqual(clock.sleeps, [])
+        self.assertFalse(lock.exists())
+
+    def test_an_old_lock_with_unreadable_bytes_is_stale(self):
+        """The age rule comes first, from stat(), before the text is read."""
+        lock = self.root / "index.lock"
+        lock.write_bytes(b"\xff\xfe")
+        os.utime(str(lock), (LOCK_T, LOCK_T))
+        given, clock = self.take(results(RUN1, [test_entry()]), lambda: LOCK_T + 61)
+        self.assertNotIn("_note", given)
+        self.assertEqual(clock.sleeps, [])
+        self.assertFalse(lock.exists())
+        self.assertEqual([r["runId"] for r in history.load(self.root)["runs"]], [RUN1])
+
+    def test_taking_over_an_old_lock_of_a_live_process_says_an_entry_may_be_missing(self):
+        lock, now = self.aged_lock("4242", 61)
+        given, _ = self.take(results(RUN1, [test_entry()]), now)
+        self.assertEqual(given["_note"], "index.lock of process 4242 was older than 60 s and was taken over; if that "
+                                         "run was still writing, its entry may be missing from the history.")
+        self.assertFalse(lock.exists())
+
+    def test_an_old_lock_of_a_dead_process_is_taken_over_without_a_note(self):
+        lock, now = self.aged_lock("4242", 61)
+        given, _ = self.take(results(RUN1, [test_entry()]), now, alive=lambda pid: False)
+        self.assertNotIn("_note", given)
+        self.assertFalse(lock.exists())
+
+    def test_our_own_leftover_lock_is_taken_at_once(self):
+        """A failed unlink on Windows leaves a lock with our pid: no wait, no note."""
+        lock, now = self.aged_lock(str(os.getpid()), 0)
+        given, clock = self.take(results(RUN1, [test_entry()]), now)
+        self.assertNotIn("_note", given)
+        self.assertEqual(clock.sleeps, [])
+        self.assertFalse(lock.exists())
+        self.assertEqual([r["runId"] for r in history.load(self.root)["runs"]], [RUN1])
+
+    def test_a_lock_from_the_future_is_waited_on(self):
+        lock, now = self.aged_lock("4242", -5)
+        given, clock = self.take(results(RUN1, [test_entry()]), now)
+        self.assertIn("lock", given["_note"].lower())
+        self.assertGreater(clock.now, 0)
+        self.assertEqual(lock.read_text(encoding="utf-8"), "4242")
+
+    def test_a_lock_of_thousands_of_digits_is_not_a_pid_and_raises_nothing(self):
+        """R1: int() has a digit limit on newer Pythons; `__enter__` never raises."""
+        limit = getattr(sys, "get_int_max_str_digits", lambda: None)()
+        if limit is not None:
+            sys.set_int_max_str_digits(640)
+            self.addCleanup(sys.set_int_max_str_digits, limit)
+        lock, now = self.aged_lock("9" * 5000, 3)
+        given, clock = self.take(results(RUN1, [test_entry()]), now)
+        self.assertNotIn("_note", given)
+        self.assertEqual(clock.sleeps, [])
+        self.assertFalse(lock.exists())
+
+    def test_a_pid_with_leading_zeros_is_not_our_own(self):
+        lock, now = self.aged_lock("0" + str(os.getpid()), 3)
+        calls = []
+        given, clock = self.take(results(RUN1, [test_entry()]), now, lambda pid: calls.append(pid) or True)
+        self.assertEqual(set(calls), {os.getpid()})  # parsed as a pid and asked about, not taken as our leftover
+        self.assertIn("lock", given["_note"].lower())
+        self.assertGreater(clock.now, 0)
+
+    def test_a_pid_of_zero_or_less_or_above_32_bits_is_not_a_pid(self):
+        """R4, R5: os.kill(0, 0) signals the group; ctypes wraps a pid above 2**32-1 on Windows."""
+        for text in ("0", "00", str(2 ** 32), str(2 ** 32 + 4242), str(2 ** 64)):
+            with self.subTest(text):
+                for old in self.root.iterdir():
+                    old.unlink()
+                lock, now = self.aged_lock(text, 3)
+                calls = []
+                given, clock = self.take(results(RUN1, [test_entry()]), now, lambda pid: calls.append(pid) or True)
+                self.assertEqual(calls, [])
+                self.assertNotIn("_note", given)
+                self.assertEqual(clock.sleeps, [])
+                self.assertFalse(lock.exists())
+
+    def test_the_biggest_32_bit_pid_is_still_a_pid(self):
+        lock, now = self.aged_lock(str(2 ** 32 - 1), 3)
+        calls = []
+        given, _ = self.take(results(RUN1, [test_entry()]), now, lambda pid: calls.append(pid) or True)
+        self.assertEqual(set(calls), {2 ** 32 - 1})
+        self.assertIn("lock", given["_note"].lower())
+
+    def test_two_threads_of_one_process_do_not_lose_each_others_entry(self):
+        """R2: the file lock is per process; a thread lock keeps our own-pid rule for real leftovers only."""
+        original = history.runfolder.write_json
+        self.addCleanup(setattr, history.runfolder, "write_json", original)
+        inside, second_done = threading.Event(), threading.Event()
+        first_write = []
+
+        def spy(path, data):
+            if not first_write:  # the first writer holds still until the second has had its chance
+                first_write.append(1)
+                inside.set()
+                second_done.wait(0.5)
+            return original(path, data)
+
+        history.runfolder.write_json = spy
+        errors = []
+
+        def run(run_id, finished=None):
+            try:
+                history.update(self.root, results(run_id, [test_entry()]))
+            except Exception as error:  # pragma: no cover
+                errors.append(error)
+            if finished:
+                finished.set()
+
+        first = threading.Thread(target=run, args=(RUN1,))
+        first.start()
+        self.assertTrue(inside.wait(5))
+        second = threading.Thread(target=run, args=(RUN2, second_done))
+        second.start()
+        first.join(10)
+        second.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(r["runId"] for r in history.load(self.root)["runs"]), [RUN1, RUN2])
+
+    def test_a_lock_that_changed_while_it_was_checked_is_not_removed(self):
+        """The unchanged-lock re-check before the unlink: a new owner's lock stays."""
+        lock, now = self.aged_lock("4242", 61)
+        def alive(pid):  # the owner is replaced between the first read and the re-check
+            lock.write_text("999", encoding="utf-8")
+            os.utime(str(lock), (LOCK_T + 30, LOCK_T + 30))
+            return True
+
+        given, clock = self.take(results(RUN1, [test_entry()]), now, alive)
+        self.assertEqual(lock.read_text(encoding="utf-8"), "999")
+        self.assertIn("lock", given["_note"].lower())
 
     def test_a_run_does_not_remove_a_lock_that_is_no_longer_its_own(self):
         """R12: a run that was judged stale and replaced must not take away the new owner's lock."""

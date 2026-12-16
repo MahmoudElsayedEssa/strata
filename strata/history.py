@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -296,6 +297,9 @@ def _set_aside(root, run_id, error):
     return "The history file could not be read (%s); it was kept as %s and a new one was started." % (error, aside)
 
 
+_THREADS = threading.Lock()
+
+
 class _IndexLock:
     """`<runs>/index.lock`, made exclusively and holding the pid of its owner. Never raises: when the lock cannot be
     taken within `wait` seconds (or cannot be made at all) the run goes on without it, and `note` says so."""
@@ -316,36 +320,79 @@ class _IndexLock:
             handle.write(str(os.getpid()))
         return True
 
+    @staticmethod
+    def _pid(text):
+        """The pid in `text`, or None: only ASCII digits, 1 to 2**32-1 (0 would signal a group, more wraps on
+        Windows), and an int() that does not raise (newer Pythons limit the digits)."""
+        if not (text.isdecimal() and text.isascii()):
+            return None
+        try:
+            pid = int(text)
+        except (ValueError, OverflowError):
+            return None
+        return pid if 1 <= pid <= 2 ** 32 - 1 else None
+
     def _stale(self):
         """True when the lock is stale or gone, so the caller tries again (a stale lock is removed here).
 
-        Stale: older than STALE_AGE by file time whatever it says; empty or not a pid and older than BLANK_STALE_AGE;
-        or a pid whose process is gone. A fresh empty lock is its owner writing its pid right now.
+        Rules, in order: (1) older than STALE_AGE by file time (read before the text) is stale whatever the bytes;
+        (2) the text is a pid only when it is all decimal digits and `alive` answers without raising (a huge or
+        odd number is "not a pid"); (3) our own pid is our leftover (a failed unlink on Windows): taken at once;
+        (4) a pid whose process is gone is stale; (5) not a pid and older than BLANK_STALE_AGE is stale (an
+        empty lock younger than that is its owner writing its pid right now). A lock taken over for its age alone
+        while its process is alive adds a note: that run may still have been writing.
         """
         try:
             before = self.path.stat()
-            text = self.path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             return True
-        except (OSError, ValueError):
+        except OSError:
             return False
         age = self.now() - before.st_mtime
-        if age >= STALE_AGE:
-            pass
-        elif text.isdigit():
-            if self.alive(int(text)):
-                return False
-        elif age < BLANK_STALE_AGE:
+        try:
+            raw = self.path.read_bytes()
+        except FileNotFoundError:
+            return True
+        except OSError:
             return False
         try:
+            text = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            text = ""  # unreadable bytes are not a pid
+        pid_alive = None  # None: not a pid
+        pid = self._pid(text)
+        if text == str(os.getpid()):
+            age = STALE_AGE  # our own leftover: no wait, no note
+        elif pid is not None:
+            try:
+                pid_alive = bool(self.alive(pid))
+            except (ValueError, OverflowError, OSError):
+                pid_alive = None
+        if age >= STALE_AGE:
+            note = bool(pid_alive)
+        elif pid_alive is not None:
+            if pid_alive:
+                return False
+            note = False
+        elif age < BLANK_STALE_AGE:
+            return False
+        else:
+            note = False
+        try:
             again = self.path.stat()
-            if again.st_mtime_ns == before.st_mtime_ns and self.path.read_text(encoding="utf-8").strip() == text:
+            if again.st_mtime_ns == before.st_mtime_ns and self.path.read_bytes() == raw:
                 self.path.unlink()
+                if note:
+                    self._say("index.lock of process %s was older than 60 s and was taken over; if that run was still "
+                              "writing, its entry may be missing from the history." % text)
             return True
         except FileNotFoundError:
             return True  # someone else removed it: try again
-        except (OSError, ValueError):
+        except OSError:
             return False
+
+    def _say(self, sentence):
+        self.note = sentence if not self.note else self.note + " " + sentence
 
     def __enter__(self):
         deadline = self.clock() + self.wait
@@ -357,12 +404,12 @@ class _IndexLock:
                 if self._stale():
                     continue
                 if self.clock() >= deadline:
-                    self.note = ("Another run was still writing the history file; Strata went on without the lock "
-                                 "(%s) after %g seconds, so an entry of that run may be missing." % (self.path, self.wait))
+                    self._say("Another run was still writing the history file; Strata went on without the lock "
+                              "(%s) after %g seconds, so an entry of that run may be missing." % (self.path, self.wait))
                     return self
                 self.sleep(LOCK_STEP)
         except OSError as error:
-            self.note = "The history lock %s could not be made (%s); Strata went on without it." % (self.path, error)
+            self._say("The history lock %s could not be made (%s); Strata went on without it." % (self.path, error))
             return self
 
     def __exit__(self, *exc):
@@ -383,10 +430,12 @@ def update(root, results, clock=time.monotonic, sleep=time.sleep, alive=pidlock.
     carries a sentence under `"_note"`; an index that cannot be read at all (an OSError) is raised, never discarded. The read-modify-write is
     under `<root>/index.lock` (see `_IndexLock`; a lock not taken within `wait` seconds adds a note and goes on).
     A write failure is raised (the caller decides: a run never stops for it).
+    The file lock is per process (a lock with our own pid is our own leftover); `_THREADS` serialises the threads
+    of this process (the `strata ui` server), so that rule only ever meets a real leftover.
     """
     root = Path(root)
     run_id = results.get("runId")
-    with _IndexLock(root, clock, sleep, alive, wait, now) as guard:
+    with _THREADS, _IndexLock(root, clock, sleep, alive, wait, now) as guard:
         notes = [guard.note] if guard.note else []
         try:
             index = _read_index(root)
