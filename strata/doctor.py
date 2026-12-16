@@ -11,10 +11,9 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import List, Optional
 
-from strata import adb, measure, prepare, ready, screens
+from strata import adb, journal as journal_module, measure, prepare, ready, screens
 from strata import device as device_module
 from strata.adb import DeviceTimeout
 from strata.detectors import parse_line
@@ -23,13 +22,13 @@ from strata.journal import Journal
 from strata.lock import DeviceLock, pid_alive
 from strata.profile import load_profile
 
-LOGS_COMMAND = "logcat -d -t 500"
 STORAGE_COMMAND = "df /data/local/tmp"
 LOW_STORAGE_KB = 100 * 1024
 CODESOUL = "codesoul"
 
 NEEDS_APP = ("logged-in", "logs", "backend")
 NEEDS_DEVICE = ("app",) + NEEDS_APP + ("pending", "busy", "storage")
+NEEDS_DEVICE_ANSWERS = ("app",) + NEEDS_APP + ("storage",)  # pending and busy read only local files keyed by the serial
 INSTALL_FIX = "Install a debuggable build of the app on the device, or add its package name to the profile."
 
 
@@ -61,7 +60,7 @@ def _adb(adb_path, run, which):
     except adb.AdbNotFound as error:
         return None, _check("adb", "failure", "adb was not found", str(error),
                             "Put the Android SDK platform-tools folder on PATH, or set ANDROID_HOME to the SDK folder.")
-    except (DeviceTimeout, OSError) as error:
+    except (DeviceTimeout, Refused, OSError) as error:  # Refused: `adb start-server` exited non-zero
         return None, _check("adb", "failure", "adb does not answer", str(error),
                             "Check that adb works (run `adb devices`), then try again.")
     return path, _check("adb", "ok", "adb found", path)
@@ -127,49 +126,81 @@ def _app_dict(app) -> dict:
 
 # -- the app on the device ----------------------------------------------------------------------------
 
-def _logged_in(device, app, profile) -> dict:
+class _ReadOnce:
+    """The device, except that the recent log is read once: the logs check and the backend guess share it."""
+
+    def __init__(self, device):
+        self._device, self._recent = device, None
+
+    def shell(self, command, *args, **kwargs):
+        if command != prepare.RECENT_LOG:
+            return self._device.shell(command, *args, **kwargs)
+        if self._recent is None:
+            self._recent = str(self._device.shell(command, *args, **kwargs))
+        return self._recent
+
+    def __getattr__(self, name):
+        return getattr(self._device, name)
+
+
+def _logged_in(device, app, profile):
+    """(check, whether the app is in front)."""
     try:
         package, activity = screens._front(device)
     except DeviceTimeout as error:
-        return _check("logged-in", "warning", "Could not see what is in front", str(error), "Open the app and run doctor again.")
+        return _check("logged-in", "warning", "Could not see what is in front", str(error), "Open the app and run doctor again."), False
     if package != app.package:
         shown = package or "nothing readable"
         return _check("logged-in", "warning", "The app is not in front",
                       "%s is in front, so whether the app is logged in is not known." % shown,
-                      "Open the app on the device (logged in) and run doctor again.")
+                      "Open the app on the device (logged in) and run doctor again."), False
     if ready.on_login_screen(activity, profile):
         return _check("logged-in", "failure", "The app shows its login screen", "%s is in front." % activity,
-                      "Log in on the device, then run doctor again.")
-    return _check("logged-in", "ok", "The app is in front and logged in", "%s is in front." % activity)
+                      "Log in on the device, then run doctor again."), True
+    return _check("logged-in", "ok", "The app is in front and logged in", "%s is in front." % activity), True
 
 
-def _logs(device, app) -> dict:
+def _logs(device, app, in_front) -> dict:
     try:
         pids = set(measure.app_pids(device, app.package))
         if not pids:
             return _check("logs", "warning", "Debug logs not checked", "The app is not running, so its log lines cannot be looked for.",
                           "Open the app and run doctor again.")
-        lines = str(device.shell(LOGS_COMMAND)).splitlines()
+        lines = str(device.shell(prepare.RECENT_LOG)).splitlines()
     except DeviceTimeout as error:
         return _check("logs", "warning", "Debug logs not checked", str(error), "Unlock the phone and run doctor again.")
     seen = [line for line in lines if (parsed := parse_line(line)) is not None and parsed.pid in pids]
-    if not seen:
+    if not seen and in_front:
         return _check("logs", "failure", "Debug logs are hidden",
-                      "The app is running but none of the last %d log lines is its own: debug logs are not visible on this device."
+                      "The app is running and in front but none of the last %d log lines is its own: debug logs are not visible on this device."
                       % len(lines),
                       "Allow debug logs on this phone (some makers drop them), or use another phone or an emulator.")
+    if not seen:
+        return _check("logs", "warning", "No log lines of the app yet",
+                      "The app is running but none of the last %d log lines is its own; an app in the background can be quiet, so this is not known."
+                      % len(lines),
+                      "Open the app, use it a little, and run doctor again.")
     return _check("logs", "ok", "Debug logs are visible", "%d of the last %d log lines are the app's own." % (len(seen), len(lines)))
 
 
-def _backend(target, launch, lock_folder, clock, sleep, spawn):
-    """(check, backend dict)."""
-    refusal = ""
-    if launch:
+def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None):
+    """(check, backend dict). `hold_off` is (detail, fix) when something stops the launch before it is tried."""
+    refusal, refusal_fix = "", ""
+    source = "recent log lines"
+    if launch and hold_off:
+        refusal, refusal_fix = hold_off
+        found = prepare.passive_backend(target)
+    elif launch:
         try:
             held = DeviceLock(target.serial, "doctor-%d" % os.getpid(), lock_folder).acquire()
         except Refused as error:
             refusal = "The app was not started: %s" % error
-            found, source = prepare.passive_backend(target), "recent log lines"
+            refusal_fix = "Run `strata doctor --launch` when no run is using the device."
+            found = prepare.passive_backend(target)
+        except OSError as error:
+            refusal = "The app was not started: the lock folder %s cannot be used (%s)." % (lock_folder, error)
+            refusal_fix = "Make that folder usable, then run `strata doctor --launch`."
+            found = prepare.passive_backend(target)
         else:
             try:
                 found = prepare.cold_start(target, clock, sleep, spawn)
@@ -177,7 +208,7 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn):
                 held.release()
             source = "a cold start"
     else:
-        found, source = prepare.passive_backend(target), "recent log lines"
+        found = prepare.passive_backend(target)
     cls = found.backend.cls
     kinds = dict(found.backend.evidence)
     evidence = [{"host": host, "kind": kinds[host], "calls": found.calls.get(host, 0)} for host, _ in found.backend.evidence]
@@ -192,26 +223,36 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn):
         title, fix = "The backend is production", "Only no-tap recipes run on a production backend. Use a build that calls a test server."
     elif cls == "unknown":
         title = "The backend is not known yet"
-        fix = "Run `strata doctor --launch` to start the app and read its first calls, or open the app and run doctor again."
+        fix = refusal_fix or "Run `strata doctor --launch` to start the app and read its first calls, or open the app and run doctor again."
     else:
         title, fix = "The backend is a test server", ""
         if refusal:
-            title, fix = "The backend is a test server (not confirmed)", "Run `strata doctor --launch` when no run is using the device."
+            title, fix = "The backend is a test server (not confirmed)", refusal_fix
     return (_check("backend", state, title, detail, fix),
             {"class": cls, "evidence": evidence, "note": found.backend.note, "decidedAt": found.decided_at, "source": source})
 
 
 # -- what is left on the device, who is using it, how much room there is --------------------------------
 
+def _journal_names(serial, folder) -> List[str]:
+    """The file that holds the journal of this serial, and the file under the raw name an older build wrote, if there is one."""
+    names = [journal_module.file_name(serial)]
+    raw = "%s.json" % serial
+    try:
+        if raw not in names and (Path(folder) if folder else journal_module.default_folder()).joinpath(raw).exists():
+            names.append(raw)
+    except (OSError, ValueError):
+        pass
+    return names
+
+
 def _pending(device, serial, journal_folder):
     """(check, [{key, original}]): changes an earlier run left; listed, never put back."""
-    journal = None
     try:
         journal = Journal(device, serial, journal_folder)
         entries = journal.pending()
     except (ValueError, TypeError, KeyError, OSError) as error:
-        where = getattr(journal, "file", None) or ("%s.json" % serial)
-        return _check("pending", "failure", "The journal cannot be read", "%s: %s" % (Path(str(where)).name, error),
+        return _check("pending", "failure", "The journal cannot be read", "%s: %s" % (", ".join(_journal_names(serial, journal_folder)), error),
                       "Look at the journal file and put the device back by hand, or delete the file if nothing is left to restore."), []
     if not entries:
         return _check("pending", "ok", "No changes are waiting to be put back"), []
@@ -246,9 +287,10 @@ def _free_kb(text: str) -> Optional[int]:
     if len(rows) < 2:
         return None
     header, row = rows[0], rows[-1]
-    column = header.index("Available") if "Available" in header else 3
+    if "Available" not in header or "1K-blocks" not in header:  # other block sizes would be misread as KB
+        return None
     try:
-        return int(row[column])
+        return int(row[header.index("Available")])
     except (IndexError, ValueError):
         return None
 
@@ -273,6 +315,18 @@ def _codesoul(which) -> dict:
                       "Strata then reads the app's source files itself, with less detail.",
                       "Install Codesoul and index the app's repo to get more detail (optional).")
     return _check("codesoul", "ok", "Codesoul found", found)
+
+
+def _hold_off(pending, entries):
+    """(detail, fix) when `--launch` must wait: every command that touches a device first finishes a pending restore (FR-S5)."""
+    if pending["state"] == "ok":
+        return None
+    if pending["state"] == "failure":
+        return ("The app was not started: the journal of earlier changes cannot be read (%s)." % pending["detail"],
+                "Look at the journal file (see the pending check), then run `strata doctor --launch`.")
+    keys = ", ".join(entry["key"] for entry in entries)
+    return ("The app was not started: changes from an earlier run are still on the device (%s); `strata restore` puts them back first." % keys,
+            "Run `strata restore`, then `strata doctor --launch`.")
 
 
 # -- the whole check -------------------------------------------------------------------------------------
@@ -301,11 +355,31 @@ def check(profile_ref, serial=None, package=None, launch=False, adb_path=None, r
         checks.append(entry)
         return finish()
     device = make_device(path, chosen) if make_device else adb.Adb(path, chosen, run=run)
+    pending, report["pending"] = _pending(device, chosen, journal_folder)  # local files: no device answer needed
+    busy = _busy(chosen, lock_folder)
     facts, entry = _facts(device, chosen)
     checks.append(entry)
     if facts is None:
-        entry["detail"] = _left_out(entry["detail"], NEEDS_DEVICE)
+        entry["detail"] = _left_out(entry["detail"], NEEDS_DEVICE_ANSWERS)
+        checks.extend((pending, busy))
         return finish()
+    report["device"] = _device_dict(facts)
+    app, entry = _app(device, profile, package)
+    checks.append(entry)
+    if app is not None:
+        report["app"] = _app_dict(app)
+        device = _ReadOnce(device)
+        entry, in_front = _logged_in(device, app, profile)
+        checks.append(entry)
+        checks.append(_logs(device, app, in_front))
+        target = prepare.Prepared(adb_path=path, serial=chosen, device=device, journal=None, facts=facts, profile=profile,
+                                  catalogue=[], app=app, policy=None, skipped=[], environment={}, started_at=None)
+        entry, report["backend"] = _backend(target, launch, lock_folder, clock, sleep, spawn or _in_a_daemon_thread,
+                                            _hold_off(pending, report["pending"]))
+        checks.append(entry)
+    checks.extend((pending, busy))
+    checks.append(_storage(device))
+    return finish()
     report["device"] = _device_dict(facts)
     app, entry = _app(device, profile, package)
     checks.append(entry)

@@ -11,17 +11,18 @@ from strata import device as device_module
 from strata.adb import AdbNotFound, DeviceTimeout
 from strata.evidence import DATE_COMMAND
 from strata.journal import STOP_MONKEY, Journal
+from strata.journal import file_name as journal_file_name
 from strata.lock import DeviceLock
 from strata.measure import PS_COMMAND
 from strata.screens import FRONT_COMMAND
 from tests.fakes import FakeDevice
 from tests.test_device import fixture, phone_answers
+from strata import prepare
 from tests.test_prepare import ADB, ADB_LISTS, CLOCK_NOW, PACKAGE, SERIAL, Clock, FakeRun, inline, listing, log_line, request
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written"
 DOCTOR = WRITTEN / "doctor"
 APP_PID = 4242
-LOGS = "logcat -d -t 500"
 RECENT = "logcat -d -t 2000"
 STORAGE = "df /data/local/tmp"
 PROFILE = {
@@ -63,7 +64,6 @@ class DoctorTest(unittest.TestCase):
         answers.update({
             FRONT_COMMAND: screen("activities-home.txt"),
             PS_COMMAND: "PID RSS NAME\n%d 1000 %s" % (APP_PID, PACKAGE),
-            LOGS: written("logcat-recent.txt"),
             RECENT: written("logcat-recent.txt"),
             STORAGE: written("df.txt"),
         })
@@ -134,6 +134,17 @@ class DoctorTest(unittest.TestCase):
                                  journal_folder=self.journal_folder, lock_folder=self.lock_folder)
             self.assertEqual(self.states(again)["adb"], "failure")
             self.assertEqual([entry["id"] for entry in again["checks"]], ["adb", "codesoul"])
+        with self.subTest("an adb whose server does not start is the same failure, never an exception"):
+            broken = doctor.check(str(self.profile_folder), adb_path=ADB, run=FakeRun(start_fails="error: cannot bind port 5037\nmore"),
+                                  which=lambda name: None, journal_folder=self.journal_folder, lock_folder=self.lock_folder)
+            self.assertEqual([entry["id"] for entry in broken["checks"]], ["adb", "codesoul"])
+            adb_check = self.by_id(broken)["adb"]
+            self.assertEqual(adb_check["state"], "failure")
+            self.assertIn("cannot bind port 5037", adb_check["detail"])
+            self.assertTrue(adb_check["fix"])
+            self.assertIn("storage", adb_check["detail"])
+            self.assertEqual(self.states(broken)["codesoul"], "warning")
+            self.assertIs(broken["ok"], False)
 
     def test_several_devices_lists_them_and_stops_there(self):
         result = self.check(listing_text=listing("devices-two.txt"))
@@ -196,7 +207,7 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual([entry["id"] for entry in out["checks"]], IDS)
 
     def test_debug_logs_not_visible_is_a_failure(self):
-        hidden = self.check(device=FakeDevice(answers=self.answers(**{LOGS: written("logcat-other-apps-only.txt")})))
+        hidden = self.check(device=FakeDevice(answers=self.answers(**{RECENT: written("logcat-other-apps-only.txt")})))
         logs = self.by_id(hidden)["logs"]
         self.assertEqual(logs["state"], "failure")
         self.assertIn("debug logs are not visible on this device", logs["detail"])
@@ -207,11 +218,23 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(self.by_id(stopped)["logs"]["state"], "warning")
             self.assertIn("not running", self.by_id(stopped)["logs"]["detail"])
             self.assertIs(stopped["ok"], True)
+        with self.subTest("running in the background and idle, no lines of its own: a warning, not a failure"):
+            idle = self.check(device=FakeDevice(answers=self.answers(**{
+                RECENT: written("logcat-other-apps-only.txt"), FRONT_COMMAND: written("activities-launcher.txt")})))
+            logs = self.by_id(idle)["logs"]
+            self.assertEqual(logs["state"], "warning")
+            self.assertIn("running", logs["detail"])
+            self.assertIn("open the app", logs["fix"].lower())
+            self.assertIs(idle["ok"], True)
         with self.subTest("a line of a secondary process of the app counts"):
             both = "PID RSS NAME\n%d 1000 %s\n5000 900 %s:push" % (APP_PID, PACKAGE, PACKAGE)
             lines = "12-16 17:08:48.101  5000  5000 D Push: ready\n12-16 17:08:50.500   999   999 D Wifi: scan"
-            ok = self.check(device=FakeDevice(answers=self.answers(**{PS_COMMAND: both, LOGS: lines})))
+            ok = self.check(device=FakeDevice(answers=self.answers(**{PS_COMMAND: both, RECENT: lines})))
             self.assertEqual(self.by_id(ok)["logs"]["state"], "ok")
+        with self.subTest("the logs and the backend guess share one logcat read"):
+            device = FakeDevice(answers=self.answers())
+            self.check(device=device)
+            self.assertEqual([c for c in device.log if c.startswith("logcat")], [RECENT])
 
     def test_the_backend_shows_each_piece_of_evidence(self):
         result = self.check()
@@ -265,6 +288,56 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(self.states(result)["backend"], "warning")
             self.assertIn("run-other", self.by_id(result)["backend"]["detail"])
 
+    def test_launch_with_a_lock_folder_that_cannot_be_made_falls_back_to_the_guess(self):
+        blocker = self.tmp / "not-a-folder"
+        blocker.write_text("a file where the lock folder should be", encoding="utf-8")
+        device = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+        result = self.check(device=device, launch=True, lock_folder=blocker, spawn=inline)
+        self.assertEqual([c for c in device.log if c.startswith(("am ", "stream "))], [])
+        backend = self.by_id(result)["backend"]
+        self.assertEqual(backend["state"], "warning")
+        self.assertIn(str(blocker), backend["detail"])
+        self.assertIn("not started", backend["detail"])
+        self.assertEqual(result["backend"]["class"], "test")
+        self.assertIsNone(result["backend"]["decidedAt"])
+        self.assertEqual([entry["id"] for entry in result["checks"]], IDS)
+
+    def test_launch_waits_while_changes_from_an_earlier_run_are_pending(self):
+        self.leftover_journal()
+        device = self.device
+        device.answers.update({DATE_COMMAND: CLOCK_NOW})
+        device.streams.append([])
+        result = self.check(device=device, launch=True, spawn=inline)
+        self.assertEqual([c for c in device.log if c.startswith(("am ", "stream "))], [])
+        self.assertFalse(self.lock_folder.exists())
+        backend = self.by_id(result)["backend"]
+        self.assertEqual(backend["state"], "warning")
+        self.assertIn("font", backend["detail"])
+        self.assertIn("strata restore", backend["detail"] + backend["fix"])
+        self.assertEqual(result["backend"]["class"], "test")  # the passive guess
+        self.assertIsNone(result["backend"]["decidedAt"])
+        self.assertEqual(result["pending"], [{"key": "font", "original": "1.0"}])
+        with self.subTest("a journal that cannot be read holds the launch back too"):
+            (self.journal_folder / (SERIAL + ".json")).write_text("{not json", encoding="utf-8")
+            broken = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+            again = self.check(device=broken, launch=True, spawn=inline)
+            self.assertEqual([c for c in broken.log if c.startswith(("am ", "stream "))], [])
+            self.assertEqual(self.states(again)["backend"], "warning")
+
+    def test_the_backend_check_hands_prepare_a_real_prepared(self):
+        seen = []
+
+        def passive(prepared):
+            seen.append(prepared)
+            return prepare.ColdStart(prepare.backend.classify([], PROFILE), {}, None)
+
+        with mock.patch("strata.doctor.prepare.passive_backend", side_effect=passive):
+            self.check()
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], prepare.Prepared)
+        self.assertEqual((seen[0].serial, seen[0].app.package, seen[0].adb_path), (SERIAL, PACKAGE, ADB))
+        self.assertEqual(seen[0].profile["name"], "shop")
+
     def test_pending_changes_are_listed_not_restored(self):
         self.leftover_journal()
         before = (self.journal_folder / (SERIAL + ".json")).read_bytes()
@@ -283,6 +356,51 @@ class DoctorTest(unittest.TestCase):
             broken = self.check()
             self.assertEqual(self.states(broken)["pending"], "failure")
             self.assertIn(SERIAL + ".json", self.by_id(broken)["pending"]["detail"])
+
+    def test_a_journal_that_cannot_be_read_is_named_by_its_real_file_name(self):
+        odd = "192.168.1.5:5555"
+        text = (ADB_LISTS / "devices-one.txt").read_text(encoding="utf-8").replace(SERIAL, odd)
+        self.journal_folder.mkdir()
+        new_name, old_name = journal_file_name(odd), odd + ".json"
+        self.assertNotEqual(new_name, old_name)
+        (self.journal_folder / new_name).write_text("{not json", encoding="utf-8")
+        broken = self.check(listing_text=text)
+        detail = self.by_id(broken)["pending"]["detail"]
+        self.assertEqual(self.states(broken)["pending"], "failure")
+        self.assertIn(new_name, detail)
+        self.assertNotIn(old_name, detail)
+        with self.subTest("a file under the old raw name is named too"):
+            (self.journal_folder / old_name).write_text("{not json", encoding="utf-8")
+            both = self.check(listing_text=text)
+            self.assertIn(new_name, self.by_id(both)["pending"]["detail"])
+            self.assertIn(old_name, self.by_id(both)["pending"]["detail"])
+
+    def test_when_the_device_facts_fail_the_checks_that_need_no_device_still_run(self):
+        self.leftover_journal()
+        DeviceLock(SERIAL, "run-other", self.lock_folder).acquire()
+        old = phone_answers()["getprop"].replace("[ro.build.version.sdk]: [37]", "[ro.build.version.sdk]: [25]")
+        self.assertNotEqual(old, phone_answers()["getprop"])
+        for name, device in (("API 25", FakeDevice(answers=self.answers(getprop=old))), ("no answer", self.timing_out())):
+            with self.subTest(name):
+                result = self.check(device=device)
+                self.assertEqual([entry["id"] for entry in result["checks"]], ["adb", "device", "pending", "busy", "codesoul"])
+                self.assertEqual(self.states(result)["device"], "failure")
+                self.assertEqual(self.states(result)["pending"], "warning")
+                self.assertEqual(self.states(result)["busy"], "warning")
+                self.assertEqual(result["pending"], [{"key": "font", "original": "1.0"}])
+                for left_out in ("app", "logged-in", "logs", "backend", "storage"):
+                    self.assertIn(left_out, self.by_id(result)["device"]["detail"])
+                for ran in ("pending", "busy"):
+                    self.assertNotIn(ran, self.by_id(result)["device"]["detail"])
+
+    def timing_out(self):
+        device = FakeDevice(answers=self.answers())
+
+        def give_no_answer():
+            raise DeviceTimeout("no answer")
+
+        device.on("getprop", give_no_answer)
+        return device
 
     def test_a_run_going_on_the_device_is_a_warning(self):
         DeviceLock(SERIAL, "run-20261216-171000", self.lock_folder).acquire()  # this process is alive
@@ -317,6 +435,11 @@ class DoctorTest(unittest.TestCase):
         with self.subTest("an answer that cannot be read is a warning too"):
             odd = self.check(device=FakeDevice(answers=self.answers(**{STORAGE: "df: not found"})))
             self.assertEqual(self.states(odd)["storage"], "warning")
+        with self.subTest("a df in 512-byte blocks is not read as 1K blocks"):
+            blocks = "Filesystem 512-blocks Used Available Use%% Mounted on\n/dev/x 459000000 1000 %d 1%% /data\n" % 167523380
+            small = self.check(device=FakeDevice(answers=self.answers(**{STORAGE: blocks})))
+            self.assertEqual(self.states(small)["storage"], "warning")
+            self.assertIn("cannot be read", self.by_id(small)["storage"]["detail"])
 
     def test_codesoul_missing_is_a_warning_never_a_failure(self):
         result = self.check(which=lambda name: None)
