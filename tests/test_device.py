@@ -1,7 +1,8 @@
+import re
 import unittest
 from pathlib import Path
 
-from strata.device import choose_package, read_app, read_facts
+from strata.device import choose_package, find_launcher, read_app, read_facts
 from strata.errors import Refused
 from tests.fakes import FakeDevice
 
@@ -66,6 +67,25 @@ class DeviceFactsTest(unittest.TestCase):
         for serial in ("192.168.1.20:5555", "adb-R58N1234ABC-xYz._adb-tls-connect._tcp"):
             self.assertTrue(read_facts(phone(), serial).network_adb, serial)
 
+    def test_emulator_is_recognised_by_boot_qemu_and_hardware(self):
+        base = fixture("getprop.txt")
+        for extra in ("[ro.boot.qemu]: [1]", "[ro.hardware]: [ranchu]", "[ro.hardware]: [goldfish]"):
+            facts = read_facts(phone(getprop=base + "\n" + extra), "192.168.1.5:5555")
+            self.assertTrue(facts.emulator, extra)
+            self.assertTrue(facts.network_adb, extra)
+        for extra in ("[ro.boot.qemu]: [0]", "[ro.hardware]: [qcom]"):
+            self.assertFalse(read_facts(phone(getprop=base + "\n" + extra), SERIAL).emulator, extra)
+        xiaomi = read_facts(phone(), SERIAL)
+        self.assertEqual((xiaomi.emulator, xiaomi.network_adb), (False, False))
+
+    def test_missing_sdk_level_is_refused(self):
+        # Pins behaviour that already exists, so it passes at once.
+        no_sdk = "\n".join(line for line in fixture("getprop.txt").splitlines() if "ro.build.version.sdk" not in line)
+        with self.assertRaises(Refused) as caught:
+            read_facts(phone(getprop=no_sdk), SERIAL)
+        self.assertIn(SERIAL, str(caught.exception))
+        self.assertIn("API level", str(caught.exception))
+
     def test_device_below_api_26_is_refused(self):
         old = fixture("getprop.txt").replace("[37]", "[25]")
         with self.assertRaises(Refused) as caught:
@@ -99,9 +119,19 @@ class PackageTest(unittest.TestCase):
         with self.assertRaises(Refused) as caught:
             choose_package(both, ["com.etisalat", "com.etisalat_testing"])
         message = str(caught.exception)
-        for text in ("com.etisalat", "com.etisalat_testing", "--package"):
+        self.assertTrue(re.search(r"\bcom\.etisalat\b(?!_)", message), message)
+        for text in ("com.etisalat_testing", "--package"):
             self.assertIn(text, message)
         self.assertEqual(choose_package(both, ["com.etisalat", "com.etisalat_testing"], chosen="com.etisalat_testing"), "com.etisalat_testing")
+
+    def test_package_flag_outside_the_profile_is_refused(self):
+        other = phone(**{"pm list packages": "package:com.etisalat\npackage:com.other"})
+        with self.assertRaises(Refused) as caught:
+            choose_package(other, ["com.etisalat"], chosen="com.other")
+        message = str(caught.exception)
+        self.assertIn("com.other", message)
+        self.assertIn("com.etisalat", message)
+        self.assertIn("profile", message)
 
     def test_no_profile_package_installed_is_refused(self):
         with self.assertRaises(Refused) as caught:
@@ -126,6 +156,14 @@ class AppTest(unittest.TestCase):
         only_leak = launcher_text("com.etisalat/leakcanary.internal.activity.LeakLauncherActivity")
         with self.assertRaises(Refused):
             read_app(phone(**{LAUNCHER_QUERY.format("com.etisalat"): only_leak}), "com.etisalat")
+
+    def test_profile_launcher_of_another_package_or_leakcanary_is_refused(self):
+        for activity, why in (("com.other/.Main", "package"), ("com.etisalat/leakcanary.internal.activity.LeakLauncherActivity", "LeakCanary")):
+            with self.assertRaises(Refused) as caught:
+                find_launcher(phone(), "com.etisalat", activity)
+            self.assertIn(activity, str(caught.exception))
+            self.assertIn(why, str(caught.exception))
+        self.assertEqual(find_launcher(phone(), "com.etisalat", "com.etisalat/.Splash"), "com.etisalat/.Splash")
 
     def test_app_facts_are_read(self):
         app = read_app(phone(), "com.etisalat")

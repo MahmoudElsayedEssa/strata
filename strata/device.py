@@ -79,7 +79,8 @@ def read_facts(device, serial: str) -> DeviceFacts:
         density_override=_int(_first(r"Override density:\s*(\d+)", density)),
         battery_level=_int(_first(r"(?m)^\s*level:\s*(\d+)", battery)),
         battery_temp_c=int(temperature) / 10 if temperature is not None else None,
-        emulator=serial.startswith("emulator-") or props.get("ro.kernel.qemu") == "1",
+        emulator=serial.startswith("emulator-") or props.get("ro.kernel.qemu") == "1"
+        or props.get("ro.boot.qemu") == "1" or props.get("ro.hardware") in ("ranchu", "goldfish"),
         network_adb=":" in serial or "._adb-tls-connect." in serial,
         telephony="feature:android.hardware.telephony" in features.split(),
     )
@@ -92,6 +93,8 @@ def installed_packages(device) -> List[str]:
 def choose_package(device, candidates: List[str], chosen: Optional[str] = None) -> str:
     installed = set(installed_packages(device))
     if chosen:
+        if chosen not in candidates:
+            raise Refused(f"--package {chosen} is not one of the profile's packages: {', '.join(candidates)}. Choose one of those, or add the package name to the profile.")
         if chosen not in installed:
             raise Refused(f"--package {chosen} is not installed on the device. Install that build or choose one of: {', '.join(candidates)}.")
         return chosen
@@ -105,6 +108,10 @@ def choose_package(device, candidates: List[str], chosen: Optional[str] = None) 
 
 def find_launcher(device, package: str, launcher_activity: Optional[str] = None) -> str:
     if launcher_activity:
+        if "leakcanary" in launcher_activity.lower():
+            raise Refused(f"The profile's launcher_activity {launcher_activity} is a LeakCanary activity; Strata never opens LeakCanary's launcher. Set it to {package}/.ClassName.")
+        if not launcher_activity.startswith(package + "/"):
+            raise Refused(f"The profile's launcher_activity {launcher_activity} belongs to another package than {package}. Set it to {package}/.ClassName.")
         return launcher_activity
     text = device.shell(LAUNCHER_QUERY.format(package))
     found = []

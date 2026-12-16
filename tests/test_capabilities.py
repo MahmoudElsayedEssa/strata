@@ -36,6 +36,12 @@ class CapabilitiesTest(unittest.TestCase):
         self.assertIn("40", result[0][1])
         self.assertIn("37", result[0][1])
 
+    def test_stressor_without_min_api_needs_api_26(self):
+        result = skipped([{"name": "x"}], facts(api=25))
+        self.assertEqual(names(result), ["x"])
+        self.assertIn("26", result[0][1])
+        self.assertEqual(skipped([{"name": "x"}], facts(api=26)), [])
+
     def test_offline_never_turns_wifi_off_over_network_adb(self):
         self.assertEqual(offline_method(facts()), "wifi_and_data")
         self.assertEqual(offline_method(facts(network_adb=True)), "data_only")
