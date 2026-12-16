@@ -1,6 +1,8 @@
 import json
 import os
+import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -530,6 +532,82 @@ class HistoryTest(unittest.TestCase):
         self.assertIn("lock", given["_note"].lower())
         self.assertGreater(clock.now, 0)
         self.assertEqual(lock.read_text(encoding="utf-8"), "4242")
+
+    def test_a_lock_of_thousands_of_digits_is_not_a_pid_and_raises_nothing(self):
+        """R1: int() has a digit limit on newer Pythons; `__enter__` never raises."""
+        limit = getattr(sys, "get_int_max_str_digits", lambda: None)()
+        if limit is not None:
+            sys.set_int_max_str_digits(640)
+            self.addCleanup(sys.set_int_max_str_digits, limit)
+        lock, now = self.aged_lock("9" * 5000, 3)
+        given, clock = self.take(results(RUN1, [test_entry()]), now)
+        self.assertNotIn("_note", given)
+        self.assertEqual(clock.sleeps, [])
+        self.assertFalse(lock.exists())
+
+    def test_a_pid_with_leading_zeros_is_not_our_own(self):
+        lock, now = self.aged_lock("0" + str(os.getpid()), 3)
+        calls = []
+        given, clock = self.take(results(RUN1, [test_entry()]), now, lambda pid: calls.append(pid) or True)
+        self.assertEqual(set(calls), {os.getpid()})  # parsed as a pid and asked about, not taken as our leftover
+        self.assertIn("lock", given["_note"].lower())
+        self.assertGreater(clock.now, 0)
+
+    def test_a_pid_of_zero_or_less_or_above_32_bits_is_not_a_pid(self):
+        """R4, R5: os.kill(0, 0) signals the group; ctypes wraps a pid above 2**32-1 on Windows."""
+        for text in ("0", "00", str(2 ** 32), str(2 ** 32 + 4242), str(2 ** 64)):
+            with self.subTest(text):
+                for old in self.root.iterdir():
+                    old.unlink()
+                lock, now = self.aged_lock(text, 3)
+                calls = []
+                given, clock = self.take(results(RUN1, [test_entry()]), now, lambda pid: calls.append(pid) or True)
+                self.assertEqual(calls, [])
+                self.assertNotIn("_note", given)
+                self.assertEqual(clock.sleeps, [])
+                self.assertFalse(lock.exists())
+
+    def test_the_biggest_32_bit_pid_is_still_a_pid(self):
+        lock, now = self.aged_lock(str(2 ** 32 - 1), 3)
+        calls = []
+        given, _ = self.take(results(RUN1, [test_entry()]), now, lambda pid: calls.append(pid) or True)
+        self.assertEqual(set(calls), {2 ** 32 - 1})
+        self.assertIn("lock", given["_note"].lower())
+
+    def test_two_threads_of_one_process_do_not_lose_each_others_entry(self):
+        """R2: the file lock is per process; a thread lock keeps our own-pid rule for real leftovers only."""
+        original = history.runfolder.write_json
+        self.addCleanup(setattr, history.runfolder, "write_json", original)
+        inside, second_done = threading.Event(), threading.Event()
+        first_write = []
+
+        def spy(path, data):
+            if not first_write:  # the first writer holds still until the second has had its chance
+                first_write.append(1)
+                inside.set()
+                second_done.wait(0.5)
+            return original(path, data)
+
+        history.runfolder.write_json = spy
+        errors = []
+
+        def run(run_id, finished=None):
+            try:
+                history.update(self.root, results(run_id, [test_entry()]))
+            except Exception as error:  # pragma: no cover
+                errors.append(error)
+            if finished:
+                finished.set()
+
+        first = threading.Thread(target=run, args=(RUN1,))
+        first.start()
+        self.assertTrue(inside.wait(5))
+        second = threading.Thread(target=run, args=(RUN2, second_done))
+        second.start()
+        first.join(10)
+        second.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(r["runId"] for r in history.load(self.root)["runs"]), [RUN1, RUN2])
 
     def test_a_lock_that_changed_while_it_was_checked_is_not_removed(self):
         """The unchanged-lock re-check before the unlink: a new owner's lock stays."""
