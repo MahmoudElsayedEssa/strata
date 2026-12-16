@@ -9,9 +9,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import device as device_module, engine, events, manifests, observe, plan, prepare, report, runfolder
+from strata import device as device_module, engine, events, history, manifests, observe, plan, prepare, report, runfolder
 from strata import runner
 from strata.errors import Refused
+from strata.detectors import Detection
 from strata.evidence import DATE_COMMAND
 from strata.journal import Journal
 from strata.lock import DeviceLock
@@ -650,9 +651,9 @@ class RunTest(RunCase):
                 self.cold(*(cold or [log_line(50, APP_PID, request(STAGING))]))
                 if patcher:
                     with patcher as write:
-                        with self.assertRaises(OSError):  # 7m-3 stops report failures from escaping
-                            runner.run(self.run_options(), self.env(run_test=run_test))
+                        outcome = runner.run(self.run_options(), self.env(run_test=run_test))  # nothing escapes run
                     write.assert_called_once()
+                    self.assertEqual(outcome.exit_code, 0)
                 else:
                     runner.run(self.run_options(), self.env(run_test=run_test))
                 self.assertEqual(self.locks_left(), [])
@@ -716,8 +717,8 @@ class RunTest(RunCase):
                 self.cold(*(cold or [log_line(50, APP_PID, request(STAGING))]))
                 env = self.env(run_test=self.fake_test(), signals=signals, install_interrupts=True)
                 if patcher:
-                    with patcher, self.assertRaises(OSError):
-                        runner.run(self.run_options(), env)
+                    with patcher:
+                        self.assertEqual(runner.run(self.run_options(), env).exit_code, 0)  # nothing escapes run
                 else:
                     runner.run(self.run_options(), env)
                 self.assertEqual(len(signals.calls), 2)
@@ -735,6 +736,215 @@ class RunTest(RunCase):
         self.assertEqual([t["state"] for t in data["tests"]], ["passed", "notrun"])
         self.assertEqual(data["tests"][1]["reason"], "not run: stopped")
         self.assertEqual(outcome.exit_code, 3)
+
+
+class EndOfRunTest(RunCase):
+    """7m-3: stops, failures and the end of a run. Whatever happens the journal is restored, the lock released and
+    the report written; `results.json` never goes back to `running`."""
+
+    def two_tests(self, **changes):
+        return self.run_options(recipes=("taps", "sweep"), **changes)
+
+    def leak(self, test="t1", capture=None):
+        detection = Detection("leak", "ab12cd", "static Cache.activity", ["leak"], "12-16 10:10:00.000", 31687, "")
+        evidence = {"capture": capture} if capture else None
+        return lambda observer: observer.findings.add(detection, test, 1, 1, evidence=evidence)
+
+    def end_run_adding(self, add):
+        """`Observer.end_run` that first adds a finding the way 7n-2's leak analysis does."""
+        original = observe.Observer.end_run
+
+        def end_run(observer):
+            add(observer)
+            return original(observer)
+        return mock.patch.object(observe.Observer, "end_run", end_run)
+
+    def test_a_stop_file_finishes_the_test_and_marks_the_rest_not_run(self):
+        run_test = self.fake_test(during=lambda session, test: runfolder.request_stop(session.runlog.folder))
+        outcome = runner.run(self.two_tests(), self.env(run_test=run_test))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], outcome.exit_code), ("stopped", 3, 3))
+        self.assertEqual([(t["state"], t["reason"]) for t in data["tests"]],
+                         [("passed", None), ("notrun", "not run: stopped")])
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assertEqual(self.locks_left(), [])
+
+    def test_ctrl_c_twice_still_restores_and_writes_the_report(self):
+        signals = FakeSignals()
+        calls = []
+
+        def during(session, test):
+            handler = signals.handlers[signals.SIGINT]
+            calls.append(handler)
+            handler(signals.SIGINT, None)
+            handler(signals.SIGINT, None)  # the second one raises KeyboardInterrupt inside the test
+
+        outcome = runner.run(self.two_tests(), self.env(run_test=self.fake_test(during=during), signals=signals,
+                                                       install_interrupts=True))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], outcome.exit_code, data["restored"]), ("stopped", 3, True))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(Journal(self.device, EMULATOR_SERIAL, self.journal).pending(), [])
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assertEqual(signals.handlers[signals.SIGINT], "old")
+        self.assertEqual(self.locks_left(), [])
+
+    def test_ctrl_c_twice_during_the_cold_start_ends_the_run_stopped(self):
+        signals = FakeSignals()
+        seen = []
+
+        def sleep(seconds):
+            self.clock.sleep(seconds)
+            if len(seen) < 2:
+                seen.append(seconds)
+                signals.handlers[signals.SIGINT](signals.SIGINT, None)
+
+        outcome = runner.run(self.two_tests(), self.env(run_test=self.fake_test(), signals=signals,
+                                                       install_interrupts=True, sleep=sleep))
+        self.assertEqual(len(seen), 2)
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"], outcome.exit_code), ("stopped", 3, True, 3))
+        self.assertEqual(data["reason"], "stopped at once before the first test")
+        self.assertEqual([(t["state"], t["reason"]) for t in data["tests"]], [("notrun", "not run: stopped")] * 2)
+        self.assertFalse(data["backend"])
+        self.assertEqual(self.event_types(outcome)[-1]["type"], "run-ended")
+        self.assertEqual(self.event_types(outcome)[-1]["status"], "stopped")
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assertEqual(self.locks_left(), [])
+        self.assertEqual(signals.handlers[signals.SIGINT], "old")
+
+    def test_a_failure_in_the_cold_start_restores_the_journal_and_ends_interrupted(self):
+        def cold_start(prepared, *args, **kwargs):
+            self.device.settings["system font_scale"] = "1.0"
+            prepared.journal.change("font", read="settings get system font_scale",
+                                    apply="settings put system font_scale 1.5",
+                                    restore="settings put system font_scale {original}")
+            raise RuntimeError("boom")
+
+        with mock.patch.object(prepare, "cold_start", cold_start):
+            outcome = runner.run(self.two_tests(), self.env(run_test=self.fake_test()))  # nothing escapes run
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"], outcome.exit_code),
+                         ("interrupted", 3, True, 3))
+        self.assertEqual(data["reason"], "Strata failed: RuntimeError: boom")
+        self.assertEqual([(t["state"], t["reason"]) for t in data["tests"]], [("notrun", "not run: Strata failed")] * 2)
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual(Journal(self.device, EMULATOR_SERIAL, self.journal).pending(), [])
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assertEqual(self.locks_left(), [])
+        self.assertEqual(self.event_types(outcome)[-1]["status"], "interrupted")
+
+    def test_a_failure_before_the_first_test_that_cannot_restore_exits_4(self):
+        def cold_start(prepared, *args, **kwargs):
+            self.device.settings["system font_scale"] = "1.0"
+            prepared.journal.change("font", read="settings get system font_scale",
+                                    apply="settings put system font_scale 1.5",
+                                    restore="settings put system font_scale {original}")
+            self.device.refuse.add("system font_scale")
+            raise RuntimeError("boom")
+
+        with mock.patch.object(prepare, "cold_start", cold_start):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"], outcome.exit_code),
+                         ("interrupted", 4, False, 4))
+        self.assertTrue(data["problems"])
+        self.assertEqual(self.locks_left(), [])
+
+    def test_a_device_gone_still_writes_the_report_and_exits_3(self):
+        def during(session, test):
+            if test["id"] == "t1":
+                self.fake_run.listing = "List of devices attached\n\n"
+
+        outcome = runner.run(self.two_tests(), self.env(run_test=self.fake_test(during=during)))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], outcome.exit_code), ("interrupted", 3))
+        self.assertEqual(data["tests"][1]["state"], "notrun")
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assertEqual(self.locks_left(), [])
+
+    def test_a_report_or_history_failure_is_a_strata_error_and_keeps_the_exit_code(self):
+        for name, target, part in (("report.write", report, "report"), ("history.update", history, "history")):
+            with self.subTest(name):
+                self.cold(log_line(50, APP_PID, request(STAGING)))
+                with mock.patch.object(target, name.split(".")[1], side_effect=OSError("disk full")):
+                    outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+                self.assertEqual(outcome.exit_code, 0)
+                data = self.results_of(outcome)
+                self.assertEqual((data["status"], data["exitCode"]), ("completed", 0))
+                self.assertIn({"test": None, "detail": part + ": OSError: disk full", "t": None}, data["stratErrors"])
+                events_seen = self.event_types(outcome)
+                kinds = [e["type"] for e in events_seen]
+                self.assertIn("strata-error", kinds[kinds.index("run-ended"):])
+                self.assertEqual(self.locks_left(), [])
+
+    def test_a_backend_change_left_at_the_end_is_said_and_is_not_a_finding(self):
+        pending = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        with mock.patch.object(observe.Observer, "end_run", return_value=pending):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual(data["findings"], [])
+        self.assertIn("backend changed: mab.etisalat.com.eg (seen at the end of the run; no test was left to stop)",
+                      data["notes"])
+        self.assertEqual(data["reason"], "backend changed: mab.etisalat.com.eg")
+        self.assertEqual((data["status"], data["exitCode"], data["backend"]["class"]), ("completed", 0, "test"))
+        self.assertNotIn("mab.etisalat.com.eg", report.render(data, shareable=True))
+
+    def test_a_finding_added_after_its_test_ended_is_listed_with_that_test(self):
+        with self.end_run_adding(self.leak("t1")):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual(len(data["findings"]), 1)
+        test = data["tests"][0]
+        self.assertEqual((test["state"], test["findingIds"]), ("found", [data["findings"][0]["id"]]))
+        self.assertEqual((outcome.exit_code, data["exitCode"]), (1, 1))
+
+    def test_a_late_finding_does_not_lower_a_worse_exit_code(self):
+        run_test = self.fake_test(during=lambda session, test: runfolder.request_stop(session.runlog.folder))
+        with self.end_run_adding(self.leak("t1")):
+            outcome = runner.run(self.two_tests(), self.env(run_test=run_test))
+        data = self.results_of(outcome)
+        self.assertEqual((data["tests"][0]["state"], data["exitCode"]), ("found", 3))
+
+    def test_the_capture_note_is_written_exactly_when_a_capture_was_kept(self):
+        kept = {"state": "kept", "reason": "", "file": "tests/t1/capture.png"}
+        with self.end_run_adding(self.leak("t1", capture=kept)):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        self.assertEqual(self.results_of(outcome)["notes"].count(report.CAPTURE_NOTE), 1)
+        self.cold(log_line(50, APP_PID, request(STAGING)))
+        with self.end_run_adding(self.leak("t1")):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        self.assertNotIn(report.CAPTURE_NOTE, self.results_of(outcome)["notes"])
+
+    def test_the_capture_note_is_written_for_a_kept_capture_of_a_test(self):
+        def run_test(session, test):
+            result = self.fake_test()(session, test)
+            result["capture"] = {"state": "kept", "reason": "", "file": "tests/t1/capture.png"}
+            return result
+
+        outcome = runner.run(self.run_options(), self.env(run_test=run_test))
+        self.assertEqual(self.results_of(outcome)["notes"].count(report.CAPTURE_NOTE), 1)
+
+    def test_a_failing_end_of_run_is_a_strata_error_and_the_run_still_ends(self):
+        with mock.patch.object(observe.Observer, "end_run", side_effect=RuntimeError("no end")):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], outcome.exit_code), ("completed", 0))
+        self.assertEqual([e["detail"] for e in data["stratErrors"]], ["end of run: RuntimeError: no end"])
+        self.assertTrue((outcome.folder / "report.html").exists())
+
+    def test_results_json_is_never_set_back_to_running_after_the_run(self):
+        original = runner.recorder.Recorder.__init__
+
+        def init(recording, runlog, given=()):
+            original(recording, runlog, given)
+            recording.add(RunTest.always_raises)
+
+        with mock.patch.object(runner.recorder.Recorder, "__init__", init):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"]), ("completed", 0))
+        self.assertIsNotNone(data["endedAt"])
 
 
 class GivenRecipesTest(RunCase):

@@ -319,33 +319,147 @@ def _cleanup(*steps):
 
 
 def _guarded(action):
-    """A step whose failure must not change the outcome (a refusal already being reported)."""
+    """A step whose failure must not change the outcome (a refusal already being reported, a part of the closing)."""
     try:
         action()
-    except Exception:
+    except (Exception, KeyboardInterrupt):
         pass
 
 
-def _finish_files(options, env, folder, data):
-    """g: the history of the run (its answer goes into the findings and the notes); h: the report."""
-    histories = history.update(folder.parent, data, clock=env.clock, sleep=env.sleep,
-                               alive=env.alive or lock.pid_alive, now=env.wall)
-    for finding in data["findings"]:
-        if finding.get("id") in histories:
-            finding["history"] = histories[finding["id"]]
-    if histories.get("_note"):
-        data["notes"].append(histories["_note"])
-    runfolder.write_json(folder / runfolder.RESULTS, data)
+def _strata_error(recording, into, part, error):
+    """A part of the end of a run failed (FR-K3): one `strata-error` event and one line in `into` (the `stratErrors`)."""
+    detail = "%s: %s: %s" % (part, type(error).__name__, error)
+    _guarded(lambda: recording.emit("strata-error", test=None, detail=detail))
+    if not any(item.get("test") is None and item.get("detail") == detail for item in into):  # a writer may have it
+        into.append({"test": None, "detail": detail, "t": None})
 
 
-def _write_report(options, env, folder, data):
-    path = report.write(folder, data)
-    if not options.json:
-        env.write("Report: %s\n" % path)
+def _drop_writers(recording):
+    """Nothing after the run may write a `running` copy of `results.json` (`Recorder.close()` sends count lines)."""
+    recording.listeners[:] = [item for item in recording.listeners if not isinstance(item, results.ResultsWriter)]
+
+
+def _save(folder, data, recording, part="results"):
+    try:
+        runfolder.write_json(folder / runfolder.RESULTS, data)
+    except (Exception, KeyboardInterrupt) as error:
+        _strata_error(recording, data["stratErrors"], part, error)
+
+
+def _publish(options, env, recording, folder, data):
+    """g: the history of the run (its answer goes into the findings and the notes); h: the report. Each in its own
+    `try`: a failure is a `strata-error`, never a change of the exit code."""
+    try:
+        histories = history.update(folder.parent, data, clock=env.clock, sleep=env.sleep,
+                                   alive=env.alive or lock.pid_alive, now=env.wall)
+        for finding in data["findings"]:
+            if finding.get("id") in histories:
+                finding["history"] = histories[finding["id"]]
+        if histories.get("_note"):
+            data["notes"].append(histories["_note"])
+    except (Exception, KeyboardInterrupt) as error:
+        _strata_error(recording, data["stratErrors"], "history", error)
+    _save(folder, data, recording)  # the findings' history, the note and any line above
+    try:
+        path = report.write(folder, data)
+        if not options.json:
+            env.write("Report: %s\n" % path)
+    except (Exception, KeyboardInterrupt) as error:
+        _strata_error(recording, data["stratErrors"], "report", error)
+        _save(folder, data, recording)
+
+
+def _has_kept_capture(findings, tests):
+    def kept(holder):
+        capture = holder.get("capture") if isinstance(holder, dict) else None
+        return isinstance(capture, dict) and capture.get("state") == "kept"
+    return any(kept(f.get("evidence")) for f in findings) or any(kept(t) for t in tests)
+
+
+def _late_findings(summary, findings):
+    """c: a finding added after its test ended (7n-2's leaks) belongs to that test; FR-R8 order 4, 3, 1, 0."""
+    by_id = {result["id"]: result for result in summary["tests"]}
+    became_found = False
+    for finding in findings:
+        for test_id in finding.get("tests") or []:
+            result = by_id.get(test_id)
+            if result is None:
+                continue
+            if finding["id"] not in result["findingIds"]:
+                result["findingIds"].append(finding["id"])
+            if result["state"] == "passed":
+                result["state"] = "found"
+                became_found = True
+    if became_found and summary["exitCode"] == 0:
+        summary["exitCode"] = 1
+
+
+def _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, results_writer):
+    """The end of a run that has a summary (a to h): late findings and a backend change left at the end, the notes,
+    `results.json`, the history, the report. Every part has its own `try`; the exit code is the run's."""
+    errors = results_writer.strata_errors if results_writer is not None else []
+    changes = []
+    if observer is not None:
+        try:  # a
+            changes = [item for item in observer.end_run() if isinstance(item, dict) and item.get("kind") == "backend"]
+        except (Exception, KeyboardInterrupt) as error:
+            _strata_error(recording, errors, "end of run", error)
+    _drop_writers(recording)  # b
+    findings = observer.findings.all() if observer is not None else []
+    try:
+        _late_findings(summary, findings)  # c
+        if changes:  # d
+            host = changes[0].get("host")
+            context.setdefault("notes", []).append(
+                "backend changed: %s (seen at the end of the run; no test was left to stop)" % host)
+            summary["reason"] = summary.get("reason") or "backend changed: %s" % host
+        notes = context.setdefault("notes", [])  # e
+        if _has_kept_capture(findings, summary["tests"]) and report.CAPTURE_NOTE not in notes:
+            notes.append(report.CAPTURE_NOTE)
+    except (Exception, KeyboardInterrupt) as error:
+        _strata_error(recording, errors, "end of run", error)
+    try:  # f
+        data = results.build(run_id, folder.name, context, tests, findings, summary, errors, started_at,
+                             _now_text(env))
+    except (Exception, KeyboardInterrupt) as error:  # the run still ends with the exit code it had
+        data = results.refused(run_id, folder.name, context, summary.get("reason"), started_at=started_at)
+        data.update({"status": summary["status"], "exitCode": summary["exitCode"], "restored": summary["restored"],
+                     "stratErrors": list(errors), "problems": summary.get("problems") or []})
+        _strata_error(recording, data["stratErrors"], "results", error)
+    _save(folder, data, recording)
+    _publish(options, env, recording, folder, data)
+    return data
+
+
+def _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared, observer, error):
+    """A second Ctrl-C or a Strata failure before `run_plan` returned: restore the journal, say so, write the report."""
+    problems = []
+    restored = True
+    if prepared is not None:
+        try:
+            problems = [dataclasses.asdict(problem) for problem in prepared.journal.restore()]
+            restored = not problems and not prepared.journal.pending()
+        except (Exception, KeyboardInterrupt) as failure:
+            restored = False
+            problems.append({"key": "journal", "expected": "restored",
+                             "actual": "restore failed: %s: %s" % (type(failure).__name__, failure)})
+    if isinstance(error, KeyboardInterrupt):
+        status, reason, why = "stopped", "stopped at once before the first test", engine.NOT_RUN_STOPPED
+    else:
+        status, reason, why = "interrupted", "Strata failed: %s: %s" % (type(error).__name__, error), engine.NOT_RUN_FAILED
+    summary = {"runId": run_id, "status": status, "reason": reason, "exitCode": 3 if restored else 4,
+               "restored": restored, "tests": [engine.blank_result(test, "notrun", why) for test in tests],
+               "problems": problems}
+    _guarded(lambda: recording.emit("run-ended", status=status, exitCode=summary["exitCode"]))
+    return _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, None)
 
 
 def run(options, env=None, tests=None):
-    """One run, from the tests to the report (FR-R1, R8, R9, K5, C4, C5, D7, S2, S3, S5, S14); returns its `Outcome`."""
+    """One run, from the tests to the report (FR-R1, R8, R9, K5, C4, C5, D7, S2, S3, S5, S14); returns its `Outcome`.
+
+    Nothing escapes it but a `KeyboardInterrupt` that arrives while the lock and the handlers are let go. Whatever
+    happens the journal is restored, the lock released, the report written and `results.json` ends in its final state.
+    """
     env = env or Env()
     early = None
     try:
@@ -377,7 +491,7 @@ def run(options, env=None, tests=None):
     printer = console.Printer(console.Console(json_mode=options.json), lambda line: env.write(line + "\n"))
     recording = recorder.Recorder(runlog, [printer])
     stop = control.StopSource(folder)
-    held = put_back = None
+    held = put_back = prepared = observer = results_writer = None
     context = {"startedAt": started_at}
     data = None
     try:
@@ -430,17 +544,14 @@ def run(options, env=None, tests=None):
                 skip_refused=options.skip_refused, max_minutes=meta["maxMinutes"], run_id=run_id,
                 run_test=env.run_test)
         except Refused as error:  # NotRestored too
-            recording.listeners[:] = [item for item in recording.listeners
-                                      if not isinstance(item, results.ResultsWriter)]  # as on the success path
+            _drop_writers(recording)  # as on the success path
             data = _refused(options, env, recording, printer, folder, run_id, context, error, started_at)
+        except (Exception, KeyboardInterrupt) as error:  # a second Ctrl-C, or a Strata bug: nothing escapes `run`
+            data = _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared,
+                                observer, error)
         else:
-            if results_writer in recording.listeners:  # nothing after the run may write a `running` copy
-                recording.listeners.remove(results_writer)
-            data = results.build(run_id, folder.name, context, tests, observer.findings.all(), summary,
-                                 results_writer.strata_errors, started_at, _now_text(env))
-            runfolder.write_json(folder / runfolder.RESULTS, data)
-            _finish_files(options, env, folder, data)
-            _write_report(options, env, folder, data)
+            data = _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer,
+                          results_writer)
     finally:
         _cleanup(held.release if held is not None else None, printer.flush, put_back, recording.close)
     return Outcome(data["exitCode"], run_id, folder)
@@ -451,9 +562,8 @@ def _refused(options, env, recording, printer, folder, run_id, context, error, s
     code = getattr(error, "exit_code", 2)
     _guarded(lambda: recording.emit("run-ended", status="refused", exitCode=code, reason=str(error)))
     if not options.json:
-        env.write_error("strata: %s\n" % error)
+        _guarded(lambda: env.write_error("strata: %s\n" % error))
     data = results.refused(run_id, folder.name, context, str(error), exit_code=code, started_at=started_at)
-    runfolder.write_json(folder / runfolder.RESULTS, data)
-    _guarded(lambda: _finish_files(options, env, folder, data))
-    _guarded(lambda: _write_report(options, env, folder, data))
+    _save(folder, data, recording)
+    _publish(options, env, recording, folder, data)
     return data
