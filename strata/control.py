@@ -25,8 +25,9 @@ def detach(folder, popen=subprocess.Popen, os_name=os.name, executable=sys.execu
     """Start `strata run --from-request <folder>` as its own process and return its pid at once.
 
     Its output is appended to `<folder>/strata.log` (private); it has no stdin, no terminal and, on Windows, no window.
-    The child's pid is written to `run.pid` before this returns (the run writes its own pid again at its start), so a
-    child that dies before writing anything reads `interrupted`. On Windows the child breaks away from the job its parent
+    `run.pid` holds the pid of the launched process or of the run itself, written before this returns (the run writes
+    its own pid again at its start): on Windows a venv launcher can be the first and the real interpreter the second;
+    both live as long as the run. A child that dies before writing anything reads `interrupted`. On Windows the child breaks away from the job its parent
     is in; where the job forbids that, it starts without breaking away.
     """
     folder = Path(folder)
@@ -133,10 +134,14 @@ def wait(root, ref, timeout, clock, sleep, poll=1.0, alive=lock.pid_alive):
         current = status(root, ref, alive)
         if current["status"] != "running":
             return current
-        if timeout is not None and clock() - started >= timeout:
+        if timeout is None:
+            sleep(poll)
+            continue
+        elapsed = clock() - started
+        if elapsed >= timeout:
             current["waited"] = "timeout"
             return current
-        sleep(poll if timeout is None else min(poll, timeout - (clock() - started)))
+        sleep(min(poll, timeout - elapsed))
 
 
 def stop(root, ref):

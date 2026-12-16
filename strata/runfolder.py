@@ -70,6 +70,13 @@ def new_run(root, now):
 
 
 def _is_run_folder(path):
+    """A real folder: not a symlink, and (Python 3.12+) not a junction.
+
+    Before 3.12 `os.path.isjunction` does not exist, so a Windows junction is not seen (T7-3, T7-17).
+    """
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(path):
+        return False
     return path.is_dir() and not os.path.islink(path)
 
 
@@ -110,7 +117,8 @@ def _finite(value):
 def write_json(path, data, os_name=os.name, sleep=time.sleep):
     """Write `data` as UTF-8 JSON whole or not at all: a temp file beside it, then `os.replace`.
 
-    The file is private (0600). A figure that is not a number (NaN, infinity) is written as null. On Windows a
+    The file is private (0600). A figure that is not a number (NaN, infinity) is written as null; a non-finite float
+    used as a dict key raises `ValueError` (keys are never changed). On Windows a
     `PermissionError` from `os.replace` (another process has the file open) is tried again, `REPLACE_TRIES` times
     in all; elsewhere never. On any failure the old file stays, no temp file is left, the error is raised.
     """
@@ -173,7 +181,10 @@ def read_events(folder, start=0):
 
 
 def write_pid(folder, pid=None):
-    """`run.pid` = `{"pid": n}`, written by the process that runs (this one unless `pid` is given)."""
+    """`run.pid` = `{"pid": n}`: the pid of the launched process or of the run itself (this process unless `pid` is given).
+
+    On Windows a venv launcher can be the first and the real interpreter the second; both live as long as the run.
+    """
     write_json(Path(folder) / PID, {"pid": os.getpid() if pid is None else pid})
 
 
