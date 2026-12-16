@@ -1,0 +1,116 @@
+{
+ "schema": "strata/1",
+ "runId": "run-20261210-090000",
+ "folder": "2026-12-10_09-00-00",
+ "status": "found",
+ "reason": null,
+ "exitCode": 1,
+ "restored": true,
+ "startedAt": "2026-12-10T09:00:00",
+ "endedAt": "2026-12-10T09:05:00",
+ "device": {},
+ "app": {
+  "package": "com.example.shop"
+ },
+ "backend": {
+  "class": "test"
+ },
+ "plan": {
+  "name": null,
+  "tests": 2
+ },
+ "tests": [
+  {
+   "id": "t1",
+   "n": 1,
+   "screen": {
+    "id": "Home",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "taps",
+    "noTap": false,
+    "digest": "0123456789abcdef"
+   },
+   "seed": 4242,
+   "events": {
+    "planned": 10,
+    "sent": 10
+   },
+   "state": "passed",
+   "reason": null,
+   "findingIds": []
+  },
+  {
+   "id": "t2",
+   "n": 2,
+   "screen": {
+    "id": "PayBill",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "fast",
+    "noTap": false,
+    "digest": "fedcba9876543210"
+   },
+   "seed": 7,
+   "events": {
+    "planned": 5,
+    "sent": 5
+   },
+   "state": "found",
+   "reason": "crash F-0001",
+   "findingIds": [
+    "F-0001"
+   ]
+  }
+ ],
+ "findings": [
+  {
+   "id": "F-0001",
+   "kind": "crash",
+   "signature": "java.lang.IllegalStateException: bill",
+   "frame": "com.example.shop.pay.BillActivity.onCreate",
+   "stack": [],
+   "count": 1,
+   "tests": [
+    "t2"
+   ],
+   "first": {
+    "test": "t2",
+    "burst": 1,
+    "event": 3,
+    "after": null,
+    "approximate": false,
+    "time": "09:03:11"
+   },
+   "last": {
+    "test": "t2",
+    "burst": 1,
+    "event": 3,
+    "time": "09:03:11"
+   },
+   "history": {
+    "state": "new"
+   },
+   "evidence": {
+    "capture": null,
+    "log": [],
+    "logOmitted": 0
+   },
+   "replay": {
+    "command": "strata replay F-0001 --run run-20261210-090000 --until-first",
+    "class": "same-input-env",
+    "differs": [],
+    "reproduced": {
+     "times": 0,
+     "of": 0
+    }
+   }
+  }
+ ],
+ "skipped": [],
+ "notes": [],
+ "stratErrors": [],
+ "problems": []
+}

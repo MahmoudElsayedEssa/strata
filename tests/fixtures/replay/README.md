@@ -1,0 +1,1 @@
+A recorded run folder for tests/test_replay.py: a runs folder with one run, `2026-12-10_09-00-00` (`run-20261210-090000`). Written by hand in the shapes of docs/schema.md; t1 passed, t2 found F-0001. Tests copy it to a temp folder.
