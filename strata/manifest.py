@@ -21,7 +21,7 @@ DEVICE_KEYS = ("model", "android", "widthPx", "heightPx", "density", "rotation",
 
 def _pick(values, keys):
     values = values or {}
-    return {key: copy.deepcopy(values.get(key)) for key in keys}
+    return {key: _json_safe(values.get(key)) for key in keys}
 
 
 def _json_safe(value):
@@ -34,8 +34,7 @@ def _json_safe(value):
 
 def _start(start):
     start = start or {}
-    return {"cold": start.get("cold"), "snapshot": start.get("snapshot"), "loggedIn": start.get("loggedIn"),
-            "screen": _pick(start.get("screen"), ("id", "confirmed"))}
+    return {**_pick(start, ("cold", "snapshot", "loggedIn")), "screen": _pick(start.get("screen"), ("id", "confirmed"))}
 
 
 class Manifest:
@@ -48,11 +47,11 @@ class Manifest:
             "schema": SCHEMA,
             "strata": strata_version,
             "app": _pick(app, APP_KEYS),
-            "backend": {"class": backend.get("class"), "evidence": copy.deepcopy(backend.get("evidence") or [])},
+            "backend": {"class": backend.get("class"), "evidence": _json_safe(backend.get("evidence") or [])},
             "device": _pick(device, DEVICE_KEYS),
             "start": _start(start),
-            "recipe": copy.deepcopy(recipe),  # the whole recipe as used, not its name
-            "seed": seed,
+            "recipe": _json_safe(recipe),  # the whole recipe as used, not its name
+            "seed": _json_safe(seed),
             "bursts": [],
             "stressors": [],
             "recoveries": [],
@@ -63,16 +62,16 @@ class Manifest:
         return copy.deepcopy(self._data)
 
     def add_burst(self, n, seed, events_file, injected):
-        self._data["bursts"].append({"n": n, "seed": seed, "eventsFile": events_file, "injected": injected})
+        self._data["bursts"].append({"n": n, "seed": _json_safe(seed), "eventsFile": events_file, "injected": injected})
         return self.write()
 
     def add_stressor(self, order, burst, name, values, effect):
         self._data["stressors"].append({"order": order, "burst": burst, "name": name,
-                                        "values": _json_safe(values), "effect": effect})
+                                        "values": _json_safe(values), "effect": _json_safe(effect)})
         return self.write()
 
     def add_recovery(self, burst, detail):
-        self._data["recoveries"].append({"burst": burst, "detail": detail})
+        self._data["recoveries"].append({"burst": burst, "detail": _json_safe(detail)})
         return self.write()
 
     def end(self, state, reason):
@@ -86,7 +85,7 @@ class Manifest:
             make_private_folder(self.folder)
             descriptor, temporary = tempfile.mkstemp(dir=self.folder, prefix=".manifest-", suffix=".tmp")
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(self._data, handle, ensure_ascii=False, indent=1)
+                json.dump(self._data, handle, ensure_ascii=False, indent=1, default=str)
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())

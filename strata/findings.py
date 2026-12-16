@@ -16,14 +16,22 @@ ENVIRONMENT = (
 )
 
 
+# Null is an answer here, not "unknown": no emulator snapshot was loaded (docs/schema.md `start`).
+NULL_IS_A_VALUE = (("start", "snapshot"),)
+
+
 def replay_command(target, run_id, until_first=False):
     """`strata replay <F-NNNN|tN> --run <runId> [--until-first]`; step 7 parses it."""
     return "strata replay %s --run %s%s" % (target, run_id, " --until-first" if until_first else "")
 
 
 def _lookup(manifest, section, key):
+    """(value, known): known when the key is there and not null (a manifest writes null for unknown)."""
     value = (manifest or {}).get(section)
-    return value.get(key) if isinstance(value, dict) else None, isinstance(value, dict) and key in value
+    found = value.get(key) if isinstance(value, dict) else None
+    if (section, key) in NULL_IS_A_VALUE:
+        return found, isinstance(value, dict) and key in value
+    return found, found is not None
 
 
 def replay_class(recorded, current, lists_changed=()):
@@ -32,8 +40,8 @@ def replay_class(recorded, current, lists_changed=()):
     `recorded` is the manifest; `current` has the same sections for the device and app now. `lists_changed` is
     a list of sentences, one per change made to the event lists (for example rescaled to another screen size);
     any of them makes the replay `best-effort`. Without that, a difference in the environment gives
-    `same-input` (the lists are sent unchanged) and none gives `same-input-env`. A key missing on either side
-    was not compared: it is listed as `<section>.<key> not compared` and the class is at most `same-input`.
+    `same-input` (the lists are sent unchanged) and none gives `same-input-env`. A key missing or null on either
+    side was not compared: it is listed as `<section>.<key> not compared` and the class is at most `same-input`.
     """
     differs = list(lists_changed or ())
     changes = []
@@ -46,10 +54,11 @@ def replay_class(recorded, current, lists_changed=()):
             changes.append("%s.%s: %s -> %s" % (section, key, before, now))
     screen_before = ((recorded or {}).get("start") or {}).get("screen") or {}
     screen_now = ((current or {}).get("start") or {}).get("screen") or {}
-    if "id" not in screen_before or "id" not in screen_now:
+    id_before, id_now = screen_before.get("id"), screen_now.get("id")
+    if id_before is None or id_now is None:
         changes.append("start.screen.id not compared")
-    elif screen_before["id"] != screen_now["id"]:
-        changes.append("start.screen.id: %s -> %s" % (screen_before["id"], screen_now["id"]))
+    elif id_before != id_now:
+        changes.append("start.screen.id: %s -> %s" % (id_before, id_now))
     if differs:
         return "best-effort", differs + changes
     if changes:
@@ -101,7 +110,7 @@ class Findings:
                       "approximate": bool(detection.approximate), "time": detection.time},
             "last": dict(position),
             "history": {"state": "new"},
-            "evidence": {"capture": None, "log": []},
+            "evidence": {"capture": None, "log": [], "logOmitted": 0},
             "replay": {"command": replay_command(identifier, self.run_id, until_first=True),
                        "class": "same-input-env", "differs": [], "reproduced": {"times": 0, "of": 0}},
         }

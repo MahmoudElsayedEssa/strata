@@ -1,6 +1,7 @@
 import unittest
 
 from strata.detectors import Detection
+from strata.manifest import Manifest
 from strata.findings import Findings, replay_class, replay_command
 
 PACKAGE = "com.etisalat"
@@ -40,7 +41,7 @@ class FindingsTest(unittest.TestCase):
                                         "history", "evidence", "replay"})
         self.assertEqual(set(finding["first"]), {"test", "burst", "event", "after", "approximate", "time"})
         self.assertEqual(set(finding["last"]), {"test", "burst", "event", "time"})
-        self.assertEqual(set(finding["evidence"]), {"capture", "log"})
+        self.assertEqual(set(finding["evidence"]), {"capture", "log", "logOmitted"})
         self.assertEqual(set(finding["replay"]), {"command", "class", "differs", "reproduced"})
         self.assertEqual(set(finding["replay"]["reproduced"]), {"times", "of"})
         self.assertEqual(finding["history"], {"state": "new"})
@@ -53,7 +54,7 @@ class FindingsTest(unittest.TestCase):
         capture = {"state": "kept", "reason": "", "offsetS": 1.0, "screen": "Home", "file": "evidence/F-0001.png"}
         finding = add(findings, crash(), evidence={"capture": capture, "log": ["a"]})
         add(findings, crash(), test="t2", evidence={"capture": {"state": "off"}, "log": ["b"]})
-        self.assertEqual(finding["evidence"], {"capture": capture, "log": ["a"]})
+        self.assertEqual(finding["evidence"], {"capture": capture, "log": ["a"], "logOmitted": 0})
         findings.set_evidence("F-0001", log=["a", "b"])
         self.assertEqual(finding["evidence"]["log"], ["a", "b"])
         self.assertEqual(finding["evidence"]["capture"], capture)
@@ -175,6 +176,32 @@ class FindingsTest(unittest.TestCase):
         # best-effort stays best-effort and lists both kinds
         cls, differs = replay_class(recorded, now, lists_changed=["rescaled"])
         self.assertEqual((cls, differs), ("best-effort", ["rescaled", "device.fontScale not compared"]))
+
+    def test_a_value_the_manifest_writes_as_null_is_not_known_and_is_not_compared(self):
+        def manifest(**device):
+            return Manifest("unused", {"package": PACKAGE, "versionName": "5.1"}, {"class": "test"},
+                            dict({"model": "Pixel", "fontScale": 1.0}, **device),
+                            {"cold": True, "screen": {"id": None, "confirmed": None}}, {}, 1).to_dict()
+
+        both_null = manifest(fontScale=None)
+        self.assertIsNone(both_null["device"]["fontScale"])  # the key is there, with null
+        cls, differs = replay_class(both_null, manifest(fontScale=None))
+        self.assertEqual(cls, "same-input")
+        self.assertIn("device.fontScale not compared", differs)
+        self.assertIn("start.screen.id not compared", differs)
+        self.assertFalse([d for d in differs if "->" in d])
+        # null on one side is not a difference either
+        for recorded, now in ((manifest(fontScale=None), manifest()), (manifest(), manifest(fontScale=None))):
+            cls, differs = replay_class(recorded, now)
+            self.assertEqual(cls, "same-input")
+            self.assertIn("device.fontScale not compared", differs)
+            self.assertFalse([d for d in differs if "fontScale:" in d])
+        # a screen id known on both sides is compared again
+        known = manifest()
+        known["start"]["screen"]["id"] = "home"
+        other = manifest()
+        other["start"]["screen"]["id"] = "plans"
+        self.assertIn("start.screen.id: home -> plans", replay_class(known, other)[1])
 
 
 if __name__ == "__main__":

@@ -114,6 +114,23 @@ class ManifestTest(Case):
         self.assertTrue(manifest.add_burst(2, 222, "bursts/b002.mks", 100))  # the bad value did not poison later writes
         self.assertEqual([b["n"] for b in read_manifest(self.path)["bursts"]], [1, 2])
 
+    def test_a_value_json_cannot_hold_in_the_recipe_the_backend_or_a_recovery_does_not_freeze_the_manifest(self):
+        loop = []
+        loop.append(loop)
+        manifest = self.make(recipe=dict(RECIPE, seen={1, 2}, where=Path("x")),
+                             backend={"class": "test", "evidence": [{"host": "h", "first": Path("y")}]})
+        self.assertTrue(manifest.add_burst(1, 111, "bursts/b001.mks", 98))
+        self.assertTrue(manifest.add_recovery(1, {"reopened": Path("z"), "tries": {1, 2}}))
+        self.assertTrue(manifest.add_recovery(2, loop))
+        self.assertTrue(manifest.add_burst(2, 222, "bursts/b002.mks", 100))  # still writing
+        data = read_manifest(self.path)
+        self.assertEqual(data["recipe"]["name"], "gentle")
+        self.assertEqual(data["recipe"]["where"], "x")
+        self.assertEqual(data["backend"]["evidence"][0]["first"], "y")
+        self.assertEqual(data["recoveries"][0]["detail"]["reopened"], "z")
+        self.assertEqual([b["n"] for b in data["bursts"]], [1, 2])
+        self.assertIsNone(manifest.error)
+
     def test_a_write_that_fails_with_a_type_error_sets_error_and_keeps_the_old_file(self):
         manifest = self.make()
         manifest.add_burst(1, 111, "bursts/b001.mks", 98)

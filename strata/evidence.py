@@ -6,12 +6,16 @@ test (FR-S12 a). A screen on the profile's no-capture list is never photographed
 none at all (c), and a flat black screenshot (a `FLAG_SECURE` screen) is recorded as blocked, with no image.
 Times are device times as the log writes them (`MM-DD HH:MM:SS.mmm`).
 
-Order for the engine at a burst boundary: drain the log stream into `add_log` first, then call
-`boundary(..., time=<time of the last line read>)` (or the device clock). A screenshot is "before" a finding only
-when its time is earlier than the finding's, so a boundary stamped earlier than a log line already read could be
-offered for a finding that came after the picture. Take evidence only for a new finding (`Findings.is_new`).
+Order for the engine at a burst boundary: drain the log stream into `add_log` first, then call `boundary(...)`.
+A screenshot is "before" a finding only when its time is earlier than the finding's. `boundary()` therefore
+stamps the picture with the device clock read right after the screencap (an upper bound of when it was taken); a
+crash line still in flight can carry a time before that stamp, and then the picture is not offered as "before"
+it. The time of the last log line read is only a fallback for a clock that cannot be read (a lower bound, so a
+picture taken after a late crash line may then be offered for it). Take evidence only for a new finding
+(`Findings.is_new`).
 """
 import os
+import re
 import struct
 import zlib
 from collections import deque
@@ -23,6 +27,8 @@ from .detectors import elapsed, parse_line, seconds
 from .screens import top_activity
 
 SCREENCAP = "screencap"
+DATE_COMMAND = "date '+%m-%d %H:%M:%S.%N'"  # the device clock in the log's time format (toybox date; %N is nanoseconds)
+_CLOCK = re.compile(r"^(\d\d-\d\d \d\d:\d\d:\d\d)(?:\.(\d+))?$")
 HELD_SHOTS = 2
 LOG_BEFORE_S = 30.0
 LOG_AFTER_S = 5.0
@@ -114,25 +120,40 @@ class Evidence:
     def boundary(self, activity, screen_id=None, time=None):
         """One raw screenshot at a burst boundary, unless the screen or the run forbids it.
 
-        Call it after every log line already read went through `add_log`, with `time` the time of the last of
-        them or the device clock; without a time the last log line's time is used (None when no line was read).
+        Call it after every log line already read went through `add_log`. Without `time`, the picture is stamped
+        with the device clock read right after the screencap (so the stamp is not before the picture was taken);
+        when the clock cannot be read the time of the last log line is used, and None when none was read. A `time`
+        you pass is used as it is: it must have been read after the picture, never the time of a line already read.
+        After the picture the screen in front is read once more: a no-capture screen (or an unreadable one while
+        screens are listed) that came up meanwhile makes the picture `withheld` and its pixels are dropped.
         """
-        if time is None:
-            time = self._last_time
         if self.policy.captures_off:
-            shot = Shot(activity, screen_id, time, "off", OFF_REASON)
+            shot = Shot(activity, screen_id, time or self._last_time, "off", OFF_REASON)
         elif not self.policy.may_take(activity, screen_id):
-            shot = Shot(activity, screen_id, time, "withheld", WITHHELD)
+            shot = Shot(activity, screen_id, time or self._last_time, "withheld", WITHHELD)
         else:
             shot = self._take(activity, screen_id, time)
         self._shots.append(shot)
         return shot
 
+    def _clock(self):
+        """The device time now as `MM-DD HH:MM:SS.mmm`; None when it cannot be read. Whole seconds mean the end of it."""
+        try:
+            found = _CLOCK.match(str(self.device.shell(DATE_COMMAND)).strip())
+        except Exception:  # best effort
+            return None
+        if not found:
+            return None
+        return "%s.%s" % (found.group(1), ((found.group(2) or "999") + "000")[:3])
+
     def _take(self, activity, screen_id, time):
         try:
             width, height, pixels = parse_screencap(self.device.exec_out(SCREENCAP))
         except Exception as problem:  # best effort: a missing picture never stops the run
-            return Shot(activity, screen_id, time, "withheld", "screenshot not taken: %s" % problem)
+            return Shot(activity, screen_id, time or self._last_time, "withheld", "screenshot not taken: %s" % problem)
+        time = time or self._clock() or self._last_time
+        if not self._front_allowed():
+            return Shot(activity, screen_id, time, "withheld", WITHHELD)
         if is_black(pixels):
             return Shot(activity, screen_id, time, "blocked", BLOCKED)
         return Shot(activity, screen_id, time, "kept", "", width, height, pixels)
@@ -221,20 +242,25 @@ class Evidence:
             self._log.popleft()
         return stored
 
-    def log_window(self, time):
-        """The stored lines from 30 s before `time` to 5 s after it (FR-E1).
-
-        At most `LOG_WINDOW_MAX` lines: when the window holds more, the ones nearest `time` stay, in order, and a
-        first line says how many were left out.
-        """
+    def _window(self, time):
         center = seconds(time)
-        window = [(at, text) for at, text in self._log if -LOG_AFTER_S <= elapsed(at, center) <= LOG_BEFORE_S]
+        return center, [(at, text) for at, text in self._log if -LOG_AFTER_S <= elapsed(at, center) <= LOG_BEFORE_S]
+
+    def log_window(self, time):
+        """The stored lines from 30 s before `time` to 5 s after it (FR-E1), every entry a real log line.
+
+        At most `LOG_WINDOW_MAX` lines: when the window holds more, the ones nearest `time` stay, in order.
+        `log_omitted(time)` says how many were left out; store it as `evidence.logOmitted`.
+        """
+        center, window = self._window(time)
         if len(window) <= LOG_WINDOW_MAX:
             return [text for _, text in window]
         nearest = sorted(range(len(window)), key=lambda i: abs(elapsed(window[i][0], center)))[:LOG_WINDOW_MAX]
-        note = "[%d of %d lines kept, the %d farthest from the finding left out]" % (
-            LOG_WINDOW_MAX, len(window), len(window) - LOG_WINDOW_MAX)
-        return [note] + [window[i][1] for i in sorted(nearest)]
+        return [window[i][1] for i in sorted(nearest)]
+
+    def log_omitted(self, time):
+        """How many lines of the window around `time` `log_window` leaves out (0 when it fits)."""
+        return max(0, len(self._window(time)[1]) - LOG_WINDOW_MAX)
 
     def end_test(self):
         """A test is over: nothing held in memory is kept (FR-S12 a)."""
