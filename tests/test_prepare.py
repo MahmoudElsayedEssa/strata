@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from strata import device as device_module, prepare
+from strata import backend, device as device_module, prepare
 from strata.adb import AdbNotFound, DeviceTimeout
 from strata.errors import NotRestored, Refused
 from strata.evidence import DATE_COMMAND
@@ -320,7 +320,7 @@ class PrepareTest(unittest.TestCase):
             prepare.take_device(prepared, "run-mine", self.lock_folder)
         self.assertEqual(caught.exception.exit_code, 4)
         self.assertIsInstance(caught.exception, Refused)
-        self.assertIn("entries still in the journal: font", str(caught.exception))
+        self.assertIn("entries not put back: font", str(caught.exception))
         self.assertIn("strata restore", str(caught.exception))
         self.assertEqual(list(self.lock_folder.glob("*.lock")), [])  # the lock was let go
         DeviceLock(SERIAL, "run-next", self.lock_folder).acquire()  # and the next run may take it
@@ -337,13 +337,14 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
         self.assertEqual([entry.key for entry in prepared.journal.pending()], ["font"])  # still pending for `strata restore`
 
-    def test_take_device_names_the_entries_still_in_the_journal(self):
+    def test_take_device_names_the_entries_not_put_back(self):
         self.leftover_journal()
         prepared = self.open()
         self.device.on(STOP_MONKEY, lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
         with self.assertRaises(NotRestored) as caught:
             prepare.take_device(prepared, "run-mine", self.lock_folder)
-        self.assertIn("entries still in the journal: font", str(caught.exception))
+        self.assertIn("entries not put back: font", str(caught.exception))
+        self.assertNotIn("still in the journal", str(caught.exception))
         self.assertNotIn("still to put back", str(caught.exception))
 
     def test_adb_start_server_errors_are_redacted(self):
@@ -407,6 +408,15 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(prepare.setting_keys([test(permission_revoke=1, large_screen=0.1)], set()),
                          ["app permissions", "screen size and density", "screen timeout"])
         self.assertEqual(prepare.SETTING_WORDS["dont_keep_activities"], "don't keep activities")
+
+    def test_setting_keys_skip_a_chance_that_is_not_a_number(self):
+        stressors = {name: True for name in prepare.SETTING_WORDS}
+        tests = [{"id": "t1", "recipe": {"name": "r", "stressors": stressors}}]
+        self.assertEqual(prepare.setting_keys(tests, set()), ["screen timeout"])
+        for bad in ("1", float("nan"), 10 ** 400, None, 0, -1):
+            with self.subTest(chance=repr(bad)):
+                tests = [{"id": "t1", "recipe": {"name": "r", "stressors": {"rotation": bad}}}]
+                self.assertEqual(prepare.setting_keys(tests, set()), ["screen timeout"])
 
     def test_the_consent_question_is_never_asked_under_json_or_without_a_terminal(self):
         prepared = self.open()
@@ -487,6 +497,20 @@ class PrepareTest(unittest.TestCase):
         self.device.answers.update({"logcat -d -t 2000": recent, PS: "PID RSS NAME\n%d 1000 %s" % (APP_PID, PACKAGE)})
         result = prepare.passive_backend(self.open())
         self.assertEqual(result.backend.cls, "production")
+
+    def test_a_dry_run_guess_keeps_the_any_tag_sentence(self):
+        recent = "\n".join([log_line(50, APP_PID, request("https://stg.etisalat.eg/a")),
+                            log_line(51, APP_PID, "--> GET https://mab.etisalat.com.eg/x", tag="Analytics")])
+        self.device.answers.update({"logcat -d -t 2000": recent, PS: "PID RSS NAME\n%d 1000 %s" % (APP_PID, PACKAGE)})
+        result = prepare.passive_backend(self.open())
+        self.assertEqual(result.backend.cls, "production")
+        self.assertEqual(result.backend.note, prepare.PASSIVE_NOTE + "." + backend.ANY_TAG_NOTE)
+        self.assertIn("a production or unlisted host was seen", result.backend.note.lower())
+        with self.subTest("without such a line the note is the passive note alone"):
+            recent = log_line(50, APP_PID, request("https://stg.etisalat.eg/a"))
+            self.device.answers.update({"logcat -d -t 2000": recent})
+            result = prepare.passive_backend(self.open())
+            self.assertEqual(result.backend.note, prepare.PASSIVE_NOTE)
 
     def test_cold_start_with_no_calls_is_unknown(self):
         prepared, result, clock = self.cold([log_line(50, APP_PID, "onCreate", tag="MainActivity")])

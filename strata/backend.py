@@ -13,7 +13,7 @@ NOTE = (
     "Only calls through the app's logged HTTP client are seen; calls from web views, "
     "Flutter and image loading are not seen."
 )
-ANY_TAG_NOTE = " An unlisted host was seen in a log line that is not an HTTP client line; it still counts."
+ANY_TAG_NOTE = " A production or unlisted host was seen in a log line that is not an HTTP client line; it still counts."
 
 
 @dataclass(frozen=True)
