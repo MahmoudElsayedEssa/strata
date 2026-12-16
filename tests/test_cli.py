@@ -635,10 +635,13 @@ class CommandLineTest(unittest.TestCase):
                 command = self.replay_commands(root)[0]["command"]
                 self.assertEqual(shlex.split(command)[-2:], ["--runs", os.path.abspath(root)])
         # the Windows rules, as the command line of cmd.exe reads them
+        for folder in ("C:\\Program Files (x86)\\runs", "C:\\\u0645\u062c\u0644\u062f", "D:\\strata-runs_2"):
+            self.assertEqual(cli._replay_command("F-0001", "run-1", folder, os_name="nt")[0],
+                             'strata replay F-0001 --run run-1 --until-first --runs "%s"' % folder)
         quiet, note = cli._replay_command("F-0001", "run-1", "C:\\my runs", os_name="nt")
         self.assertEqual(quiet, 'strata replay F-0001 --run run-1 --until-first --runs "C:\\my runs"')
         for folder in ("C:\\a&b", "C:\\a^b", "C:\\100%", "C:\\a|b", "C:\\a<b", 'C:\\a"b', "C:\\a$b", "C:\\a`b",
-                       "C:\\a!b", "C:\\$(id)"):
+                       "C:\\a!b", "C:\\$(id)", "C:\\a\u201cb", "C:\\a\u201db", "C:\\a\u201eb", "C:\\a;b", "C:\\a'b"):
             command, note = cli._replay_command("F-0001", "run-1", folder, os_name="nt")
             self.assertIsNone(command, folder)
             self.assertIn(folder, note)  # the folder is given in the text instead
@@ -818,7 +821,8 @@ class CommandLineTest(unittest.TestCase):
                 self.assertEqual(call("wait", "run-1")[0], 3)
 
     def test_a_really_closed_pipe_is_quiet_and_keeps_the_exit_code(self):
-        for argv in (["schema"], ["schema", "--json"], ["recipes"], ["devices", "--bogus"]):
+        for argv in (["schema"], ["schema", "--json"], ["recipes"], ["devices", "--bogus"], ["--help"], ["--version"],
+                     ["schema", "--help"]):
             with self.subTest(argv=argv):
                 reader, writer = os.pipe()
                 os.close(reader)  # nobody reads our output
@@ -830,6 +834,105 @@ class CommandLineTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 2 if argv[-1] == "--bogus" else 0, done.stderr)
                 self.assertNotIn(b"BrokenPipe", done.stderr)
                 self.assertNotIn(b"Traceback", done.stderr)
+
+    def test_a_closed_standard_output_keeps_the_exit_code(self):
+        if os.name == "nt":
+            self.skipTest("a closed descriptor 1 is a POSIX case")
+        for argv, code in ((["schema"], 0), (["recipes", "--json"], 0), (["devices", "--bogus"], 2)):
+            with self.subTest(argv=argv):
+                done = subprocess.run([sys.executable, "-m", "strata", *argv], cwd=ROOT, stderr=subprocess.PIPE,
+                                      stdout=subprocess.DEVNULL, preexec_fn=lambda: os.close(1), timeout=30)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertNotIn(b"Traceback", done.stderr)
+
+    def test_output_never_stops_for_a_character_the_stream_cannot_write(self):
+        class Stream:
+            encoding = "utf-8"
+
+            def __init__(self):
+                self.calls = []
+
+            def reconfigure(self, **kwargs):
+                self.calls.append(kwargs)
+
+        out, err = Stream(), Stream()
+        with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+            cli._utf8_output()
+        for stream in (out, err):
+            self.assertEqual([c.get("errors") for c in stream.calls], ["replace"])  # also when it is UTF-8 already
+
+    def test_a_lone_surrogate_in_a_finding_does_not_hide_the_others(self):
+        sur = make_finding("F-0001", kind="crash\ud800")
+        sur["stack"] = ["boom\ud800x"]
+        sur["frame"] = "\ud800"
+        sur["\udc00key"] = 1
+        sur["evidence"] = {"log": ["\udfff"]}
+        good = make_finding("F-0002")
+        good["stack"] = ["fine"]
+        root = self.finding_run([sur, good])
+        self.patch("strata.cli._utf8_output")  # the stream below refuses what UTF-8 cannot hold, as a terminal may
+
+        def strict(*argv):
+            raw = io.BytesIO()
+            out, err = io.TextIOWrapper(raw, encoding="utf-8", errors="strict"), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(list(argv))
+            out.flush()
+            return code, raw.getvalue().decode("utf-8"), err.getvalue()
+
+        for extra in ((), ("--json",)):
+            with self.subTest(extra=extra):
+                code, out, err = strict("findings", "latest", "--runs", str(root), *extra)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("F-0001", out)
+                self.assertIn("F-0002", out)
+                self.assertIn("fine", out)
+        data = json.loads(strict("findings", "latest", "--runs", str(root), "--json")[1])
+        self.assertEqual([f["id"] for f in data["findings"]], ["F-0001", "F-0002"])
+
+    def test_text_lines_show_no_direction_or_line_separator_characters(self):
+        nasty = make_finding("F-0001", kind="crash\u202e", signature="s")
+        nasty["frame"] = "Foo\u200f\u2066bar\u2069\u061c"
+        nasty["stack"] = ["a\u2028b\u2029c", "zero\u200cwidth stays\u200e"]
+        root = self.finding_run([nasty])
+        code, out, err = call("findings", "latest", "--runs", str(root))
+        self.assertEqual((code, err), (0, ""))
+        for bad in ("\u202e", "\u200f", "\u2066", "\u2069", "\u061c", "\u2028", "\u2029", "\u200e"):
+            self.assertNotIn(bad, out)
+        self.assertIn("zero\u200cwidth", out)  # a joiner that Arabic spelling uses stays
+
+    def test_the_report_path_is_shown_without_control_characters(self):
+        root = self.tmp / "x\x1b[2Jy"
+        folder = self.make_run(make_results("run-20261210-090000"), root=root)
+        code, out, err = call("report", "latest", "--runs", str(root))
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("\x1b", out)
+        self.assertTrue((folder / "report.html").exists())
+
+    def test_close_stdout_lets_go_of_the_descriptor_it_opens(self):
+        with mock.patch("os.open", return_value=99) as opened, mock.patch("os.dup2"), mock.patch("os.close") as closed, \
+                mock.patch.object(sys, "stdout", types.SimpleNamespace(fileno=lambda: 1)):
+            cli._close_stdout()
+        opened.assert_called_once()
+        closed.assert_called_once_with(99)
+
+    def test_a_broken_pipe_that_is_not_our_output_is_an_error(self):
+        self.patch("strata.control.status", side_effect=BrokenPipeError(32, "Broken pipe"))
+        code, out, err = call("status", "run-1")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("strata: ", err)
+
+    def test_restore_with_a_pipe_error_from_the_device_exits_4_naming_what_stays(self):
+        self.restore_setup()
+
+        def broken():
+            raise BrokenPipeError(32, "Broken pipe")
+
+        self.device.on("settings put system font_scale 1.0", broken)
+        code, out, err = call("restore")
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("font", err)
+        self.assertEqual(list(self.locks.glob("*.lock")), [])
 
     def test_a_closed_pipe_is_quiet_and_a_plain_error_is_exit_3(self):
         class Closed:

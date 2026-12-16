@@ -152,8 +152,9 @@ def parser():
 
 
 def _utf8_output():
+    """UTF-8 out, and a character the stream cannot write shows as `?` instead of stopping the command."""
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure") and (stream.encoding or "").lower().replace("-", "") != "utf8":
+        if hasattr(stream, "reconfigure"):
             try:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (ValueError, OSError):
@@ -164,14 +165,14 @@ def run_screens(args):
     profile = profiles.load_profile(args.profile or profiles.default_profile_name())
     found = profiles.search(profiles.load_catalogue(profile), args.search)
     if args.json:
-        print(json.dumps({"schema": profiles.SCHEMA, "screens": found}, indent=2))
+        _say(json.dumps({"schema": profiles.SCHEMA, "screens": found}, indent=2))
         return 0
     for screen in found:
         line = f"{screen['id']}\t{screen['name']}\t{screen['open']['kind']}"
         if screen.get("expectedActivity"):
             line += "\t" + screen["expectedActivity"]
-        print(line)
-    print(f"{len(found)} screen(s) in profile {profile['name']}.")
+        _say(line)
+    _say(f"{len(found)} screen(s) in profile {profile['name']}.")
     return 0
 
 
@@ -192,18 +193,18 @@ def run_profile_build(args):
         "endpoints": len(proposal["endpoints"]),
     }
     if args.json:
-        print(json.dumps({"schema": profiles.SCHEMA, "file": str(path), "counts": counts,
+        _say(json.dumps({"schema": profiles.SCHEMA, "file": str(path), "counts": counts,
                           "notes": proposal["notes"]}, indent=2, ensure_ascii=False))
         return 0
-    print(f"Wrote {path}")
-    print(f"{_plural(counts['screens'], 'screen')} ({counts['unconfirmed']} unconfirmed), "
+    _say(f"Wrote {path}")
+    _say(f"{_plural(counts['screens'], 'screen')} ({counts['unconfirmed']} unconfirmed), "
           f"{_plural(counts['duplicatesDropped'], 'duplicate')} dropped, "
           f"{_plural(counts['blockedTexts'], 'blocked text')}, "
           f"{_plural(counts['noCaptureCandidates'], 'no-capture candidate')}, "
           f"{_plural(counts['endpoints'], 'endpoint')}.")
     for note in proposal["notes"]:
-        print(f"- {note}")
-    print("Review it, then copy it to catalogue.json; Strata never does that for you.")
+        _say(f"- {note}")
+    _say("Review it, then copy it to catalogue.json; Strata never does that for you.")
     return 0
 
 
@@ -212,7 +213,11 @@ def run_profile_build(args):
 def _close_stdout():
     """The reader of our output went away (`| head`): send what is left to nowhere, quietly."""
     try:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, sys.stdout.fileno())
+        finally:
+            os.close(null)
     except (OSError, ValueError, AttributeError):  # no real file behind it (a test, an embedded caller)
         try:
             sys.stdout = open(os.devnull, "w")
@@ -231,9 +236,14 @@ def _print_json(data):
     _say(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False))  # never `NaN` or `Infinity`: not JSON
 
 
+_BIDI = set("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def _safe(text):
-    """One line for a terminal: a control character (an escape sequence from a log) shows as `?`; a tab stays."""
-    return "".join("?" if unicodedata.category(c) == "Cc" and c != "\t" else c for c in str(text))
+    """One line for a terminal: a control character (an escape sequence from a log), a lone surrogate, a direction
+    mark or a line separator shows as `?`; a tab stays, and so do the joiners that Arabic spelling uses."""
+    return "".join("?" if (unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") and c != "\t") or c in _BIDI else c
+                   for c in str(text))
 
 
 def _answer(args, data, lines):
@@ -365,7 +375,7 @@ def run_stop(args):
 _FINDING_ID = re.compile(r"F-[0-9]{4,}|t[0-9]+")
 _RUN_ID = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")  # as `launch._RUN_ID`, and never a leading `-`
 _TEST_ID = re.compile(r"t[0-9]+")
-_CMD_META = set('&^%|<>"$`!')  # what cmd.exe and PowerShell act on in a command line, double quotes or not
+_NT_SAFE = set(" _.-:\\/()+,=@#~")  # beside letters and digits: a folder Strata will put inside double quotes on `nt`
 
 
 def _replay_command(target, run_id, folder=None, os_name=os.name):
@@ -381,7 +391,7 @@ def _replay_command(target, run_id, folder=None, os_name=os.name):
     if folder is None:  # the runs folder is the default one
         return command, None
     if os_name == "nt":
-        if _CMD_META & set(folder):
+        if not all(c.isalnum() or c in _NT_SAFE for c in folder):  # cmd.exe and PowerShell act on much else, curly quotes too
             return None, ("the runs folder %s holds characters a command line acts on; give it to `strata replay` "
                           "yourself with --runs" % folder)
         return f'{command} --runs "{folder}"', None
@@ -413,9 +423,17 @@ def _dict(value):
     return value if isinstance(value, dict) else {}
 
 
+def _writable(text):
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _bare_row(found, run_id, runs):
     """What a finding that cannot be read shows: its id and kind (when they are texts), and that it was unreadable."""
-    row = {key: found.get(key) for key in ("id", "kind") if isinstance(found.get(key), str)}
+    row = {key: found[key] for key in ("id", "kind") if isinstance(found.get(key), str) and _writable(found[key])}
     command, note = _replay_command(row.get("id"), run_id, None if runs == DEFAULT_RUNS else os.path.abspath(runs))
     row["unreadable"] = True
     row["replay"] = {"command": command, "commandNote": note or "the finding could not be read in full"}
@@ -427,7 +445,7 @@ def _finding_row(found, folder, run_id, runs):
     or print as JSON (too deep, NaN, a damaged value) is shown bare, the others are listed as usual."""
     try:
         row = _full_row(found, folder, run_id, runs)
-        json.dumps(row, allow_nan=False)  # what is printed must be JSON: checked here, row by row
+        json.dumps(row, allow_nan=False, ensure_ascii=False).encode("utf-8")  # what is printed: JSON, writable as UTF-8
         return row
     except Exception:  # RecursionError and ValueError (NaN) included
         return _bare_row(found, run_id, runs)
@@ -498,7 +516,7 @@ def run_report(args):
         _print_json({"schema": profiles.SCHEMA, "runId": runfolder.run_id_of(folder.name), "file": str(path),
                      "shareable": args.shareable})
     else:
-        _say(path)
+        _say(_safe(path))
     return 0
 
 
@@ -540,6 +558,12 @@ def run_restore(args):
                 raise
             raise NotRestored(f"Stopped while changes were put back; entries not put back: {keys}. "
                               "Run `strata restore` again.") from stopped
+        except OSError as error:  # the pipe to adb broke, a file could not be written: say what stays
+            keys = ", ".join(entry.key for entry in journal.pending())
+            if not keys:
+                raise
+            raise NotRestored(f"Changes were being put back when this failed ({error}); entries not put back: {keys}. "
+                              "Run `strata restore` again.") from error
         except adb.DeviceTimeout as error:
             keys = ", ".join(entry.key for entry in journal.pending()) or "unknown"
             raise NotRestored(f"The device gave no answer while changes were put back ({error}); entries not put back: "
@@ -599,15 +623,24 @@ def _interrupted(command):
     return "Interrupted."
 
 
-def main(argv):
-    code = _main(argv)
+def _flush_stdout():
+    """A pipe is block-buffered: a reader that is gone shows here, not at the interpreter's exit. The command's own
+    exit code stands. (`sys.stdout` is None when descriptor 1 was closed: nothing to flush.)"""
+    if sys.stdout is None:
+        return
     try:
-        sys.stdout.flush()  # a pipe is block-buffered: a reader that is gone shows here, not at the interpreter's exit
+        sys.stdout.flush()
     except BrokenPipeError:
-        _close_stdout()  # the command's own code stands
-    except (OSError, ValueError):
+        _close_stdout()
+    except (OSError, ValueError, AttributeError):
         pass
-    return code
+
+
+def main(argv):
+    try:
+        return _main(argv)
+    finally:  # also for `--help` and `--version`, which end in SystemExit
+        _flush_stdout()
 
 
 def _main(argv):
@@ -628,9 +661,6 @@ def _main(argv):
         return _error(command, as_json, str(error), 2)
     except KeyboardInterrupt:
         return _error(command, as_json, _interrupted(command), 3, "interrupted")
-    except BrokenPipeError:  # the reader of our output went away: nothing to tell it, no traceback
-        _close_stdout()
-        return 3 if command in RUN_COMMANDS else 0
     except OSError as error:
         return _error(command, as_json, str(error), 2)
     except Exception as error:  # never a traceback, and never exit 1 (that means findings)
