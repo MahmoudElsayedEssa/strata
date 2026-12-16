@@ -14,26 +14,28 @@ SYSTEM_TAGS = ("ActivityTaskManager", "ActivityManager", "AndroidRuntime")
 _LINE = re.compile(
     r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(?P<pid>\d+)\s+\d+\s+[VDIWEF]\s+(?P<tag>\S+?)\s*:\s?(?P<msg>.*)$")
 
-# Replaced whole.
-_WHOLE = [
+_COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?).*$", re.I)
+_REPLACED_WHOLE = [
     re.compile(r"Bearer\s+[\w\-.~+/=]{6,}", re.I),
     re.compile(r"eyJ[\w\-]{5,}\.[\w\-]{5,}\.[\w\-]*"),
     re.compile(r"\+\d[\d \-]{8,14}\d"),
+    re.compile(r"(?<!\d)00\d{10,13}(?!\d)"),
+    re.compile(r"(?<!\d)0\d{2,3}[ -]\d{3,4}[ -]\d{4}(?!\d)"),
     re.compile(r"(?<!\d)0\d{9,10}(?!\d)"),
     re.compile(r"(?<!\d)(?:20)?1[0125]\d{8}(?!\d)"),
 ]
-# Key stays, value replaced.
-_VALUE = re.compile(
+_KEY_THEN_VALUE = re.compile(
     r"(?P<key>\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|"
     r"api[_-]?key|password|passwd|secret|authorization|"
-    r"(?:j|php|asp\.net_)?session[_-]?id|jsessionid|sid|cookie|set-cookie)"
-    r"[\"']?\s*[:=]\s*[\"']?)[^\s\"'&,;}]+", re.I)
+    r"(?:j|php|asp\.net_)?session[_-]?id|jsessionid|sid)"
+    r"[\"']?\s*[:=]\s*[\"']?(?:(?:Bearer|Basic|Token)\s+)?)[^\s\"'&,;}]+", re.I)
 
 
 def redact(text, extra_patterns=()):
     """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
-    out = _VALUE.sub(lambda m: m.group("key") + REDACTED, text)
-    for pattern in _WHOLE:
+    out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
+    out = _KEY_THEN_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
+    for pattern in _REPLACED_WHOLE:
         out = pattern.sub(REDACTED, out)
     for pattern in extra_patterns or ():
         out = re.sub(pattern, REDACTED, out)
@@ -79,13 +81,13 @@ def reduce_http(line, patterns):
     if not found:
         return None
     groups = found.groupdict()
-    url = re.match(r"(?:\w+://)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
+    url = re.match(r"(?:\w+://)?(?:[^/@]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
                    groups["url"])
     if not url:
         return None
     path = url.group("path") or "/"
     if url.group("query") is not None:
-        names = [p.split("=", 1)[0] for p in url.group("query").split("&") if p]
+        names = [p.split("=", 1)[0] for p in url.group("query").split("&") if "=" in p]
         path += "?" + "&".join(names)
     status = groups.get("status")
     ms = groups.get("ms")
@@ -114,7 +116,7 @@ def evidence_line(line, app_pids, package, patterns, extra_patterns=()):
         return None
     reduced = reduce_http(line, patterns)
     if reduced:
-        return format_http(reduced)
+        return redact(format_http(reduced), extra_patterns)
     if _is_http_tag(_parse(line).group("tag")):
-        return None  # headers and bodies are never kept
+        return None
     return redact(line, extra_patterns)

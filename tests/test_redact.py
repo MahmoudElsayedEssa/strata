@@ -51,7 +51,6 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(got["ms"], 1151)
         self.assertEqual(got["path"], "/rest/profile?msisdn")
         self.assertNotIn("=1", redact.format_http(got))
-        # recorded lines
         lines = (FIXTURES / "http-lines-cold-start.txt").read_text().splitlines()
         reduced = [redact.reduce_http(x, PATTERNS) for x in lines]
         self.assertTrue(any(r and r["status"] == 200 and r["ms"] == 142 for r in reduced))
@@ -114,6 +113,57 @@ class RedactTest(unittest.TestCase):
                 break
             self.assertIn("not", note[max(0, at - 8):at])
             start = at + 1
+
+    def test_authorization_headers_are_redacted_with_their_scheme(self):
+        value = "q1w2e3r4" + "t5y6"
+        for text in ("Authorization: Bearer " + value, "Authorization: Basic " + value,
+                     "token: Bearer " + value, "authorization=Bearer " + value):
+            out = redact.redact(text)
+            self.assertNotIn(value, out, text)
+            self.assertIn("<redacted>", out, text)
+
+    def test_whole_cookie_header_is_redacted_to_the_end_of_the_line(self):
+        for text in ("Cookie: theme=dark; session=abc; auth=xyz",
+                     "Set-Cookie: theme=dark; Path=/; auth=xyz"):
+            out = redact.redact(text)
+            for part in ("dark", "abc", "xyz"):
+                self.assertNotIn(part, out, text)
+
+    def test_more_phone_forms_are_redacted(self):
+        for text, digits in (("call 00" + "201001234567 now", "201001234567"),
+                             ("call 010-" + "1234-5678 now", "1234-5678"),
+                             ("call 010 " + "1234 5678 now", "1234 5678")):
+            out = redact.redact(text)
+            self.assertNotIn(digits, out, text)
+            self.assertIn("<redacted>", out, text)
+
+    def test_stored_http_lines_are_redacted_too(self):
+        tag = "okhttp.OkHttpClient"
+        phone = "0" + "1012345678"
+        got = redact.evidence_line(
+            line(23414, tag, f"--> GET https://h.example.com/users/{phone}/bills;jsessionid=ABC123 http/1.1"),
+            {23414}, PKG, PATTERNS)
+        self.assertNotIn(phone, got)
+        self.assertNotIn("ABC123", got)
+        got = redact.evidence_line(
+            line(23414, tag, "--> GET https://h.example.com/p http/1.1"), {23414}, PKG, PATTERNS,
+            [r"/p\b"])
+        self.assertNotIn("/p ", got + " ")
+
+    def test_a_query_part_without_a_name_is_a_value(self):
+        phone = "0" + "1012345678"
+        got = redact.reduce_http(
+            line(23414, "okhttp.OkHttpClient", f"--> GET https://h.example.com/p?{phone}&a=1 http/1.1"),
+            PATTERNS)
+        self.assertEqual(got["path"], "/p?a")
+
+    def test_user_info_in_the_url_is_never_stored(self):
+        pw = "hunter" + "2pass"
+        got = redact.reduce_http(
+            line(23414, "okhttp.OkHttpClient", f"--> GET https://user:{pw}@h.example.com/p http/1.1"),
+            PATTERNS)
+        self.assertEqual(got["host"], "h.example.com")
+        self.assertEqual(got["path"], "/p")
 
 
 if __name__ == "__main__":

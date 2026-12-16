@@ -38,6 +38,8 @@ class CapturePolicy:
         """(b) Never take a capture while a listed screen is in front."""
         if self.captures_off:
             return False
+        if self.no_capture_screens and activity is None and screen_id is None:
+            return False
         return not any(_matches(e, activity, screen_id) for e in self.no_capture_screens)
 
     def evidence_text(self, activity, screen_id):
@@ -67,9 +69,17 @@ def notes_before_run(recipes, captures_off):
 
 def make_private_folder(path):
     """Create the folder readable by its owner only, where the system allows it."""
-    os.makedirs(path, mode=0o700, exist_ok=True)
+    missing = []
+    folder = os.path.abspath(path)
+    while not os.path.isdir(folder):
+        missing.append(folder)
+        folder = os.path.dirname(folder)
+    for made in reversed(missing):
+        os.mkdir(made, 0o700)
     try:
         os.chmod(path, 0o700)
+        for made in missing:
+            os.chmod(made, 0o700)
     except OSError:
         pass
     return path

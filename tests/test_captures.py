@@ -23,7 +23,8 @@ class CapturesTest(unittest.TestCase):
         self.assertFalse(policy.may_take("com.example/.pay.CardActivity", None))
         self.assertFalse(policy.may_take("com.example/.Other", "otp_screen"))
         self.assertTrue(policy.may_take("com.example/.HomeActivity", "home"))
-        self.assertTrue(policy.may_take(None, None))
+        self.assertFalse(policy.may_take(None, None))
+        self.assertTrue(captures.CapturePolicy([], False).may_take(None, None))
         self.assertTrue(policy.may_take("com.example/.xCardActivity", None))
         self.assertEqual(policy.evidence_text("com.example/.pay.CardActivity", None), "capture withheld")
         self.assertEqual(captures.WITHHELD, "capture withheld")
@@ -54,7 +55,8 @@ class CapturesTest(unittest.TestCase):
             captures.make_private_folder(path)
             self.assertTrue(path.is_dir())
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
-            captures.make_private_folder(path)  # again is fine
+            captures.make_private_folder(path)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
 
     def test_run_folders_are_git_ignored(self):
         lines = (ROOT / ".gitignore").read_text().splitlines()
