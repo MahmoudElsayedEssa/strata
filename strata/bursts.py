@@ -76,8 +76,8 @@ class _Test:
                        bursts=self._planned_bursts())
             if self._start():
                 self._bursts()
-        except DeviceTimeout as error:  # trouble with the device, not with Strata
-            self._end("aborted", f"The device did not answer: {error}")
+        except DeviceTimeout as error:  # FR-K3: a command that timed out is a Strata error on this test
+            self._fail(f"The device did not answer: {error}")
         except Exception as error:  # FR-K3: a failure inside Strata ends this test only
             self._fail(f"{type(error).__name__}: {error}")
         self._finish()
@@ -149,11 +149,7 @@ class _Test:
                 if self.sent >= self.planned:
                     break
                 n, entry = n + 1, None
-            if self.limit is not None and session.clock() - self.started >= self.limit:
-                self.result["reason"] = "time limit reached"
-                break
-            if session.stop():
-                self._end("aborted", "stopped on request", "stopped")
+            if self._halt():
                 break
             burst = self._burst(n, entry)
             self._emit("burst", test=self.id, burst=n, events=burst["events"], rssMb=burst["rssMb"], seed=burst["seed"],
@@ -164,7 +160,19 @@ class _Test:
                 self.result["reason"] = "replay stopped at the first finding"
                 break
             if (index < len(recorded)) if self.replay else (self.sent < self.planned):
+                if self._halt():  # a stop request or the time limit comes before the next stressor, not after it
+                    break
                 self._stress(n)
+
+    def _halt(self):
+        """True when the test must not go on: the time limit is met (the test ends as run) or a stop was asked."""
+        if self.limit is not None and self.session.clock() - self.started >= self.limit:
+            self.result["reason"] = "time limit reached"
+            return True
+        if self.session.stop():
+            self._end("aborted", "stopped on request", "stopped")
+            return True
+        return False
 
     def _burst(self, n, entry):
         """Steps 1 to 6 of one burst; sets `ended` when the test cannot go on."""
@@ -186,7 +194,13 @@ class _Test:
         if run.error:
             self._fail(run.error)
             return burst
+        if not run.finished and stopped_by is None:  # Monkey quit by itself with no crash and no ANR (FR-K3)
+            self._fail(f"Monkey did not finish: {run.tail}")
+            return burst
         reached = events.position(script, run.injected)
+        if count > 0 and reached == 0 and stopped_by is None:  # the loop would send the same events for ever
+            self._fail(f"Monkey made no progress: {run.injected} events injected, none of the {count} listed begun")
+            return burst
         self.sent += reached
         self.pids = self._measure(reached, burst)
         triggers = self._hooks(n, burst, run)
@@ -208,7 +222,7 @@ class _Test:
             path = Path(entry["eventsFile"])
             path = path if path.is_absolute() else base / path
             text = path.read_bytes().decode("utf-8")
-            seed = entry.get("seed") if isinstance(entry.get("seed"), int) else events.burst_seed(self.test["seed"], n)
+            seed = entry["seed"] if isinstance(entry.get("seed"), int) and not isinstance(entry.get("seed"), bool) else None
             return text, seed, events.count_events(text)
         seed = events.burst_seed(self.test["seed"], n)
         count = min(self.burst_size, self.planned - self.sent)
@@ -247,6 +261,7 @@ class _Test:
     def _recover(self, n, burst, detail):
         """FR-K1: force-stop, put the device back, reopen the screen. False when the test cannot go on."""
         if len(self.result["recoveries"]) >= MAX_RECOVERIES:
+            self.device.shell(f"am force-stop {self.package}")  # no dialog of the last crash is left on the screen
             return self._end("aborted", f"The app failed again after {MAX_RECOVERIES} recoveries ({detail}); the test ends.")
         self.device.shell(f"am force-stop {self.package}")
         try:
@@ -406,6 +421,8 @@ class _Test:
         if not self.ended and (result["findings"] or self.crashed):
             result["state"] = "found"
         self._hook("test_ended", result)
+        if self.notes:
+            result["notes"] = list(self.notes)  # also a note that the hook itself caused
         self._emit("test-ended", test=self.id, state=result["state"], reason=result["reason"])
 
     # -- plumbing -------------------------------------------------------------------------------
@@ -423,5 +440,10 @@ class _Test:
         try:
             return function(*args)
         except Exception as error:  # a detector or evidence failure costs that part, never the test
-            self._emit("strata-error", test=self.id, detail=f"hook {name}: {type(error).__name__}: {error}")
+            detail = f"hook {name}: {type(error).__name__}: {error}"
+            self._emit("strata-error", test=self.id, detail=detail)
+            if detail not in self.notes:  # the report shows a detector that was blind
+                self.notes.append(detail)
+                if "notes" in self.result:
+                    self.result["notes"] = list(self.notes)
             return None

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import bursts, engine, events, measure, ready
+from strata import bursts, engine, events, measure, monkey, ready
 from strata.adb import DeviceTimeout
 from strata.captures import CapturePolicy
 from strata.device import AppFacts, DeviceFacts
@@ -69,6 +69,7 @@ class Device(FakeDevice):
         self.scripts = []
         self.runs = 0
         self.monkey_output = None  # (run number, script) -> Monkey's output
+        self.monkey_timeouts = []  # the timeout each Monkey command was given
         self.on_script = None      # called with the text when the heredoc runs
         self.writes = True
 
@@ -84,6 +85,7 @@ class Device(FakeDevice):
             self.answers.pop(LS, None)
         elif command == MONKEY:
             self.runs += 1
+            self.monkey_timeouts.append(timeout)
             script = self.scripts[-1]
             cost = sum(events._cost(line) for line in events._script_lines(script))
             output = self.monkey_output(self.runs, script) if self.monkey_output else None
@@ -224,6 +226,16 @@ class BurstTest(unittest.TestCase):
         for written, run in zip(heredocs, monkeys):
             self.assertEqual([i for i in reads if written < i < run], [])
 
+    def test_monkeys_event_count_and_timeout_use_the_cost_of_the_list_not_its_lines(self):
+        r = rig(self, events_planned=100)
+        with mock.patch.object(monkey, "run", wraps=monkey.run) as spy:
+            r.run()
+        script = r.device.scripts[0]
+        cost = sum(events._cost(line) for line in events._script_lines(script))
+        self.assertGreater(cost, events.count_events(script))  # drags are many events for Monkey
+        self.assertEqual(spy.call_args.args[3], cost)
+        self.assertEqual(r.device.monkey_timeouts, [monkey.TIMEOUT_BASE_S + cost * (250 + 100) / 1000])
+
     def test_meter_starts_with_the_apps_pids(self):
         r = rig(self, events_planned=100)
         r.run()
@@ -260,6 +272,19 @@ class StressorTest(unittest.TestCase):
         r.run()
         self.assertLess(boundary_commands(r.device)[0], r.index("KILL THE APP"))
         self.assertLess(r.index("KILL THE APP"), r.indexes(MONKEY)[1])
+
+    def test_a_process_that_came_up_is_read_at_the_next_boundary_after_a_killing_stressor_or_a_reopen(self):
+        both = f"  PID   RSS NAME\n 4321 150000 {PACKAGE}\n 5555 90000 {PACKAGE}:push\n"
+        for name, table in (("kills", stressor(kills=True)), ("reopens", stressor(reopen=True))):
+            with self.subTest(name):
+                table["apply"] = (lambda inner: lambda session, values: (r.device.answers.update({PS: both}),
+                                                                         inner(session, values))[1])(table["apply"])
+                r = rig(self, events_planned=200, recipe=self.recipe(), stressors={"fake": table})
+                r.run()
+                reads = [r.device.log[i] for i in boundary_commands(r.device)]
+                self.assertIn("/proc/4321/stat", reads[0])
+                self.assertNotIn("5555", reads[0])
+                self.assertEqual(reads[1], measure.boundary_command(PACKAGE, [4321, 5555]))
 
     def test_stressor_the_device_cannot_do_is_never_applied(self):
         table = stressor()
@@ -314,6 +339,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertLess(later.index(STOP_MONKEY), later.index(PUT_BACK))  # restore stops Monkey, then puts back
         self.assertLess(later.index(PUT_BACK), later.index(RAISE))        # the screen timeout is raised again
         self.assertLess(later.index(RAISE), later.index(OPEN))            # then the screen is opened again
+        self.assertIn(GUARD, later[later.index(PUT_BACK):later.index(OPEN)])  # the guard's baseline is read again after the restore
         self.assertEqual(result["reopens"], 1)
         self.assertEqual(result["events"]["sent"], 300)
         self.assertEqual(result["state"], "found")
@@ -390,7 +416,23 @@ class RecoveryTest(unittest.TestCase):
         result = r.run()
         self.assertEqual((result["state"], len(result["recoveries"]), len(result["bursts"])), ("aborted", 10, 11))
         self.assertIn("10 recoveries", result["reason"])
-        self.assertEqual(r.device.log.count(FORCE_STOP), 10)
+        self.assertEqual(r.device.log.count(FORCE_STOP), 11)  # the 11th crash leaves no dialog behind either
+        self.assertEqual(r.device.log.count(OPEN), 11)        # but the screen is not opened again
+        self.assertEqual(len(r.events("recovery")), 10)
+
+    def test_a_device_timeout_outside_a_reopen_is_a_strata_error_of_this_test(self):
+        for name, command in (("force-stop", FORCE_STOP), ("the event list file", f"rm -f {FILE}")):
+            with self.subTest(name):
+                r = rig(self, events_planned=300)
+                if command == FORCE_STOP:
+                    r.device.monkey_output = lambda run, script: CRASH if run == 1 else None
+                r.device.on(command, lambda: (_ for _ in ()).throw(DeviceTimeout("slow")))
+                result = r.run()
+                self.assertEqual(result["state"], "error")
+                self.assertIn("The device did not answer", result["reason"])
+                self.assertEqual([e["test"] for e in r.events("strata-error")], ["t1"])
+                self.assertIn("slow", r.events("strata-error")[0]["detail"])
+                self.assertEqual(r.events("test-ended")[0]["state"], "error")
 
 
 class ErrorTest(unittest.TestCase):
@@ -405,6 +447,23 @@ class ErrorTest(unittest.TestCase):
         errors = r.events("strata-error")
         self.assertEqual([e["test"] for e in errors], ["t1"])
         self.assertIn("unexpected", errors[0]["detail"])
+
+    def test_a_monkey_that_aborted_without_a_crash_ends_the_test_as_error_after_one_burst(self):
+        r = rig(self, events_planned=1000)  # no time limit: it would loop for ever
+        r.device.monkey_output = lambda run, script: "** Monkey aborted due to error.\nEvents injected: 1\n"
+        result = r.run()
+        self.assertEqual((result["state"], len(result["bursts"]), r.device.runs), ("error", 1, 1))
+        self.assertTrue(result["reason"].startswith("Strata error: "))
+        self.assertIn("aborted due to error", result["reason"])  # the tail of Monkey's output (FR-K3)
+        self.assertEqual(len(r.events("strata-error")), 1)
+
+    def test_a_burst_that_got_nowhere_ends_the_test_as_error(self):
+        r = rig(self, events_planned=1000)
+        r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
+        result = r.run()
+        self.assertEqual(events.position(r.device.scripts[0], 1), 0)  # the first event is not begun after one injected
+        self.assertEqual((result["state"], len(result["bursts"]), r.device.runs), ("error", 1, 1))
+        self.assertIn("no progress", result["reason"])
 
     def test_an_empty_read_back_of_the_event_list_ends_the_test_as_error(self):
         r = rig(self, events_planned=300)
@@ -432,6 +491,9 @@ class ErrorTest(unittest.TestCase):
         result = r.run()
         self.assertEqual(result["state"], "passed")
         self.assertEqual(len(r.events("strata-error")), 2)
+        self.assertIn("hook boundary: ValueError: detector failed", result["notes"])  # a report shows a blind detector
+        self.assertIn("hook test_ended: ValueError: detector failed", result["notes"])
+        self.assertEqual(result["notes"].count("hook boundary: ValueError: detector failed"), 1)  # not once a burst
 
     def test_screen_that_does_not_open_ends_aborted_with_its_reason(self):
         r = rig(self, events_planned=100)
@@ -507,10 +569,14 @@ class BoundaryTest(unittest.TestCase):
 
 class LimitTest(unittest.TestCase):
     def test_test_time_limit_ends_the_test(self):
-        r = rig(self, events_planned=1000, test_extra={"maxSeconds": 50})
+        table = stressor()
+        r = rig(self, events_planned=1000, test_extra={"maxSeconds": 50}, recipe={"stressors": {"fake": 1.0}},
+                stressors={"fake": table})
         r.device.monkey_output = lambda run, script: r.clock.sleep(30)
         result = r.run()
         self.assertEqual(len(result["bursts"]), 2)
+        self.assertEqual([s["burst"] for s in result["stressors"]], [1])  # none after the burst that met the limit
+        self.assertEqual(len(table["calls"]), 1)
         self.assertEqual(result["state"], "passed")
         self.assertEqual(result["reason"], "time limit reached")
         self.assertEqual(result["events"], {"planned": 1000, "sent": 200})
@@ -521,9 +587,11 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(len(r.run()["bursts"]), 2)
 
     def test_stop_request_finishes_the_burst_and_signals_stopped(self):
-        r = rig(self, events_planned=1000)
+        table = stressor()
+        r = rig(self, events_planned=1000, recipe={"stressors": {"fake": 1.0}}, stressors={"fake": table})
         r.device.monkey_output = lambda run, script: setattr(r, "stop_value", 1)
         result = r.run()
+        self.assertEqual((table["calls"], result["stressors"]), ([], []))  # no stressor after a stop request
         self.assertEqual(len(result["bursts"]), 1)
         self.assertEqual(result["bursts"][0]["injected"] > 0, True)
         self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", "stopped on request", "stopped"))
@@ -571,6 +639,17 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(result["state"], "found")
         self.assertEqual(result["events"]["sent"], 200)
         self.assertEqual(len(result["stressors"]), 1)  # the one after burst 1; none after the burst that found it
+
+    def test_a_replay_without_a_recorded_seed_does_not_invent_one(self):
+        first, table = self.first_run(None)
+        replay = self.replay_of(first)
+        second = rig(self, events_planned=300, test_extra={"replay": replay}, stressors={"fake": stressor()})
+        result = second.run()
+        self.assertEqual([b["seed"] for b in result["bursts"]], [None, None, None])
+        self.assertEqual([e["seed"] for e in second.events("burst")], [None, None, None])
+        replay["bursts"][0]["seed"] = 1234
+        third = rig(self, events_planned=300, test_extra={"replay": replay}, stressors={"fake": stressor()})
+        self.assertEqual(third.run()["bursts"][0]["seed"], 1234)
 
     def test_a_recorded_stressor_this_device_cannot_do_is_not_applied(self):
         first, table = self.first_run(None)
