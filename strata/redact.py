@@ -63,17 +63,30 @@ _QUOTED_VALUES = [
 # `_KEY_THEN_VALUE` and is never swallowed here.
 _KEY_AHEAD = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=]"
 _KEY_THEN_PATH = re.compile(
-    r"(?P<key>" + _KEY_SEP + r")(?:" + _PATH_ROOT + r")(?:(?!: | \()(?!" + _KEY_AHEAD + r")[^\"',\n\r\t])+", re.I)
+    r"(?P<key>" + _KEY_SEP + r")[\[(]?(?:" + _PATH_ROOT + r")(?:(?!: | \()(?!" + _KEY_AHEAD + r")[^\"',\n\r\t])+", re.I)
 # `<redacted>` (with the scheme before it) that is already the whole value is left alone: a second pass
 # changes nothing, and the colon or dot after it (`token=<redacted>: open failed`) is not eaten. It is
 # tested right after the separator, before any blank, so the blanks that follow cannot backtrack past it.
 _ALREADY = r"(?![ \t]*(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?" + re.escape(REDACTED) + r"(?=[:.]*(?:\s|$)))"
 _VALUE_CHAR = r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))"
 # a value ends before anything that looks like `key:` or `key=` (the next secret's name is not eaten);
-# its first character is always taken, so `token=mytoken:x` is one value
+# its first character is always taken, so `token=mytoken:x` is one value; key names met at the very
+# start (`token: password: x`, an empty value) is redacted with the value after it (one name is over-masked,
+# no secret is left)
 _KEY_THEN_VALUE = re.compile(
-    r"(?P<key>" + _NAME_SEP_NO_BLANKS + _ALREADY + r"[ \t]*[\[(]?[ \t]*(?:\\?[\"'])?"
-    r"(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)" + _VALUE_CHAR + r"(?:(?!" + _KEY_AHEAD + r")" + _VALUE_CHAR + r")*", re.I)
+    r"(?P<key>" + _NAME_SEP_NO_BLANKS + _ALREADY + r"[ \t]*(?:[\[(][ \t]*)?(?:\\?[\"'])?"
+    r"(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)(?:" + _KEY_AHEAD + r"[ \t]*)*" + _VALUE_CHAR + r"(?:(?!" + _KEY_AHEAD + r")" + _VALUE_CHAR + r")*", re.I)
+
+
+_QUOTE_THEN_SEP = re.compile(r"[\"'][ \t]*[:=]")
+
+
+def _redact_quoted(match):
+    """A quoted value; but a quote that closes on `:` or `=` (`token:  "secret": x`) holds a key name, not
+    the value: it is left to the value pass, which redacts that key and what follows it."""
+    if _QUOTE_THEN_SEP.match(match.string, match.end()):
+        return match.group(0)
+    return match.group("key") + REDACTED
 
 
 def _redact_value(match):
@@ -112,7 +125,7 @@ def redact(text, extra_patterns=()):
     out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
     out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
     for quoted in _QUOTED_VALUES:
-        out = quoted.sub(lambda m: m.group("key") + REDACTED, out)
+        out = quoted.sub(_redact_quoted, out)
     out = _KEY_THEN_PATH.sub(_redact_key_path, out)
     out = _KEY_THEN_VALUE.sub(_redact_value, out)
     for pattern in _REPLACED_WHOLE:
