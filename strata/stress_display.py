@@ -2,6 +2,7 @@
 
 Every change goes through the journal; every effect is read back from the app's own window configuration.
 """
+import math
 import re
 from typing import Optional
 
@@ -12,6 +13,9 @@ UNREADABLE = "could not read the app's configuration"
 DEFAULT_SHORT_SIDE_PX = 1080  # only when the device facts have no size
 FONT_SCALES = (1.3, 1.5, 2.0)
 ROTATIONS = (90, 180, 270)
+FONT_SCALE_RANGE = (0.5, 4.0)   # replayed values outside this are refused, not sent to the device
+DENSITY_RANGE = (80, 1000)
+NIGHT_WORDS = ("toggle", "yes", "no")
 NO_CONFIG = {"fontScale": None, "widthDp": None, "heightDp": None, "orientation": None, "night": None,
              "rotation": None}
 
@@ -67,16 +71,40 @@ def _guarded(name, label, values, run):
         return _result(name, label, values, "failed", f"{type(error).__name__}: {error}")
 
 
+def _invalid(name, label, values, why):
+    """A replayed value that makes no sense: failed before any device command."""
+    return _result(name, label, values, "failed", f"replayed value refused: {why}")
+
+
+def _whole(value) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    return int(value) if isinstance(value, str) and re.fullmatch(r"\d+", value) else None
+
+
+def _number(value) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
 def _rotation_pick(rng, facts):
     return {"rotation": rng.choice(ROTATIONS)}
 
 
 def _rotation_apply(session, values):
-    degrees = int(values["rotation"])
+    degrees = _whole(values.get("rotation"))
+    if degrees not in ROTATIONS:
+        return _invalid("rotation", f"rotation {values.get('rotation')}", dict(values),
+                        f"rotation {values.get('rotation')!r} is not one of {ROTATIONS}")
     label = f"rotation {degrees}"
 
     def run():
         before = _read_config(session)["rotation"]
+        if before is None:  # the app's start is unknown: a later reading would prove nothing
+            return _result("rotation", label, {"rotation": degrees}, "failed", UNREADABLE)
         _put_setting(session, "system", "accelerometer_rotation", 0)
         _put_setting(session, "system", "user_rotation", degrees // 90)
         after = _settle(session)["rotation"]
@@ -89,7 +117,7 @@ def _rotation_apply(session, values):
 
 
 def _short_side(facts) -> int:
-    size = getattr(facts, "size_override", None) or getattr(facts, "size", None)
+    size = facts.size_override or facts.size
     sides = re.findall(r"\d+", size or "")
     return min(int(s) for s in sides[:2]) if len(sides) >= 2 else DEFAULT_SHORT_SIDE_PX
 
@@ -99,7 +127,10 @@ def _large_pick(rng, facts):
 
 
 def _large_apply(session, values):
-    density = int(values["density"])
+    density = _whole(values.get("density"))
+    if density is None or not DENSITY_RANGE[0] <= density <= DENSITY_RANGE[1]:
+        return _invalid("large_screen", f"large screen {values.get('density')} dpi", dict(values),
+                        f"density {values.get('density')!r} is not a whole number from {DENSITY_RANGE[0]} to {DENSITY_RANGE[1]}")
     label = f"large screen {density} dpi"
     kept = {"density": density}
 
@@ -122,6 +153,8 @@ def _dark_pick(rng, facts):
 def _dark_apply(session, values):
     wanted = values.get("night", "toggle")
     label = f"dark mode {wanted}"
+    if wanted not in NIGHT_WORDS:  # the word goes into a shell command
+        return _invalid("dark_mode", label, dict(values), f"night {wanted!r} is not one of {NIGHT_WORDS}")
 
     def run():
         read = session.device.shell("cmd uimode night")
@@ -146,7 +179,10 @@ def _font_pick(rng, facts):
 
 
 def _font_apply(session, values):
-    scale = float(values["fontScale"])
+    scale = _number(values.get("fontScale"))
+    if scale is None or not FONT_SCALE_RANGE[0] <= scale <= FONT_SCALE_RANGE[1]:
+        return _invalid("font_size", f"font {values.get('fontScale')}", dict(values),
+                        f"font scale {values.get('fontScale')!r} is not a number from {FONT_SCALE_RANGE[0]} to {FONT_SCALE_RANGE[1]}")
     label = f"font {scale}"
     kept = {"fontScale": scale}
 
