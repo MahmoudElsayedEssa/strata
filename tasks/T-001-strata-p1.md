@@ -215,7 +215,7 @@ Planner (Opus), 2026-12-16. Base branch `T-001` for every step; gate `sh scripts
 - Catalogue entry (docs/schema.md `catalogue.json`): `id`, `name`, `open{kind, url?, activity?, extras?}` (`kind`: `app`|`deeplink`|`activity`), `expectedActivity`, `confirm` (`activity`|`marker`|`unconfirmed`), `keywords[]`, `marker{ids[], texts[]}`, `gatedBy[{flag, default}]`, `blocked{ids[], texts[]}`, `noCapture`, `source` (`codesoul`|`source-files`|`person`), `evidence` (`file:line`).
 - `redact.evidence_line(line, app_pids, package, patterns, extra_patterns=(), http_tags=HTTP_TAGS)` (3d-1).
 - Device interface (3e): `Adb.exec_out(command, timeout=30) -> bytes`; `Adb.emu(command, timeout=30) -> str` (argv `adb -s <serial> emu <command split on spaces>`); `Adb.stream(command) -> LineStream` with `lines()` (UTF-8 text lines, errors replaced; after `stop()` it ends cleanly, never `ValueError`; a read already waiting when `stop()` is called ends when that read returns, and its line is dropped), `alive()` (false only at real end of output or after `stop()`; a reader drains `lines()` before it trusts `alive()`), `reason()` (None while running, after a clean exit with empty stderr, or after `stop()` unless the process had already exited by itself; else "adb exited with code N: <last 500 chars of stderr>"; stderr is drained by a small daemon thread into a bounded buffer, so a chatty command cannot block the stream), `stop()` (terminate, then kill; never closes a pipe a read is waiting on, so it returns in bounded time, about 11 s at most, even when another process still holds the pipes; the reader that is waiting closes its pipe when its read returns); `Adb(..., popen=subprocess.Popen)`. `FakeDevice(..., binary=None, emu_answers=None, streams=None)`: `exec_out` answers from `binary` (default `b""`), `emu` from `emu_answers` (default `"OK"`), `stream` pops the next list of lines from `streams` (empty when none), its `alive()` turns false once its lines are read, and its `reason()` pops from `reasons=[...]` (None when empty); every call goes into `log` as `exec-out <cmd>`, `emu <cmd>`, `stream <cmd>`; `shell` is unchanged.
-- `ready.after_logout(device, profile, start_app, emulator)` (4b): `start_app` is an `AppFacts`-like object with `package`, `version_code` and `last_update_time` (from `dumpsys package` at run start; step 5 fills it before the first test). The build check fails closed: when either side's `lastUpdateTime` or `versionCode` is unknown, or the snapshot answer does not start with `OK`, or a device call times out, the outcome is `interrupted` with a reason. After a `continue`, step 5 calls `keep_screen_on` again (a snapshot load undoes settings the journal still holds).
+- `ready.after_logout(device, profile, start_app, emulator)` (4b): `start_app` is an `AppFacts` with `package`, `version_code` and `last_update_time`; `device.read_app` fills `last_update_time` from the same `dumpsys package` text at run start (step 5a). The build check fails closed: when either side's `lastUpdateTime` or `versionCode` is unknown, or the snapshot answer does not start with `OK`, or a device call times out, the outcome is `interrupted` with a reason. After a `continue`, the engine calls `keep_screen_on` again (step 5f; a snapshot load undoes settings the journal still holds).
 - `strata/detectors.py` (6a): `@dataclass Detection(kind, signature, frame, stack, time, pid, detail, approximate=False)`; `kind` from docs/schema.md findings (`crash`, `native-crash`, `anr`, `process-death`, `leak`, `strictmode`, `http-error`, `http-loop`, `input-escaped`); `stack` is a list of message texts, not yet redacted; `time` the device time text of the first line (`MM-DD HH:MM:SS.mmm`).
 - Signatures (FR-F1): crash `<exception type>|<first app frame without line number>` (the root `Caused by:` type when there is one; the first frame starting with an `app_frame_prefixes` entry, else the first frame); native `<signal name>|<first frame in a library under the package's path, else frame #00, without pc>`; ANR `<component>|<Reason text with digits and parenthesised times removed>`; leak LeakCanary's `Signature:` value; HTTP error `<METHOD> <endpoint> <status or "failed">`; HTTP loop `<METHOD> <endpoint>`; process death `process-death|<activity in front>`; StrictMode `<violation class>|<first app frame>`; input escaped `input-escaped|<setting>`.
 - Replay command (6c writes it, step 7 parses it): `strata replay <F-NNNN|tN> --run <runId> [--until-first]`. Replay classes `same-input`, `same-input-env`, `best-effort`.
@@ -500,6 +500,259 @@ Own run: `python3 -m unittest tests.test_http -v`.
 - **D1 (owner: Codesoul is the owner's tool).** FR-SC12 says Strata reads Codesoul's JSON answers with Strata's own rules passed per call. Codesoul 0.2.0's query commands (`deeplink`, `flags`, `strings`, `endpoints`) take `--rules` but print text, with no JSON option; `codesoul mcp` speaks JSON but takes no `--rules`; `codesoul ui` serves JSON with `--rules` but is a server. Options: (a) add `--json` to Codesoul's query commands: smallest and sturdiest for Strata, work in Codesoul; (b) Strata starts `codesoul ui --rules <file> --port 0` per build and reads its JSON on 127.0.0.1: no Codesoul change, but a server per build, and its port and token must be read from its output; (c) parse the text output: no Codesoul change, breaks on any wording change and contradicts FR-SC12. Planner's lean: (a). Step 4d waits on it; nothing else does.
 - Data gap (not a decision): MyEtisalat's login activity names for `login_activities` and its OTP, card and ID screens for `no_capture_screens`; and the path of a MyEtisalat checkout for 4c's `source` block. The lead fills them in or asks the owner; until then FR-SC7 never fires on MyEtisalat.
 
+### Step 5 (input, stressors, keep going): split into 5a to 5g
+
+Planner (Opus), 2026-12-16. Base `T-001`; gate `sh scripts/agent/gate.sh T-001` (the verifier runs it). No migrations, no version. Python 3.9, standard library, `unittest`; every new test is seen failing for the right reason first. Only `FakeDevice` and merged modules: nothing here imports `strata/detectors.py`, `logstream.py`, `evidence.py`, `findings.py` or `manifest.py`; they plug in later through `hooks` (below). No step edits `strata/adb.py` or `tests/fakes.py`: sequences of answers use `FakeDevice.on(command, action)` to change `answers`, and a device failure is an `on` action that raises. Clock and sleep are passed in; no real sleeps.
+
+**Order.** Wave 1, parallel: **5a**, **5b**, **5c**, **5d**. Wave 2, parallel: **5e** (needs 5a `check_marker`), **5f** (needs 5a `last_update_time`; takes `run_test` as a parameter, so it does not wait for 5g). Wave 3: **5g** (imports 5a to 5f). No two steps share a file.
+
+| Step | Creates | Edits |
+|---|---|---|
+| 5a | — | `strata/measure.py`, `strata/screens.py`, `strata/ready.py`, `strata/device.py`, `strata/profile.py`, `tests/test_measure.py`, `tests/test_screens.py`, `tests/test_ready.py`, `tests/test_device.py`, `tests/test_profile.py` |
+| 5b | `strata/events.py`, `strata/monkey.py`, `tests/test_events.py`, `tests/test_monkey.py`, `tests/fixtures/device/written/input/` | — |
+| 5c | `strata/stress_display.py`, `tests/test_stress_display.py`, `tests/fixtures/device/written/stress-display/` | — |
+| 5d | `strata/stress_app.py`, `tests/test_stress_app.py`, `tests/fixtures/device/written/stress-app/` | — |
+| 5e | `strata/guard.py`, `strata/boundary.py`, `tests/test_guard.py`, `tests/test_boundary.py`, `tests/fixtures/device/written/guard/` | — |
+| 5f | `strata/engine.py`, `strata/runlog.py`, `tests/test_engine.py`, `tests/test_runlog.py` | — |
+| 5g | `strata/bursts.py`, `tests/test_bursts.py` | — |
+
+**Shared names for step 5 (fixed; a change goes here first).**
+- Stressor names are the ones in `capabilities.STRESSORS`: `rotation`, `large_screen`, `dark_mode`, `font_size` (5c); `process_death`, `dont_keep_activities`, `background`, `offline`, `permission_revoke` (5d). docs/schema.md's recipe names (`largescreen`, `darkmode`, ...) are replaced by these; the lead updates schema.md.
+- Recipe dict (JSON file keys, camelCase; step 7 ships the built-in files): `name`, `noTap` (only `true` counts as no-tap), `events` (default 1000), `burst` (default 100), `throttleMs` (default 250), `mix` = weights for `tap`, `doubleTap`, `longPress`, `scroll`, `fling`, `pinch`, `back`, `text` (missing = 0; all zero = `scroll` 90, `back` 10), `stressors` = `{name: chance 0..1}` (listed order kept), `stressorOrder` (`random` default, `each` for `sweep`), `stay` (`stay`|`roam`; default `roam` for an `app` screen, else `stay`), `markerEvery` (default 10), `maxMinutes` (per test, optional), `capturesEveryBurst`. For `rules.allowed` the engine passes `{"name": recipe["name"], "no_tap": recipe.get("noTap") is True, "test": test}`.
+- Test dict (one plan entry): `id` (`t1`), `n`, `screen` (catalogue entry), `recipe` (dict), `seed` (int), `events` (int), optional `maxSeconds` (set by the engine), optional `replay` = `{"bursts": [{"n", "eventsFile"}], "stressors": [{"burst", "name", "values"}], "untilFirst": bool}`.
+- A stressor is a dict in `STRESSORS = {name: {...}}` of `stress_display`/`stress_app`: `pick(rng, facts) -> values`, `apply(session, values) -> result`, `undo(session, values)` or None (only `offline` has one), `display` (True for `rotation`, `large_screen`: the safe area is read again), `kills` (True for `process_death`, `permission_revoke`). Result: `{"name", "label" (short text, for example "rotation 90"), "values" (concrete values used, so a replay repeats them), "effect": "applied"|"no-effect"|"failed", "detail", "reopen": bool, "killed": bool}`. `apply` never raises for a device problem: a `DeviceTimeout` or other `Exception` gives `failed` with the error in `detail` (FR-K3). A stressor waits `SETTLE_S = 1.0` (through `session.sleep`) before reading its effect.
+- `session` attributes (5f's `engine.Session` dataclass; 5c/5d/5g tests may use `types.SimpleNamespace`): `device`, `journal`, `profile`, `app` (`AppFacts`), `facts` (`DeviceFacts`), `policy` (`CapturePolicy`), `runlog`, `hooks`, `stressors` (dict merged from both modules), `skipped` (set of stressor names `capabilities.skipped` gave), `clock`, `sleep`, `stop` (`() -> 0|1|2`: none, finish the burst, at once), `connected` (`() -> bool`; step 7 wires `adb get-state`).
+- `hooks` (every method optional; a missing one is a no-op; 6a/6c/7 fill them later): `test_started(test, folder)`, `boundary(test_id, burst_n) -> [dict]` (a dict with `kind` in the findings kinds is a finding; `{"kind": "backend", "class", "host"}` means the watch saw a production or unlisted host), `test_ended(result)`.
+- Test result (5g returns it, 5f records it; schema `tests[]` plus): `id`, `n`, `screen{id, confirmed}`, `recipe{name, noTap}`, `seed`, `events{planned, sent}`, `state` (`passed`|`found`|`aborted`|`error`|`notrun`), `reason`, `findingIds` ([] in step 5), `findings` (hook dicts), `metrics` (`Meter.summary()` or None), `bursts[]` (`n`, `seed`, `events`, `eventsFile` (relative to the test folder, `bursts/b001.mks`), `injected`, `stoppedBy` (Monkey's crash or ANR dict or None), `rssMb`, `stressor` (result dict or None), `findings[]`, `recovery`, `reopened`, `back`, `escaped[]`), `stressors[]` (`order`, `burst`, plus the result dict), `recoveries[]` (`burst`, `detail`), `reopens` (int), `signal` (None|`locked`|`logged-out`|`backend`|`stopped`).
+- `runlog` events (docs/schema.md `events.ndjson`, with these additions the lead copies into schema.md): `burst` gains `seed`, `eventsFile`, `injected`; `stressor` gains `values`; `test-ended` gains `reason`; new type `strata-error` (`test`, `detail`).
+- Monkey script: header `type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n`; one line per event: `Tap(x,y)`, `PressAndHold(x,y,800)`, `Drag(x1,y1,x2,y2,steps)`, `PinchZoom(x1a,y1a,x1b,y1b,x2a,y2a,x2b,y2b,steps)`, `DispatchPress(KEYCODE_BACK)`, `DispatchString(text)`; markers `RunCmd(log -t STRATA <test>b<burst>e<event>)`. A double tap is two `Tap` lines (two events). Monkey event cost per line (pinned by the recorded run, 36 injected): `Drag` steps + 2, `DispatchPress` 2, `RunCmd` 1, `UserWait` 1; unverified (T-003 check T5-1): `Tap` 2, `PressAndHold` 3, `PinchZoom` steps + 4, `DispatchString` 1. Device file `/data/local/tmp/strata-burst.mks`, journal key `file:/data/local/tmp/strata-burst.mks`.
+
+**Not in step 5, and where it goes:** the backend class at the cold start and the HTTP watch (step 7 wires `backend.classify`/`BackendWatch` on 6a's stream into `hooks.boundary`); detectors, evidence, findings ids, manifest file (6a, 6c through `hooks` and `runlog` events); stopping a burst the moment a blocked screen opens in the log (FR-S9, second half: after 6a; step 5 checks at boundaries); the lock file, consent, `run`/`replay` commands, `--dry-run`, built-in recipe files (step 7); recognising a pulled cable inside `adb.py` (step 7 or a 3e-3; step 5 asks `session.connected()`); language stressor and tap shield (P2).
+
+**Manual checks for T-003 (device; not tests).** T5-1 Monkey event costs of `Tap`, `PressAndHold`, `PinchZoom`, `DispatchString` (send a list of each, read `Events injected`). T5-2 `// CRASH:` and `// NOT RESPONDING:` output of `monkey -f` with a crash and an ANR injected; replace `written/input/monkey-*.txt`. T5-3 `mCurrentRotation` in `dumpsys window` after a rotation, and the insets after it. T5-4 Each stressor's effect read on an emulator API 26, 29 and the Xiaomi (rotation on a portrait-locked screen is `no-effect`; large screen `applied`). T5-5 The guard's put-back commands (`svc bluetooth`, `cmd connectivity airplane-mode`, `cmd notification set_dnd`) on API 26 and 37. T5-6 Pull the cable mid-burst and plug it back within 60 s: the run goes on; reboot the emulator mid-run: the test ends "device restarted" and the journal is empty after the run.
+
+#### Step 5a: follow-ups 6b R1 to R5, 4b R8 and R11, `last_update_time`, `check_marker`, `alsoActivities` (about 14 tests)
+
+API: `measure.parse_proc_lives(text) -> {pid: (starttime or None, ticks)}` (field 22; `<digits>` or another non-number gives None); `Meter` keys a process by `(pid, starttime)`: a pid whose starttime changed closes the old life (its ticks kept) and sets `atLeast`; the existing fall-below rule stays for a starttime of None. `Meter(device, package)` raises `ValueError` naming the package when it does not match `^[A-Za-z]\w*(\.[A-Za-z]\w*)+$`. `measure.app_pids(device, package) -> list` (one call `ps -A -o PID,RSS,NAME`, keys of `parse_ps_rss`). `Meter.pids` (sorted pids of the package in the last boundary's `ps`, [] before one). `Meter.record_launch_ms(ms)` (None is kept with the same note as `record_launch`). `AppFacts.last_update_time: Optional[str] = None` (last field), set by `read_app` from `lastUpdateTime=` in the text it already reads, stripped exactly as `ready._UPDATED` does. `screens._read_dump`: `rm -f <file>` before `journal.change`, and the `cat` inside `try/finally` with `rm -f` in the `finally`. `screens.check_marker(device, journal, entry, package, policy) -> (seen: bool or None, reason)`: None with "capture withheld" when `entry["noCapture"]` or `policy.may_take` refuses the front activity; otherwise one journaled dump (same `_read_dump`) and `marker_seen`. `ready.after_logout` loads the snapshot with `timeout=120`. Catalogue entry key `alsoActivities` (list of class names, optional, default []) accepted by `profile.load_catalogue`.
+
+`tests/test_measure.py` (FR-M2, NFR-3)
+- `test_starttime_is_read_from_field_22` — `stat_line` gains `start=5`; the recorded `proc-stat.txt` (`<digits>`) gives None.
+- `test_a_pid_reused_after_the_first_boundary_closes_the_old_life_and_marks_at_least` (6b R1) — pid 7 start 5 at 100 ticks, then pid 7 start 900 at 40 ticks: CPU counts 100 minus start plus 40, `atLeast` true.
+- `test_package_name_is_checked_before_it_reaches_a_shell_string` (6b R3) — `"com.x; rm -rf /"` raises `ValueError`.
+- `test_app_pids_come_from_one_ps_call` (6b R2) — `pkg` and `pkg:remote` found, `pkg.other` not; one call.
+- `test_meter_remembers_the_pids_of_the_last_boundary` (6b R2).
+- `test_a_failed_boundary_call_keeps_device_call_failed_in_the_notes` (6b R4) — if it passes at once, say so in the Log.
+- `test_no_histogram_note_when_no_frame_was_drawn` (6b R5) — `total == 0`: no `notes["percentiles"]`.
+- `test_launch_ms_can_be_recorded_directly` (FR-M4).
+
+`tests/test_device.py` (FR-SC8): `test_read_app_fills_last_update_time` — the written `dumpsys-package-com.etisalat.txt` gives `"2026-12-10 09:41:09"`; `after_logout` with that `AppFacts` and the same text after the snapshot: `continue`.
+
+`tests/test_screens.py` (FR-S12, FR-SC4): `test_a_leftover_dump_file_is_removed_before_the_journal_reads_it` (4b R8) — `ls` answers the file before the first `rm -f`: the journal's original is "" and `journal.restore()` reports nothing. `test_a_dump_whose_cat_times_out_is_still_removed` (4b R8) — `cat` raises `DeviceTimeout`: `rm -f` after it, result not `confirmed`. `test_check_marker_reads_one_dump_or_withholds` (FR-I4, FR-S12). **Update first:** `test_dump_file_is_removed_after_it_is_read_so_an_old_one_cannot_confirm_a_screen` (`tests/test_screens.py:174`) compares with the first `rm -f`, which now comes before the `cat`: compare with the last index of `DUMP_RESTORE`.
+
+`tests/test_ready.py` (FR-SC8): `test_snapshot_load_waits_up_to_120_seconds` (4b R11) — a `FakeDevice` subclass records the `timeout` given to `emu`.
+
+`tests/test_profile.py` (FR-I4): `test_also_activities_is_a_list_of_class_names` — accepted; a non-list is refused naming the entry.
+
+Own run: `python3 -m unittest tests.test_measure tests.test_device tests.test_screens tests.test_ready tests.test_profile -v`.
+
+#### Step 5b: event lists and Monkey's script runner (FR-I1 to I3, I7, S8 a and b, F3; about 23 tests)
+
+API `strata/events.py`: `Area(left, top, right, bottom)` (namedtuple, the safe rectangle in px, inclusive); `AREA_COMMAND = "wm size; echo ---strata---; dumpsys window | grep -E 'mCurrentRotation|InsetsSource.*(statusBars|navigationBars|systemGestures|mandatorySystemGestures)'"`; `parse_area(text, facts) -> (Area, note)`: size = `Override size` else `Physical size` else `facts.size`; swapped when `mCurrentRotation=ROTATION_90|270` (or `=1|3`); each inset frame `[l,t][r,b]` cuts its side by `sideHint` (TOP: top = max bottom; BOTTOM: bottom = min top; LEFT/RIGHT likewise); with no inset line: margins top 8%, bottom 8%, sides 6% and the note "edge zones not readable; fixed margins used" (item 10 fallback); `read_area(device, facts)` (one call); `burst_seed(test_seed, n) = int(sha256(f"{test_seed}:{n}").hexdigest()[:8], 16)`; `make_burst(seed, recipe, area, count, marker) -> str` (`random.Random(seed)`; `count` input lines plus markers before event 1, 1 + markerEvery, ...); `count_events(script) -> int`; `position(script, injected) -> int` (1-based index of the event Monkey was at, by the cost table); `stressor_for(test_seed, n, recipe, available) -> name or None` (n = the burst about to run; burst 1 never; `random`: `random.Random(f"{test_seed}:stress:{n}")`, one `random()` per name in sorted order, the first below its chance wins; `each`: burst n gets the (n-1)th of the recipe's listed names that are in `available`; names not in `available` are never chosen); `values_rng(test_seed, n) = random.Random(f"{test_seed}:values:{n}")`. Shapes: scroll is a vertical `Drag` of at least 40% of the area height with 20 steps; fling a `Drag` of 5 steps and at least 10% of the shorter side; every `Drag` has 5 or more steps; text `DispatchString` of 6 to 12 characters from `[a-z0-9]`. No-tap (`noTap` true): only scrolls at `x = (left + right) // 2` and `DispatchPress(KEYCODE_BACK)`, with the recipe's `scroll`/`back` weights (default 90/10); every other weight is ignored.
+
+API `strata/monkey.py`: `SCRIPT_FILE`, `SCRIPT_KEY`; `put_script(device, journal, text)`: `rm -f <file>`, then `journal.change(SCRIPT_KEY, read="ls <file> 2>/dev/null", apply="cat > <file> <<'STRATA_EOF'\n<text>STRATA_EOF", restore="rm -f <file>")`; `run(device, package, throttle_ms, events, timeout=None) -> MonkeyResult(injected, finished, crash, anr, error, tail)`: command `monkey -p <package> -f <file> --throttle <ms> -v 1`, timeout default `30 + events * (throttle_ms + 100) / 1000` s, then `rm -f <file>`; a `DeviceTimeout` sends `journal.STOP_MONKEY` and gives `error` "Monkey did not finish within N s" (never raises); `parse(output, package)`: `Events injected: N`, `// Monkey finished`, `// CRASH: <proc> (pid N)` with `// Short Msg:` (`crash = {"process", "pid", "shortMsg"}`), `// NOT RESPONDING: <proc> (pid N)` with its next `Reason:` or `ANR in` line (`anr = {"process", "pid", "reason"}`); a crash or ANR of a process outside `<package>` and `<package>:*` is ignored; no `Events injected` line and no crash/ANR gives `error` "Monkey printed something unexpected: <last line>".
+
+Written fixtures `tests/fixtures/device/written/input/` with README (written from Monkey's source, T-003 replaces them, T5-2/T5-3): `monkey-crash.txt`, `monkey-anr.txt`, `monkey-other-app-crash.txt`, `window-rotated.txt`. Recorded: `xiaomi-25080RABDG-api37/insets.txt`, `monkey-script-run.txt`.
+
+`tests/test_events.py`
+- `test_burst_seed_is_derived_from_the_test_seed_and_stable` (FR-I1, NFR-6) — pinned value for `(42, 1)`; `n` changes it.
+- `test_same_seed_gives_the_same_list_byte_for_byte` (NFR-6, FR-F3).
+- `test_list_has_the_script_header_and_the_asked_number_of_events` (FR-I1).
+- `test_mix_follows_the_recipe_weights` (FR-I1) — 1000 events, `tap` 50 `scroll` 50: each 40 to 60%; kinds with weight 0 never appear.
+- `test_every_touch_stays_inside_the_safe_area` (FR-S8 a) — every coordinate of every line, all kinds on.
+- `test_back_presses_are_list_entries_and_home_never_is` (FR-I3).
+- `test_no_tap_list_holds_only_long_vertical_scrolls_through_the_middle_and_back` (FR-I7, FR-S3) — with `tap` 100 in the mix too.
+- `test_every_drag_has_move_steps_so_it_is_never_a_tap` (spec 8.2).
+- `test_typed_text_only_when_the_recipe_asks` (FR-I1) — and never `,`, `(`, `)`.
+- `test_markers_are_written_every_n_events` (FR-I2) — `RunCmd(log -t STRATA t3b2e1)`, `...e11`; text matches `^[A-Za-z0-9]+$`.
+- `test_position_from_events_injected_uses_monkey_event_costs` (FR-I2) — the recorded probe script (in the test, as in `probe/device_check.py`) with 36 is its last event; with 15 it is inside the second `Drag`.
+- `test_safe_area_from_the_recorded_insets` (FR-S8 a) — top edge 191 (mandatory gesture zone).
+- `test_rotated_screen_swaps_width_and_height` (FR-S8 a).
+- `test_unreadable_insets_fall_back_to_fixed_margins_and_say_so` (item 10).
+- `test_stressor_choice_follows_chance_seed_and_device` (FR-ST, FR-D5, NFR-6) — chance 0 never, 1 always, unavailable never, burst 1 none, same seed same choice.
+- `test_each_order_applies_the_listed_stressors_in_turn` (FR-I7 `sweep`).
+
+`tests/test_monkey.py`
+- `test_script_is_written_through_the_journal_after_removing_a_leftover` (FR-S4, ADR 0004) — log order `rm -f`, `ls`, the heredoc, `ls`; entry key and restore.
+- `test_monkey_runs_the_script_with_the_package_guard_and_throttle` (FR-I1, FR-S8 b) — exact command, then `rm -f`.
+- `test_recorded_run_gives_events_injected_and_finished` (FR-I1) — 36, finished, no crash, no error.
+- `test_crash_and_anr_are_read_from_monkey_output` (FR-I2, FR-K1).
+- `test_another_apps_crash_is_ignored` (FR-I1).
+- `test_monkey_that_does_not_finish_is_stopped_and_reported` (FR-K3, FR-S4) — `STOP_MONKEY` sent; no exception.
+- `test_unexpected_output_is_an_error_never_a_pass` (FR-K3).
+
+Own run: `python3 -m unittest tests.test_events tests.test_monkey -v`.
+
+#### Step 5c: display stressors (FR-ST0, ST1, ST2, ST6, ST7; about 13 tests)
+
+API `strata/stress_display.py`: `CONFIG_COMMAND = "dumpsys window windows | grep -A80 'Window{{.* {package}/' | grep -m6 -E 'mFrame=|Configuration|mAttrs'"`; `parse_config(text) -> {"fontScale", "widthDp", "heightDp", "orientation", "night", "rotation"}` from `mLastReportedConfiguration={...}` (else the first `Configuration={...}`): first number, `w(\d+)dp`, `h(\d+)dp`, `land`|`port`, `night` (a whole word; absent = False when a configuration was found), `mRotation=ROTATION_(\d+)` as degrees; all None when nothing is found. Every change through `session.journal.change`:
+- `rotation`: values `{"rotation": 90|180|270}`; keys `settings system accelerometer_rotation` (put 0) and `settings system user_rotation` (put 1, 2 or 3), restore `settings put system <name> {original}`. Effect: `applied` when the app's `rotation` after differs from before, `no-effect` when equal (portrait-locked screen).
+- `large_screen`: values `{"density": short side px * 160 // 720}` (from `facts.size_override or facts.size`); key `wm density`, read `wm density`, apply `wm density <d>`, restore `wm density reset` when `facts.density_override` is None, else `wm density <override>`. Effect: `applied` when `widthDp >= 600`, else `no-effect`.
+- `dark_mode`: values `{"night": "toggle"}`; key `uimode night`, read `cmd uimode night` (answer `Night mode: <word>`), apply `cmd uimode night yes` unless the word is `yes` (then `no`), restore `cmd uimode night <original word>` (built at apply time). Effect from `night`.
+- `font_size`: values `{"fontScale": 1.3|1.5|2.0}`; key `settings system font_scale`. Effect: `applied` when `fontScale` equals the value.
+- An unreadable configuration after the change gives `failed` ("could not read the app's configuration"), never `applied`.
+
+Written fixtures `tests/fixtures/device/written/stress-display/` (README; T5-4 replaces them): config dumps portrait/landscape/night/font 1.3. Recorded: `largescreen.txt`, `rotation.txt`.
+
+`tests/test_stress_display.py`
+- `test_app_configuration_is_read_from_the_recorded_window_dump` (FR-ST2) — `largescreen.txt`: 1706, 788, `land`, night True, 1.5, 90.
+- `test_unreadable_configuration_gives_none_and_a_failed_effect` (FR-ST0).
+- `test_rotation_locks_auto_rotate_then_sets_the_rotation_through_the_journal` (FR-ST1, FR-S4) — both originals saved before the puts.
+- `test_rotation_counts_only_when_the_app_turned` (FR-ST0) — applied and no-effect.
+- `test_large_screen_density_gives_a_600dp_window` (FR-ST2) — 1280x2772 gives 284.
+- `test_large_screen_restore_puts_back_an_existing_override` (FR-S4).
+- `test_large_screen_on_a_window_under_600dp_is_no_effect` (FR-ST0).
+- `test_dark_mode_toggles_and_checks_the_app_configuration` (FR-ST6).
+- `test_dark_mode_restore_puts_back_the_original_word` (FR-S4) — `auto` back to `auto`.
+- `test_font_scale_is_set_and_checked` (FR-ST7).
+- `test_values_come_from_the_rng_and_are_recorded` (NFR-6, FR-F3) — same rng, same values; `apply` with recorded values repeats them.
+- `test_device_timeout_during_a_stressor_is_failed_not_raised` (FR-K3).
+- `test_names_and_flags_match_the_capabilities_table` (FR-D5) — keys in `capabilities.STRESSORS`; `display` True only for rotation and large screen.
+
+Own run: `python3 -m unittest tests.test_stress_display -v`.
+
+#### Step 5d: app, network and permission stressors (FR-ST0, ST3, ST4, ST5, ST9, ST10, S6, S11; about 14 tests)
+
+API `strata/stress_app.py`, commands fixed:
+- `process_death`: values `{}`; `input keyevent KEYCODE_HOME`, `pidof <pkg>`, `am kill <pkg>`, `pidof <pkg>`; if the pid is still there, `run-as <pkg> kill -9 <pid>`, `pidof <pkg>`; then `session.app.launch_command`, `pidof <pkg>`. Effect `applied` when the pid after the launch differs from the first one (detail names the way: `am kill` or `run-as kill`), else `no-effect`. `killed` True when the first pid went away; `reopen` False (the launcher brings the saved screen back; the boundary's stay check reopens if not).
+- `background`: values `{"waitS": 5}`; `input keyevent KEYCODE_HOME`, `session.sleep(waitS)`, `launch_command`, then `screens.top_activity`: `applied` when an activity of the package is in front, else `failed`.
+- `dont_keep_activities`: key `settings global always_finish_activities`, apply put 1, restore put `{original}`; `applied` when read back `1`. Lasts until the test ends.
+- `offline`: values `{"method": capabilities.offline_method(facts)}`; `emulator` and `wifi_and_data` turn off Wi-Fi and data, `data_only` only data, None gives `failed` "no safe way to go offline here" (FR-S6, belt and braces). Only a radio that is on (`settings get global wifi_on` / `mobile_data` is `1`) is turned off, through the journal: key `settings global wifi_on`, apply `svc wifi disable`, restore `svc wifi enable` (data: `mobile_data`, `svc data disable`/`enable`). Effect from `dumpsys connectivity | grep -m1 -E 'Active default network'`: `applied` when it says `none`. `undo`: `svc wifi enable` / `svc data enable` for what it turned off (the journal entry stays for the final restore).
+- `permission_revoke`: eligible = lines of the `runtime permissions:` section of `dumpsys package <pkg>` with `granted=true` and none of `ONE_TIME`, `POLICY_FIXED`, `SYSTEM_FIXED` in `flags=[...]`; values `{"pick": rng.randrange(1000)}`, concrete `{"permission": eligible[pick % len]}` (a recorded `permission` is used as is). Key `permission:<pkg>:<perm>`, read `dumpsys package <pkg> | grep -m1 '<perm>: granted'`, apply `pm revoke <pkg> <perm>`, restore `pm grant <pkg> <perm>` plus `; pm set-permission-flags <pkg> <perm> <flag>` for each of `USER_SET` (`user-set`) and `USER_FIXED` (`user-fixed`) in the original flags. Effect `applied` when the read shows `granted=false`; `killed` and `reopen` True. No eligible permission: `no-effect`, no `pm` command.
+
+Written fixtures `tests/fixtures/device/written/stress-app/` (README): `dumpsys-package-permissions.txt` (CAMERA granted `USER_SET|USER_SENSITIVE_WHEN_GRANTED`, ACCESS_FINE_LOCATION granted `ONE_TIME`, READ_SMS granted `POLICY_FIXED`, RECORD_AUDIO `granted=false`), `connectivity-none.txt`, `connectivity-wifi.txt`.
+
+`tests/test_stress_app.py`
+- `test_process_death_goes_home_kills_and_comes_back_through_the_launcher` (FR-ST3) — exact command order.
+- `test_process_death_uses_run_as_kill_when_am_kill_had_no_effect` (FR-ST3).
+- `test_process_that_cannot_be_killed_is_no_effect` (FR-ST0).
+- `test_background_goes_home_waits_and_returns` (FR-ST5) — `sleep(5)` recorded.
+- `test_dont_keep_activities_goes_through_the_journal` (FR-ST4, FR-S4).
+- `test_offline_turns_off_wifi_and_data_and_checks_for_no_network` (FR-ST9, FR-ST0).
+- `test_offline_never_turns_off_wifi_over_network_adb` (FR-S6) — no `svc wifi` in the log.
+- `test_offline_turns_off_only_what_was_on_and_undo_turns_it_back` (FR-ST9).
+- `test_offline_without_a_safe_method_is_failed` (FR-S6).
+- `test_permission_revoke_picks_only_a_granted_permission_it_can_restore` (FR-S11) — only CAMERA is eligible.
+- `test_permission_is_saved_before_revoke_and_restored_with_its_flags` (FR-ST10, FR-S11) — `journal.restore()` sends `pm grant ...; pm set-permission-flags ... user-set`.
+- `test_permission_not_granted_before_is_never_granted` (FR-S11) — no eligible: no `pm` call; RECORD_AUDIO never in the log.
+- `test_permission_revoke_asks_for_the_app_to_be_brought_back` (FR-ST10).
+- `test_names_and_flags_match_the_capabilities_table` (FR-D5) — `kills` True only for process death and permission revoke; `undo` only on offline.
+
+Own run: `python3 -m unittest tests.test_stress_app -v`.
+
+#### Step 5e: input guard and boundary checks (FR-S8 c, FR-DT8, FR-I4, FR-S9, FR-SC7, FR-SC8, FR-D9; about 15 tests)
+
+API `strata/guard.py`: `GUARD_SETTINGS = ("global wifi_on", "global mobile_data", "global airplane_mode_on", "global bluetooth_on", "system accelerometer_rotation", "system screen_brightness", "global zen_mode")`; `guard_command()` = `cmd statusbar collapse; echo ---strata---; settings get global wifi_on; ...` (one call, one value per line in that order); `Guard(device)` with `baseline()` (one call) and `check() -> [{"setting", "before", "after", "putBack": bool}]` (one call, then a put-back and one read-back call only when something changed). Put-back commands: `wifi_on` `svc wifi enable|disable`, `mobile_data` `svc data enable|disable`, `airplane_mode_on` `cmd connectivity airplane-mode enable|disable`, `bluetooth_on` `svc bluetooth enable|disable`, `zen_mode` `cmd notification set_dnd off` when the baseline is `0` else `on`, the other two `settings put system <name> <baseline>`. A value `null` or unreadable in the baseline is not guarded and gives a note. The put-back restores the device's own earlier value, so it needs no journal entry; the escape is still reported.
+
+API `strata/boundary.py`: `Boundary(device, journal, profile, package, policy, entry, stay, guard, marker_every=5)`; `check(n) -> {"front", "reopen", "signal", "back", "blocked", "escapes", "markerChecked", "notes"}`, in this order: `guard.check()`; `screens.top_activity`; front on a `login_activities` entry: `signal` `logged-out` (nothing else); front not in the package: `ready.screen_locked` (only then), locked gives `signal` `locked`; front in `blocked_screens` (matched like `captures._matches`): `input keyevent KEYCODE_BACK`, `back` True; `stay`: front is not `expectedActivity` nor in `alsoActivities` gives `reopen`; on a `confirm: marker` screen with the activity right, every `marker_every`-th call `screens.check_marker`: `False` gives `reopen`, None (withheld) does nothing; `roam`: `reopen` only when the front is not the package's; an unreadable front counts as not the screen. `rebaseline()` calls `guard.baseline()` (after a stressor).
+
+Written fixtures `tests/fixtures/device/written/guard/` (README; T5-5): `guard-before.txt`, `guard-wifi-off.txt`. Front-activity and keyguard fixtures: reuse `written/screens/`.
+
+`tests/test_guard.py`
+- `test_shade_is_collapsed_and_seven_settings_read_in_one_call` (FR-S8 c, NFR-3).
+- `test_a_change_strata_did_not_make_is_put_back_and_reported` (FR-S8 c, FR-DT8) — Wi-Fi went off: `svc wifi enable`, read back, `putBack` True.
+- `test_a_put_back_that_does_not_take_is_reported` (FR-S8 c).
+- `test_strata_own_change_is_not_an_escape_after_a_new_baseline` (FR-S8 c).
+- `test_unreadable_setting_is_not_guarded_and_noted`.
+- `test_nothing_changed_means_one_call_only` (NFR-3).
+
+`tests/test_boundary.py`
+- `test_stay_asks_for_a_reopen_when_another_activity_is_in_front` (FR-I4).
+- `test_an_activity_listed_as_part_of_the_screen_counts_as_the_screen` (FR-I4) — `alsoActivities`.
+- `test_roam_reopens_only_when_the_app_left_the_front` (FR-I4).
+- `test_marker_is_checked_every_fifth_boundary_on_a_marker_screen` (FR-I4, FR-SC4, NFR-3) — dumps at calls 5 and 10 of 10.
+- `test_marker_check_is_withheld_on_a_no_capture_screen` (FR-S12).
+- `test_login_screen_in_front_signals_logged_out` (FR-SC7, FR-SC8).
+- `test_app_gone_and_keyguard_up_signals_locked` (FR-D9).
+- `test_lock_is_not_read_while_the_app_is_in_front` (NFR-3).
+- `test_blocked_screen_is_left_with_back` (FR-S9).
+- `test_unreadable_front_counts_as_not_the_screen` (fail closed).
+
+Own run: `python3 -m unittest tests.test_guard tests.test_boundary -v`.
+
+#### Step 5f: the plan engine and the run log (FR-K2 to K7, FR-D6, D9, SC8, S3, S4, I5, R8, R9; about 21 tests)
+
+API `strata/runlog.py`: `RunLog(folder, clock)`: the folder made with `captures.make_private_folder(folder, root=folder.parent)`; `emit(type, **fields)` appends one JSON line `{"t": seconds since the log began, "type", ...}` to `events.ndjson` (UTF-8, `ensure_ascii=False`), then `flush()` and `os.fsync`; `test_folder(test_id) -> Path` creates `tests/<id>/bursts/` private.
+
+API `strata/engine.py`: `@dataclass Session` (attributes above; `hooks` None means no-op, `stop` default `lambda: 0`, `connected` default `lambda: True`, `stressors` None means `{**stress_display.STRESSORS, **stress_app.STRESSORS}` imported inside the function); `BOOT_ID = "cat /proc/sys/kernel/random/boot_id"`; `WAIT_DEVICE_S = 60`, polled every 2 s; `outcome(results, restored, stopped, interrupted) -> (status, exit_code)` (FR-R8 order 4, 2, 3, 1, 0; FR-R9 status); `run_plan(session, tests, backend_class, acknowledged=False, skip_refused=False, max_minutes=None, run_id="run", run_test=None) -> {"runId", "status", "reason", "exitCode", "restored", "tests", "problems"}` (`run_test` None imports `strata.bursts.run_test` inside the function). Order: `rules.allowed` (a `Refused` propagates before any device call); `ready.refuse_if_locked`; read `BOOT_ID`; `ready.keep_screen_on`; `run-started`; per test: plan time left (`max_minutes`) gives `maxSeconds = min(test limit, time left)`, none left marks the rest `not run: time limit` and status `stopped`; `ready.screen_locked` before the test (locked: `wait_for_unlock`, 60 s, else the rest `not run: screen locked`, `interrupted`); `run_test` (an `Exception` from it gives state `error`, `strata-error` event; then `connected()` is asked); after the test `journal.restore()` (problems kept) and `keep_screen_on` again; signals: `locked` as above, `logged-out` calls `ready.after_logout(device, profile, app, facts.emulator)` (`continue`: `keep_screen_on` again, go on; `interrupted`: the rest `not run` with its reason), `backend`: the rest follows production rules (`rules.allowed(rest, "production", True, True)`: tap tests `not run: not allowed on this backend`), `stopped`: the rest `not run: stopped`, status `stopped`. Not connected: wait up to 60 s; back with the same boot id: the test is `aborted` "device disconnected", go on; back with another boot id: `journal.restore()`, test `aborted` "device restarted", `keep_screen_on`, go on (FR-K7); not back: the rest `not run: device lost`, `interrupted`. A `KeyboardInterrupt` (second stop request) from `run_test`: `journal.restore()` (it stops Monkey first), test `aborted` "stopped at once", rest `not run: stopped`, status `stopped`. Always at the end, also after any exception: `journal.restore()`, `restored = not journal.pending()`, `run-ended{status, exitCode}`; each `not run` test gets a result (Shared names shape) and a `test-ended` event.
+
+`tests/test_runlog.py`
+- `test_each_event_is_one_json_line_on_disk_at_once` (FR-K5, FR-R6) — `os.fsync` patched and counted; another open reads the line; Arabic kept.
+- `test_run_and_test_folders_are_private` (FR-S13; POSIX only).
+- `test_test_folder_has_a_bursts_folder` (FR-I1).
+
+`tests/test_engine.py` (fake `run_test` returning result dicts)
+- `test_tap_recipe_on_production_is_refused_before_the_device_is_touched` (FR-S3) — `device.log` empty.
+- `test_skip_refused_marks_tap_tests_not_run` (FR-S3).
+- `test_locked_screen_before_the_run_is_refused` (FR-D9).
+- `test_screen_timeout_is_raised_before_the_first_test_and_again_after_each_restore` (FR-D9, FR-S4).
+- `test_device_settings_are_put_back_after_every_test` (FR-S4, FR-K1).
+- `test_lock_before_a_test_waits_and_goes_on_after_unlock` (FR-D9).
+- `test_lock_not_lifted_in_60_seconds_interrupts_the_run` (FR-D9).
+- `test_logged_out_with_a_snapshot_goes_on_and_raises_the_screen_timeout_again` (FR-SC8, 4b R9) — `last_update_time` from `read_app`.
+- `test_logged_out_without_a_snapshot_marks_the_rest_not_run` (FR-SC8).
+- `test_device_back_within_60_seconds_goes_on` (FR-D6).
+- `test_device_gone_for_60_seconds_marks_the_rest_not_run_and_still_ends_the_log` (FR-D6).
+- `test_device_restart_restores_and_aborts_the_running_test` (FR-K7).
+- `test_strata_error_in_a_test_never_stops_the_plan` (FR-K3).
+- `test_stop_request_marks_the_rest_not_run_and_restores` (FR-K4).
+- `test_second_stop_request_stops_at_once_and_still_restores` (FR-K4) — `STOP_MONKEY` is the first command after the interrupt.
+- `test_plan_time_limit_stops_the_run` (FR-I5).
+- `test_production_host_mid_run_makes_the_rest_no_tap` (FR-S2, FR-S3).
+- `test_every_test_ends_in_exactly_one_state` (FR-K6).
+- `test_status_and_exit_code` (FR-R8, FR-R9) — subTests for 0, 1, 3, 4 and each status.
+- `test_unconfirmed_restore_gives_exit_code_4` (FR-S5, FR-R8).
+
+Own run: `python3 -m unittest tests.test_engine tests.test_runlog -v`.
+
+#### Step 5g: one test, burst by burst (FR-I1, I2, I4, I5, K1 to K6, ST0, ST1, F3, F6, M; about 20 tests)
+
+API `strata/bursts.py`: `run_test(session, test) -> result` (Shared names shape). Order: `runlog.test_folder`; `hooks.test_started`; `test-started`; `screens.open_screen` (`not-opened`: `aborted` with its reason, FR-SC5; front on a login activity: `aborted` "logged out", `signal` `logged-out`); `meter.record_launch_ms`; `measure.app_pids` then `Meter.start_test(pids)`; `Guard.baseline()`; `events.read_area`. Then per burst n while events are left, the time limit (`maxSeconds`, else `recipe.maxMinutes`) is not reached and `stop()` is 0: (1) write `bursts/b<nnn>.mks` (generated, or the replay file's bytes unchanged), then `monkey.put_script`, `monkey.run`; (2) `meter.boundary(meter.pids, events)` (first, before anything that could kill the process); (3) `sent` += events (when Monkey stopped early: `events.position`); (4) `hooks.boundary`; a Monkey crash/ANR or a hook `crash`, `native-crash`, `anr`, `process-death` starts a recovery (FR-K1): `am force-stop <pkg>`, `journal.restore()`, `ready.keep_screen_on`, `open_screen`; a hook `backend` ends input: `aborted` "backend changed: <host>", `signal` `backend`; (5) `Boundary.check(n)`: `signal` ends input (`aborted` "screen locked" / "logged out"), `reopen` calls `open_screen` (`reopens` += 1); (6) `undo` the last non-lasting stressor; (7) `events.stressor_for` (names in `session.stressors` minus `session.skipped`), `pick(values_rng)`, `apply`, record, `rebaseline()`, `read_area` again when `display`, `open_screen` when `reopen`; (8) `burst` and `stressor` events. Limits (FR-K2): 3 failed reopens in a row, or an 11th recovery, end the test `aborted` with the reason. A Monkey `error` ends the test as `error` and a `strata-error` event (FR-K3), never a finding. `stop()` 1: the burst finishes, then `aborted` "stopped on request", `signal` `stopped`. Replay (FR-F3): the recorded files in order and the recorded stressors with their values at their bursts; nothing is generated; `untilFirst` ends after the first burst with a finding. State (FR-K6): `aborted`/`error` as set; else `found` when any finding or Monkey crash/ANR; else `passed`. `metrics` = `meter.summary()`; `hooks.test_ended(result)`; `test-ended`.
+
+`tests/test_bursts.py` (session from `engine.Session` with `FakeDevice`, temp run folder, fake clock)
+- `test_event_list_is_saved_in_the_test_folder_before_it_is_sent` (FR-I1) — the file exists when the heredoc command runs (`device.on`).
+- `test_bursts_spend_the_event_budget` (FR-I1) — 250 events, burst 100: 100, 100, 50; `sent` 250.
+- `test_same_seed_gives_the_same_lists` (NFR-6).
+- `test_no_tap_recipe_sends_only_scrolls_and_back` (FR-I7, FR-S3) — every saved list.
+- `test_measurements_are_read_once_per_boundary_and_never_during_a_burst` (NFR-3, FR-M1) — between two Monkey commands exactly one boundary measure call; none between `put_script` and `run`.
+- `test_meter_starts_with_the_apps_pids` (FR-M2, 6b R2) — `start_command(pkg, [pids])` sent.
+- `test_stressor_runs_after_monkey_exits_and_is_recorded_with_its_effect` (FR-ST0, FR-ST1, FR-F6).
+- `test_measurements_are_read_before_a_stressor_that_kills_the_process` (spec 5.5).
+- `test_stressor_the_device_cannot_do_is_never_applied` (FR-D5).
+- `test_crash_reported_by_monkey_recovers_and_spends_the_rest_of_the_budget` (FR-K1) — `am force-stop`, restore, timeout raised again, reopened, `sent` reaches the budget, state `found`.
+- `test_three_failed_reopens_abort_the_test` (FR-K2).
+- `test_more_than_ten_recoveries_abort_the_test` (FR-K2).
+- `test_monkey_error_is_a_strata_error_not_a_finding` (FR-K3).
+- `test_screen_that_does_not_open_ends_aborted_with_its_reason` (FR-SC5).
+- `test_login_screen_at_start_ends_the_test_at_once` (FR-SC7).
+- `test_boundary_reopen_is_counted_and_a_signal_ends_input` (FR-I4, FR-D9).
+- `test_test_time_limit_ends_the_test` (FR-I5).
+- `test_stop_request_finishes_the_burst_and_signals_stopped` (FR-K4).
+- `test_replay_resends_the_saved_lists_and_stressors_unchanged` (FR-F3) — the device gets the same bytes; nothing generated; `untilFirst` stops at the first finding.
+- `test_burst_and_stressor_events_hold_seed_file_injected_and_values` (FR-K5, FR-F6).
+
+Own run: `python3 -m unittest tests.test_bursts tests.test_engine -v`.
+
+#### Gate and Definition of Done (each of 5a to 5g)
+- Gate (verifier): `sh scripts/agent/gate.sh T-001`; receipt `build/agent-receipt.md` GREEN.
+- [ ] Every named test written first and seen failing for the right reason; a test that passes at once (5a R4) is named in the Log.
+- [ ] The step's tests and all earlier tests green; `tests/test_screens.py:174` updated first in 5a.
+- [ ] Standard library only; Python 3.9 syntax; only the files in the table changed; `tests/fakes.py` and `strata/adb.py` untouched.
+- [ ] Every device change goes through the journal (burst file, rotation, density, uimode, font, always-finish, Wi-Fi, data, permission, screen timeout); the guard's put-back is the only direct write and restores the device's own value. Nothing is read from the device while Monkey runs.
+- [ ] No real sleeps; no thread; no write outside temp folders; made-up values only.
+- [ ] Log line with who, model, test count; the Handoff block is the lead's.
+
+Builder brief: as for steps 3d to 6 above, with step <5x>, "Shared names for step 5" read in full, and the own run command of the step.
+
 
 ## Constraints
 - AGENTS.md "What the business depends on": no app changes, never stop the plan, evidence kept small and redacted, measure at boundaries only, standard library only.
@@ -517,7 +770,7 @@ Step 3 is merged into the task branch `T-001` (3a, 3b, 3c; gate GREEN, 113 tests
 - [x] 2) Skeleton and safety base (19 tests; gate GREEN @ dc05808): package, `python -m strata`, the single `adb` interface, a fake device built from the fixtures, the recovery journal (FR-S4, FR-S5, FR-S11) — files: `strata/`, `tests/`, `pyproject.toml` — ready: after step 1
 - [x] 3) Device, app, backend class and rules, text and capture policy (FR-D, FR-S), split: 3a device and app facts (FR-D3, D4, D5, S1, S6), 3b backend class and rules (FR-S2, S3, S14, D7), 3c text and capture policy (FR-S7, S12, S13) — ready: after step 2; 3a and 3c in parallel, 3b after 3a
 - [ ] 4) Screens: profile builder (Codesoul when available, else source files), open, confirm by marker, flag-aware reasons, locked-screen and logged-out handling (FR-SC, FR-D9) — ready: after step 2
-- [ ] 5) Input (event lists through Monkey's script runner), stressors and the keep-going loop (FR-I, FR-ST, FR-K) — ready: after steps 3 and 4
+- [ ] 5) Input (event lists through Monkey's script runner), stressors and the keep-going loop (FR-I, FR-ST, FR-K) — ready: after steps 3 and 4; split into 5a to 5g (section "Step 5"): 5a, 5b, 5c, 5d in parallel, then 5e and 5f in parallel, then 5g
 - [ ] 6) Detectors, measurements, evidence, findings, manifest and replay (FR-DT, FR-M, FR-E, FR-F) — ready: after step 2
 - [ ] 7) Faces: event stream and detached runs, command line with JSON, reports and history, then the web page (FR-R, FR-C, FR-U) — ready: after steps 5 and 6; the planner may split the web page into its own task
 
@@ -569,6 +822,7 @@ Step 3 is merged into the task branch `T-001` (3a, 3b, 3c; gate GREEN, 113 tests
 - 2026-12-16 Step 4b fix round 1 (builder, Sonnet 5.5, review of da31a84): 7 new tests written first (4 failures, 3 errors: no `rm -f` after the `cat`, a null `open`, an unquoted-URL assertion, no front re-read, no fail-closed build check, no `DeviceTimeout` catch), then fixed. R1 `after_logout` is `interrupted` ("could not confirm the snapshot holds the same build") when either side's `versionCode` or `lastUpdateTime` is unknown; R2 the dump file is removed with `rm -f` right after the `cat` (journal entry stays); R3 snapshot load counts only when the `emu` answer starts with `OK`; R4 the front activity is read again after the dump, a refused one gives `unconfirmed` "capture withheld", any other change drops the XML; R5 `DeviceTimeout` in `after_logout` gives `interrupted` with a reason; R6 the deeplink URL is always `-d '<url>'`; R7 `entry.get("open") or {}`. Run: `python3 -m unittest tests.test_screens tests.test_ready`: 34 OK. Gate not run (verifier).
 - 2026-12-16 Step 4c (builder, Sonnet 5.5, branch `T-001--s4c`, cut from T-001 @ 134b499): `strata/build_profile.py` (`build(profile, repo)` returns the proposal; `write_proposed(profile, repo)` writes `catalogue.proposed.json` in the profile folder, refuses a profile folder inside the repo), `strata profile build [name] [--profile] --repo [--json]` in `strata/cli.py`, fixtures `tests/fixtures/source/` (`DeeplinkRegistry.kt` 5 entries, `values/` and `values-ar/strings.xml`, `UsersApi.kt`, README). 16 tests in `tests/test_build_profile.py` (the 10 named plus 6 extras: no-template opens by activity, loader accepts the proposal, profile inside repo refused, missing registry key refused, missing repo or registry file refused, no match refused) and 2 in `tests/test_cli.py` (the named one plus refusals exit 2). Seen failing first (ImportError for `strata.build_profile`; `invalid choice: 'profile'` in the CLI), then green: `python3 -m unittest tests.test_build_profile tests.test_cli -v` 22 tests OK; `tests.test_profile` 23 OK. Proposal keys beyond `screens`: `duplicatesDropped`, `blockedTexts` (lang, name, text, evidence; app-wide, not tied to a screen without Codesoul), `noCaptureCandidates` (screens by id, name or class words; strings by name or text), `endpoints` (method, path with leading slash, evidence), `notes`. Words match at the start of a word (Latin) or anywhere (Arabic). Deeplink entries keep `open.extras` from the registry. A class without an import is assumed to sit in the registry's package (noted). NOT done: the `source` block of `profiles/myetisalat/profile.json` is left out because no MyEtisalat checkout path was given and the real `DeeplinkRegistry.kt` format is unseen (data gap, lead to give the path); the 4a refusal text says `strata profile build <name> --repo`, so a positional name works too. Tests made-up only; nothing is written outside temp folders.
 - 2026-12-16 Step 4c fix round 1 (builder, Sonnet 5.5, review of 257b513): 7 tests written first, 7 failed (5 assertions, 2 errors), then green: `python3 -m unittest tests.test_build_profile tests.test_cli tests.test_profile -v` 52 tests OK. R1 any file but the registry is skipped with a note naming path and reason (Latin-1 `.java`, dangling `.kt` symlink); the registry still refuses. R2 inside-the-repo check walks the folder and its parents with `os.path.samefile` (test skipped on a case-sensitive file system). R3 notes that `blockedTexts` are only listed and that `no_capture_words` is empty. R4 every `*.xml` in `values/` and `values-ar*/` is read; fixture `values/extra_texts.xml` added. R5 a match with an empty `id`, `cls`, `path` or `method` group is skipped with a note. R6 files read as `utf-8-sig`. R7 had no text in the message I received: nothing done. R8 fixture README corrected.
+- 2026-12-16 Step 5 contract (planner, Opus 5.5): split into 5a to 5g (section "Step 5"), about 120 tests: 5a follow-ups (6b R1 to R5, 4b R8 and R11, `AppFacts.last_update_time`, `check_marker`, `alsoActivities`), 5b event lists and Monkey, 5c display stressors, 5d app/network/permission stressors, 5e guard and boundary checks, 5f plan engine and run log, 5g one test burst by burst. Order: 5a to 5d parallel; 5e and 5f parallel; 5g last. No file shared; `adb.py` and `fakes.py` untouched; detectors and evidence plug in through `hooks`. For the lead: docs/schema.md recipe keys and stressor names, `events.ndjson` additions, catalogue `alsoActivities`, 6b `metrics` additions; manual checks T5-1 to T5-6 into T-003.
 
 ## Handoff (READ FIRST if resuming)
 - Current Step: step 3 is done and merged into `T-001` (3a `22be6df`, 3c `b5fb820`, 3b `ef6bf23`; gate GREEN without --reuse, 113 tests). `T-001` is a local branch cut from `main`; merging it into `main` and pushing need the product owner's yes.
