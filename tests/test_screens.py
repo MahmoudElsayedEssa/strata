@@ -179,7 +179,7 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(second.state, "not-opened")
 
     def test_a_leftover_dump_file_is_removed_before_the_journal_reads_it(self):
-        # 4b R8: the journal's original is "absent", so restore has nothing to report
+        # FR-S4: the journal's original is "absent", so restore has nothing to report
         self.front("main")
         self.device.answers[DUMP_READ] = DUMP_FILE  # a crashed session left it
         self.device.on(DUMP_RESTORE, lambda: self.device.answers.update({DUMP_READ: ""}))
@@ -190,7 +190,7 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(self.journal.restore(), [])
 
     def test_a_dump_whose_cat_times_out_is_still_removed(self):
-        # 4b R8: the timeout reaches the caller, but the file does not stay for the next dump to read
+        # FR-S12: the timeout reaches the caller, but the file does not stay for the next dump to read
         self.front("main")
         self.dump_on_device("ui-dump-card-list.xml")
         calls = []
@@ -227,6 +227,7 @@ class ScreensTest(unittest.TestCase):
             self.assertIsNone(seen)
             self.assertIn("capture withheld", reason)
         self.assertNotIn(DUMP_APPLY, self.device.log)
+        self.assertEqual(self.journal.restore(), [])
 
     def test_check_marker_withholds_when_the_front_became_a_refused_screen_after_the_dump(self):
         # FR-S12: the screen in front is read again after the dump; a refused one drops the dump

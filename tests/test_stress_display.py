@@ -84,6 +84,7 @@ class RotationTest(DisplayTest):
         self.assertEqual((result["name"], result["label"], result["values"]), ("rotation", "rotation 90", {"rotation": 90}))
         self.assertIn(SETTLE_S, self.slept)
         self.assertEqual(self.session.journal.restore(), [])
+        self.assertEqual(self.session.journal.pending(), [])
         self.assertEqual(self.device.settings["system accelerometer_rotation"], "1")
         self.assertEqual(self.device.settings["system user_rotation"], "0")
 
@@ -145,6 +146,9 @@ class LargeScreenTest(DisplayTest):
         self.assertEqual(values, {"density": 284})  # 1280 * 160 // 720
         self.facts.size_override = "1080x2400"
         self.assertEqual(STRESSORS["large_screen"]["pick"](random.Random(1), self.facts), {"density": 240})
+        self.facts.size_override = "300x500"  # a tiny screen: 300 * 160 // 720 = 66 is under the range
+        self.assertEqual(STRESSORS["large_screen"]["pick"](random.Random(1), self.facts), {"density": 80})
+        self.facts.size_override = "1080x2400"
         self.after("wm density 284", "tablet.txt")
         result = self.apply("large_screen", values)
         self.assertEqual((result["effect"], result["values"]), ("applied", {"density": 284}))
@@ -208,11 +212,11 @@ class DarkAndFontTest(DisplayTest):
         self.assertEqual(self.apply("dark_mode", {"night": "no"})["effect"], "no-effect")
 
     def test_a_replayed_font_scale_or_density_out_of_range_is_failed_before_any_device_change(self):  # FR-F3
-        for bad in (0, -1.0, 99, "big", None, float("nan"), float("inf")):
+        for bad in (0, -1.0, 99, "big", "1.3", None, float("nan"), float("inf"), 10 ** 400):
             self.device.log.clear()
             self.assertEqual(self.apply("font_size", {"fontScale": bad})["effect"], "failed", bad)
             self.assertEqual(self.device.log, [], bad)
-        for bad in (0, -5, 5, 5000, "dense", None):
+        for bad in (0, -5, 5, 5000, "dense", None, "9" * 5000, "1" + "0" * 400, "0" * 5000 + "284"):
             self.device.log.clear()
             self.assertEqual(self.apply("large_screen", {"density": bad})["effect"], "failed", bad)
             self.assertEqual(self.device.log, [], bad)
