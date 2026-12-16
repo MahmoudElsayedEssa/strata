@@ -156,6 +156,13 @@ class RunFolderTest(unittest.TestCase):
         (self.root / "2026-12-16_11-00-00").symlink_to(real, target_is_directory=True)
         self.assertEqual(runfolder._runs(self.root), ["2026-12-16_10-00-00"])
 
+    def test_a_junction_is_not_a_run_where_python_can_tell(self):
+        """FR-R1"""
+        self.root.mkdir()
+        (self.root / "2026-12-16_10-00-00").mkdir()
+        with mock.patch.object(os.path, "isjunction", create=True, return_value=True):
+            self.assertEqual(runfolder._runs(self.root), [])
+
     def test_non_ascii_digits_do_not_make_a_run_folder(self):
         """FR-R1"""
         self.root.mkdir()

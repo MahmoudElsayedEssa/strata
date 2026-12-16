@@ -88,7 +88,6 @@ class ControlTest(unittest.TestCase):
     def status(self, alive=lambda pid: True, ref="latest"):
         return control.status(self.root, ref, alive=alive)
 
-
     def test_detach_starts_its_own_process_and_returns_at_once(self):
         """FR-C6"""
         popen = FakePopen()
@@ -298,7 +297,6 @@ class ControlTest(unittest.TestCase):
         self.assertFalse(self.status()["alive"])
         self.assertIsNone(self.status()["current"])
 
-
     def test_wait_returns_when_the_run_ends(self):
         """FR-C6"""
         fake = FakeClock()
@@ -330,6 +328,46 @@ class ControlTest(unittest.TestCase):
         result = control.wait(self.root, "latest", 2.5, fake.clock, fake.sleep, poll=1.0, alive=lambda pid: True)
         self.assertEqual(result["waited"], "timeout")
         self.assertEqual(fake.sleeps, [1.0, 1.0, 0.5])
+
+    def test_wait_reads_the_clock_once_per_round(self):
+        """FR-C6"""
+        runfolder.write_pid(self.folder, 77)
+        ticks = []
+        sleeps = []
+
+        def clock():
+            ticks.append(0)
+            return 0.6 * len(ticks)
+
+        result = control.wait(self.root, "latest", 1.0, clock, sleeps.append, poll=1.0, alive=lambda pid: True)
+        self.assertEqual(result["status"], "running")
+        self.assertEqual(result["waited"], "timeout")
+        self.assertTrue(sleeps)
+        self.assertTrue(all(seconds > 0 for seconds in sleeps), sleeps)
+
+    def test_posix_popen_errors_are_raised_without_a_second_try(self):
+        """NFR-4"""
+        calls = []
+
+        def popen(argv, **kwargs):
+            calls.append(argv)
+            raise OSError("no such file")
+
+        with self.assertRaises(OSError):
+            control.detach(self.folder, popen=popen, os_name="posix", executable="python")
+        self.assertEqual(len(calls), 1)
+
+    def test_windows_retries_only_os_errors(self):
+        """NFR-4"""
+        calls = []
+
+        def popen(argv, **kwargs):
+            calls.append(argv)
+            raise ValueError("bad argument")
+
+        with self.assertRaises(ValueError):
+            control.detach(self.folder, popen=popen, os_name="nt", executable="python")
+        self.assertEqual(len(calls), 1)
 
     def test_wait_never_touches_a_device(self):
         """NFR-3: no device or adb is given; only the clock moves and files are read."""
