@@ -1,5 +1,4 @@
 import json
-import re
 import shutil
 import subprocess
 import tempfile
@@ -8,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from strata import prepare
+from strata import device as device_module, prepare
 from strata.adb import AdbNotFound, DeviceTimeout
 from strata.errors import NotRestored, Refused
 from strata.evidence import DATE_COMMAND
@@ -57,8 +56,9 @@ def request(url):
 class FakeRun:
     """`subprocess.run` for the adb command: answers from a table, records every call."""
 
-    def __init__(self, listing_text=None, events=None, fail=None):
+    def __init__(self, listing_text=None, events=None, fail=None, start_fails=None):
         self.calls = []
+        self.start_fails = start_fails
         self.events = events if events is not None else []
         self.listing = listing_text if listing_text is not None else listing("devices-one.txt")
         self.fail = fail
@@ -68,6 +68,8 @@ class FakeRun:
         if self.fail:
             raise self.fail
         self.events.append("adb " + " ".join(args[1:]))
+        if self.start_fails and args[1:2] == ["start-server"]:
+            return SimpleNamespace(stdout=b"", stderr=self.start_fails.encode("utf-8"), returncode=1)
         text = self.listing if args[1:2] == ["devices"] else ""
         return SimpleNamespace(stdout=text.encode("utf-8"), stderr=b"", returncode=0)
 
@@ -171,6 +173,24 @@ class PrepareTest(unittest.TestCase):
             self.assertEqual(caught.exception.exit_code, 2)
             self.assertIn("adb", str(caught.exception))
 
+    def test_a_device_that_stops_answering_while_it_is_read_is_a_refusal(self):
+        for name, command in (("facts", "getprop"), ("packages", "pm list packages"),
+                              ("app", "dumpsys package " + PACKAGE)):
+            with self.subTest(name):
+                device = FakeDevice(answers=self.answers())
+                device.on(command, lambda: (_ for _ in ()).throw(DeviceTimeout("no answer to " + command)))
+                with self.assertRaises(Refused) as caught:
+                    self.open(device=device)
+                self.assertEqual(caught.exception.exit_code, 2)
+                self.assertIn("no answer", str(caught.exception))
+
+    def test_adb_that_cannot_start_its_server_is_refused_with_what_it_said(self):
+        with self.assertRaises(Refused) as caught:
+            self.open(run=FakeRun(start_fails="error: cannot bind port 5037\nmore"))
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn("start-server", str(caught.exception))
+        self.assertIn("cannot bind port 5037", str(caught.exception))
+
     def test_opening_the_device_changes_nothing_on_it(self):
         prepared = self.open()
         self.assertEqual((prepared.serial, prepared.adb_path), (SERIAL, ADB))
@@ -181,11 +201,9 @@ class PrepareTest(unittest.TestCase):
         self.assertIs(prepared.device, self.device)
         self.assertIsInstance(prepared.journal, Journal)
         self.assertEqual(prepared.journal.pending(), [])
-        changing = re.compile(
-            r"^(settings put\b|am |svc |input |monkey |pkill |"
-            r"cmd uimode night \S|wm (size|density) \S|pm (grant|revoke|clear|disable|enable|install|uninstall))")
-        self.assertEqual([c for c in self.device.log if changing.match(c)], [])
-        self.assertIn("wm size", self.device.log)  # the reads are what is sent, and only those
+        reads = ["getprop", "wm size", "wm density", "dumpsys battery", "pm list features", "pm list packages",
+                 "dumpsys package " + PACKAGE, device_module.LAUNCHER_QUERY.format(PACKAGE), prepare.ENV_COMMAND]
+        self.assertEqual(self.device.log, reads)  # an allowlist: exactly the reads, nothing else is sent
         self.assertFalse(self.journal_folder.exists())
 
     def test_a_build_that_is_not_debuggable_is_refused(self):
@@ -271,6 +289,39 @@ class PrepareTest(unittest.TestCase):
         self.assertIn("strata restore", str(caught.exception))
         self.assertEqual(list(self.lock_folder.glob("*.lock")), [])  # the lock was let go
         DeviceLock(SERIAL, "run-next", self.lock_folder).acquire()  # and the next run may take it
+
+    def test_a_device_that_stops_answering_during_restore_is_not_restored_and_frees_the_lock(self):
+        self.leftover_journal()
+        prepared = self.open()
+        self.device.on(STOP_MONKEY, lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(NotRestored) as caught:
+            prepare.take_device(prepared, "run-mine", self.lock_folder)
+        self.assertEqual(caught.exception.exit_code, 4)
+        self.assertIn("font", str(caught.exception))
+        self.assertIn("strata restore", str(caught.exception))
+        self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
+        self.assertEqual([entry.key for entry in prepared.journal.pending()], ["font"])  # still pending for `strata restore`
+
+    def test_the_lock_is_freed_when_restore_fails_for_any_other_reason(self):
+        for error in (RuntimeError("boom"), KeyboardInterrupt()):
+            with self.subTest(type(error).__name__):
+                self.leftover_journal()
+                prepared = self.open()
+                self.device.before.clear()
+                self.device.on(STOP_MONKEY, lambda error=error: (_ for _ in ()).throw(error))
+                with self.assertRaises(type(error)):
+                    prepare.take_device(prepared, "run-mine", self.lock_folder)
+                self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
+
+    def test_a_lock_folder_that_cannot_be_written_is_a_refusal_naming_it(self):
+        prepared = self.open()
+        blocker = self.tmp / "not-a-folder"
+        blocker.write_text("x", encoding="utf-8")
+        folder = blocker / "locks"
+        with self.assertRaises(Refused) as caught:
+            prepare.take_device(prepared, "run-mine", folder)
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn(str(folder), str(caught.exception))
 
     def test_setting_keys_name_only_the_stressors_the_plan_can_use(self):
         def test(**chances):
