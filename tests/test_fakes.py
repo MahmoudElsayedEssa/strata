@@ -1,6 +1,6 @@
 import unittest
 
-from tests.fakes import FakeDevice
+from tests.fakes import FakeDevice, FakeStream
 
 
 class FakeDeviceTest(unittest.TestCase):
@@ -70,6 +70,9 @@ class FakeDeviceTest(unittest.TestCase):
             cut.stop()
         self.assertIsNone(cut.reason())
         self.assertFalse(cut.alive())
+
+    def test_fake_stream_with_no_lines_answers_reason_before_lines_are_read(self):
+        self.assertEqual(FakeStream([], reason="x").reason(), "x")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import io
 import os
 import subprocess
+import threading
 import unittest
 from pathlib import Path
 
@@ -192,6 +193,7 @@ class StreamTest(unittest.TestCase):
         self.assertFalse(process.killed)
         self.assertFalse(stream.alive())
         self.assertTrue(process.stdout.closed)
+        stream._drain.join(2)  # stderr is closed by the drain thread at its end, not by stop()
         self.assertTrue(process.stderr.closed)
         stream.stop()
 
@@ -280,6 +282,7 @@ class StreamTest(unittest.TestCase):
         stream.stop()
         self.assertTrue(process.killed)
         self.assertTrue(process.stdout.closed)
+        stream._drain.join(2)
         self.assertTrue(process.stderr.closed)
 
     def test_reason_is_none_while_running_and_after_a_clean_end_or_a_stop(self):
@@ -310,6 +313,89 @@ class StreamTest(unittest.TestCase):
         self.assertIn("the end", noisy.reason())
         self.assertNotIn("START", noisy.reason())
         self.assertLess(len(noisy.reason()), 1000)
+
+    def test_stop_returns_quickly_while_the_drain_thread_is_blocked_on_a_held_stderr(self):
+        read_end, write_end = os.pipe()
+        reader = os.fdopen(read_end, "rb")
+        process = FakeProcess(b"", stderr=reader)
+        process.poll = lambda: None
+        stream = stream_of(process)
+        stopper = threading.Thread(target=stream.stop, daemon=True)
+        stopper.start()
+        stopper.join(2)
+        try:
+            self.assertFalse(stopper.is_alive(), "stop() hung on a stderr another process still holds")
+            self.assertTrue(process.stdout.closed)
+        finally:
+            os.close(write_end)
+        stream._drain.join(2)
+        self.assertTrue(reader.closed)  # the drain thread closed it at the end of the output
+
+    def test_stop_returns_quickly_while_a_reader_is_blocked_in_lines(self):
+        read_end, write_end = os.pipe()
+        reader = os.fdopen(read_end, "rb")
+        process = FakeProcess(b"")
+        process.stdout = reader
+        process.poll = lambda: None
+        stream = stream_of(process)
+        os.write(write_end, b"one\n")
+        got, errors, first = [], [], threading.Event()
+
+        def read():
+            try:
+                for line in stream.lines():
+                    got.append(line)
+                    first.set()
+            except BaseException as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=read, daemon=True)
+        thread.start()
+        try:
+            self.assertTrue(first.wait(2))
+            stopper = threading.Thread(target=stream.stop, daemon=True)
+            stopper.start()
+            stopper.join(2)
+            self.assertFalse(stopper.is_alive(), "stop() hung on a read in flight")
+            self.assertFalse(stream.alive())
+            os.write(write_end, b"late\n")
+        finally:
+            os.close(write_end)
+        thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(got, ["one"])
+        self.assertEqual(errors, [])
+        self.assertTrue(reader.closed)
+
+    @unittest.skipUnless(os.name == "posix", "needs sh and a grandchild")
+    def test_stop_returns_quickly_when_a_real_child_leaves_a_grandchild_holding_the_pipes(self):
+        process = subprocess.Popen(["sh", "-c", "echo one; (sleep 3) & exec sleep 30"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stream = stream_of(process)
+        try:
+            self.assertEqual(process.stdout.readline(), b"one\n")
+            thread = threading.Thread(target=lambda: list(stream.lines()), daemon=True)
+            thread.start()
+            stopper = threading.Thread(target=stream.stop, daemon=True)
+            stopper.start()
+            stopper.join(2)
+            self.assertFalse(stopper.is_alive(), "stop() hung while a grandchild holds the pipes")
+            self.assertIsNotNone(process.poll())
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+    def test_reason_copies_stderr_while_the_drain_thread_writes(self):
+        stream = stream_of(FakeProcess(b"", stderr=b"boom", code=1))
+        stream._drain.join(2)
+        results = []
+        with stream._stderr_lock:
+            asker = threading.Thread(target=lambda: results.append(stream.reason()), daemon=True)
+            asker.start()
+            asker.join(0.2)
+            self.assertTrue(asker.is_alive(), "the copy of stderr must be taken under the lock")
+        asker.join(2)
+        self.assertFalse(asker.is_alive())
+        self.assertIn("boom", results[0])
 
 
 if __name__ == "__main__":

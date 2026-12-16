@@ -2,7 +2,10 @@ import re
 
 
 class FakeStream:
-    """Behaves like the real LineStream: lines are consumed once, leaving the loop early keeps it alive, stop() ends it."""
+    """Behaves like the real LineStream: lines are consumed once, leaving the loop early keeps it alive, stop() ends it.
+
+    Built with no lines it is already done, so reason() answers before lines() is read.
+    """
 
     def __init__(self, lines, reason=None):
         items = list(lines)

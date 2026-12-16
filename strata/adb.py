@@ -84,6 +84,9 @@ class LineStream:
         self._reason = None
         self._reason_read = False
         self._stderr = collections.deque(maxlen=STDERR_KEEP)
+        self._stderr_lock = threading.Lock()
+        self._guard = threading.Lock()  # protects _stopped and _reading, so stop() and a read agree who closes stdout
+        self._reading = False
         self._drain = threading.Thread(target=self._drain_stderr, daemon=True)
         self._drain.start()
 
@@ -95,18 +98,42 @@ class LineStream:
                 chunk = read(4096)
                 if not chunk:
                     return
-                self._stderr.extend(chunk)
+                with self._stderr_lock:
+                    self._stderr.extend(chunk)
         except (OSError, ValueError, AttributeError):
             return
+        finally:
+            try:
+                pipe.close()  # only this thread closes stderr: it is the one that may be blocked in a read
+            except (OSError, ValueError, AttributeError):
+                pass
+
+    def _close_stdout(self):
+        try:
+            self.process.stdout.close()
+        except (OSError, ValueError, AttributeError):
+            pass
 
     def lines(self):
-        while not self._stopped:
+        while True:
+            with self._guard:
+                if self._stopped:
+                    return
+                self._reading = True
+            raw, failure = None, None
             try:
                 raw = self.process.stdout.readline()
-            except (ValueError, OSError):
-                if self._stopped:
-                    return  # stop() closed the pipe while we were reading
-                raise
+            except (ValueError, OSError) as error:
+                failure = error
+            finally:
+                with self._guard:
+                    self._reading = False
+                    stopped = self._stopped
+            if stopped:
+                self._close_stdout()  # stop() left the pipe to us; the line just read, if any, is dropped
+                return
+            if failure:
+                raise failure
             if not raw:
                 self._ended = True  # real end of output; leaving the loop early does not end the stream
                 return
@@ -130,7 +157,9 @@ class LineStream:
         self._reason_read = True
         code = self.process.poll()
         self._drain.join(DRAIN_WAIT)
-        text = bytes(self._stderr).decode("utf-8", "replace").strip()[-STDERR_TAIL:]
+        with self._stderr_lock:
+            data = bytes(self._stderr)
+        text = data.decode("utf-8", "replace").strip()[-STDERR_TAIL:]
         if code == 0 and not text:
             return
         self._reason = "adb exited with code %s%s" % (code, ": " + text if text else "")
@@ -140,7 +169,9 @@ class LineStream:
             return
         if not self._reason_read and self.process.poll() is not None:
             self._capture_reason()  # it died by itself: keep why, before the pipes are closed
-        self._stopped = True
+        with self._guard:
+            self._stopped = True
+            close_now = not self._reading  # a read in flight holds the pipe's lock: close would wait for it
         try:
             self.process.terminate()
             try:
@@ -152,11 +183,8 @@ class LineStream:
                 except subprocess.TimeoutExpired:
                     pass
         finally:
-            for pipe in (self.process.stdout, self.process.stderr):
-                try:
-                    pipe.close()
-                except (OSError, ValueError, AttributeError):
-                    pass
+            if close_now:
+                self._close_stdout()
 
 
 class Adb:
