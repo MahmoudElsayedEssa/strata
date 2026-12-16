@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -447,13 +448,24 @@ class ReportTest(unittest.TestCase):
                 self.assertNotIn("etisalat", mine)
                 self.assertNotIn(".eg", mine)
                 self.assertIn("[host]", text_of(shareable))
+        long_prefix = "a.b.c.d.e.f.g.h.i.j.k.mab.etisalat.com.eg"
+        self.assertEqual(report._without_private_names(dict(results, notes=["called %s twice" % long_prefix]))["notes"],
+                         ["called a.b.c.[host] twice"])
+
+    def test_a_known_host_followed_by_a_hyphen_is_left_out(self):
+        results = small(backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "test", "calls": 3},
+                                                               {"host": "stg.etisalat.eg", "kind": "test", "calls": 1}]})
+        scrubbed = report._without_private_names(dict(results, notes=["mab.etisalat.com.eg-cert.pem", "see stg.etisalat.eg-old"]))
+        self.assertEqual(scrubbed["notes"], ["[host]-cert.pem", "see [host]-old"])
 
     def test_a_long_dotted_string_is_scrubbed_without_a_blow_up(self):
         results = small(backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "test", "calls": 3}]})
         for text in ("a." * 8000 + "_", "a." * 8000, "a." * 8000 + "mab.etisalat.com.eg"):
             with self.subTest(length=len(text)):
+                started = time.monotonic()
                 for _ in range(3):
                     scrubbed = report._without_private_names(dict(results, notes=[text]))
+                self.assertLess(time.monotonic() - started, 2.0)
                 self.assertIn("notes", scrubbed)
         leak = report._without_private_names(dict(results, notes=["x_mab.etisalat.com.eg"]))
         self.assertNotIn("etisalat", leak["notes"][0])

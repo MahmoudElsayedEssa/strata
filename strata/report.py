@@ -144,7 +144,8 @@ _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 # but in the no-guess fields (app, runId, folder, dates) it is scrubbed only when it is the serial or a seen host.
 # (5) A name after "_" or after a letter outside ASCII is read as a name of its own, so my_config.json.gz can be taken for a
 # host; a known host joined to such text is left out all the same. A prefix before a known host is at most 8 labels (bounded
-# on purpose: a longer dotted string would take quadratic time).
+# on purpose: a longer dotted string would take quadratic time), so labels beyond the 8th stay
+# (a.b.c.d.e.f.g.h.i.j.k.mab.etisalat.com.eg gives a.b.c.[host]). A hyphen after a known host does not hide it.
 _SERIAL_FORMS = re.compile(r"emulator-[0-9]+")
 _IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?(?![0-9])")
 _IPV6 = re.compile(r"\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?|(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
@@ -196,7 +197,7 @@ def _known_pattern(hosts):
     if not hosts:
         return None
     names = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
-    return re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.){0,8}(?:%s)(?::[0-9]{1,5})?(?![A-Za-z0-9-])" % names, re.IGNORECASE)
+    return re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.){0,8}(?:%s)(?::[0-9]{1,5})?(?![A-Za-z0-9])" % names, re.IGNORECASE)
 
 
 def _ipv6_part(match):
