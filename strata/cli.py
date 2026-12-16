@@ -253,7 +253,7 @@ def _error(command, as_json, message, code, status="refused"):
     elif as_json:
         _say(json.dumps({"error": message, "exitCode": code}, ensure_ascii=False))
     else:
-        print(f"strata: {message}", file=sys.stderr)
+        print(_safe(f"strata: {message}"), file=sys.stderr)
     return code
 
 
@@ -429,7 +429,7 @@ def _finding_row(found, folder, run_id, runs):
         row = _full_row(found, folder, run_id, runs)
         json.dumps(row, allow_nan=False)  # what is printed must be JSON: checked here, row by row
         return row
-    except (Exception, RecursionError):
+    except Exception:  # RecursionError and ValueError (NaN) included
         return _bare_row(found, run_id, runs)
 
 
