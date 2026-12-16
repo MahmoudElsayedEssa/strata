@@ -401,6 +401,43 @@ class RedactTest(unittest.TestCase):
                 for leaked in ("Salem", "CV", "a b", "hunter22"):
                     self.assertNotIn(leaked, got)
 
+    def test_a_secret_key_after_a_path_is_never_swallowed_by_it(self):
+        """FR-S7: a path value stops before the next `key:` of any shape; that key's value is redacted too."""
+        for text in ("token: /sdcard/a b user.authToken: SECRET9",
+                     "token: /sdcard/a b app.secret: hunter22",
+                     "token: /sdcard/a b x.password: hunter22",
+                     "token: /sdcard/a b [token: SECRET9]",
+                     "token: /sdcard/a b {password: hunter22}",
+                     "token: /sdcard/a b -api_key: SECRET9",
+                     "token: /sdcard/a b/password: hunter22",
+                     "token: /sdcard/a b|password: hunter22",
+                     "token: /sdcard/a b <password: hunter22>",
+                     "token: /sdcard/a b password : hunter22",
+                     "token: /sdcard/a b password=hunter22",
+                     'token: /sdcard/a b "password": hunter22',
+                     "token: /sdcard/a b password: hunter22"):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                for leaked in ("SECRET9", "hunter22", "a b"):
+                    self.assertNotIn(leaked, got)
+                self.assertEqual(redact.redact(got), got)
+
+    def test_redaction_is_idempotent(self):
+        for text in ("Authorization: Bearer abcdefghij", "token: /sdcard/a b.pdf password: hunter22",
+                     "token=/sdcard/a b.pdf: open failed: ENOENT", "token=abc123def more",
+                     "Authorization: Basic dXNlcjpwYXNz", "password: hunter22."):
+            with self.subTest(text=text):
+                once = redact.redact(text)
+                self.assertEqual(redact.redact(once), once)
+        self.assertEqual(redact.redact("Authorization: Bearer abcdefghij"), "Authorization: Bearer <redacted>")
+
+    def test_a_redacted_marker_with_more_after_it_is_still_redacted(self):
+        for text in ("token=<redacted>-SECRET", "token=<redacted>/SECRET", "token=<redacted>SECRET"):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                self.assertNotIn("SECRET", got)
+        self.assertEqual(redact.redact("token=<redacted>: open failed"), "token=<redacted>: open failed")
+
     def test_a_secret_key_with_a_plain_value_is_unchanged(self):
         self.assertEqual(redact.redact("token=abc123def more"), "token=<redacted> more")
 

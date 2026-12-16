@@ -57,12 +57,18 @@ _QUOTED_VALUES = [
     re.compile(r"(?P<key>" + _KEY_SEP + r"\\[\"'])(?:.*?(?=(?<!\\)\\[\"'])|.*$)", re.I | re.M),
 ]
 # a secret key whose value is a device path: redacted to the end of the path (a name may hold spaces),
-# not to its first space, which `_KEY_THEN_VALUE` would do. `_KEY_THEN_VALUE` leaves an existing
-# `<redacted>` alone, so a colon that follows it (`token=<redacted>: open failed`) is not eaten.
-_KEY_THEN_PATH = re.compile(r"(?P<key>" + _KEY_SEP + r")(?:" + _PATH_ROOT + r")" + _PATH_REST, re.I)
+# not to its first space, which `_KEY_THEN_VALUE` would do. The path stops before anything that looks like
+# `key:` or `key=` (any shape: after a space, a dot, a bracket, a slash), so a later secret is left to
+# `_KEY_THEN_VALUE` and is never swallowed here.
+_KEY_AHEAD = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=]"
+_KEY_THEN_PATH = re.compile(
+    r"(?P<key>" + _KEY_SEP + r")(?:" + _PATH_ROOT + r")(?:(?!: | \()(?!" + _KEY_AHEAD + r")[^\"',\n\r\t])+", re.I)
+# `<redacted>` (with the scheme before it) that is already the whole value is left alone: a second pass
+# changes nothing, and the colon after it (`token=<redacted>: open failed`) is not eaten
+_ALREADY = r"(?!(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?" + re.escape(REDACTED) + r"(?=[:.]*(?:\s|$)))"
 _KEY_THEN_VALUE = re.compile(
-    r"(?P<key>" + _KEY_SEP + r"[\[(]?[ \t]*(?:\\?[\"'])?(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)"
-    r"(?!<redacted>(?!\w))(?:[^\s\"'&,;})\]\\]|\\(?![\"']))+", re.I)
+    r"(?P<key>" + _KEY_SEP + _ALREADY + r"[\[(]?[ \t]*(?:\\?[\"'])?(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)"
+    r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))+", re.I)
 
 
 def _mask_path(match):
@@ -74,15 +80,13 @@ def _mask_path(match):
 
 def _redact_key_path(match):
     """`key` and the redacted path; a colon, space or dot that ends the sentence stays outside, as in
-    `_mask_path`. A secret key's name that the path ran into (`... a b.pdf password: x`) stays too, so the
-    next pass redacts its value."""
-    text = match.group(0)
-    start = len(match.group("key"))
-    rest = text[start:]
-    own = re.search(r"[ \t](?:" + _KEY_NAME + r")(?:\\?[\"'])?$", rest, re.I)
-    if own:
-        return match.group("key") + REDACTED + rest[own.start():]
+    `_mask_path`. When the path stopped before a following secret key, a space keeps the two apart so the
+    next pass finds that key."""
+    rest = match.group(0)[len(match.group("key")):]
     tail = rest[len(rest.rstrip(": .")):]
+    after = match.string[match.end():match.end() + 1]
+    if (after.isalnum() or after == "_") and not tail.endswith((" ", "\t")):
+        tail += " "
     return match.group("key") + REDACTED + tail
 
 
