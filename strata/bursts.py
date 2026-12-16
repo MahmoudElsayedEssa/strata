@@ -7,18 +7,20 @@ Strata ends only this test, in exactly one state (FR-K6); the plan goes on (the 
 """
 from pathlib import Path
 
-from strata import events, measure, monkey, ready, screens
+from strata import events, measure, monkey, ready, redact, screens
 from strata.adb import DeviceTimeout
-from strata.boundary import Boundary
+from strata.boundary import Boundary, _listed
 from strata.engine import blank_result
 from strata.guard import Guard
 
 MAX_FAILED_REOPENS = 3  # in a row (FR-K2)
 MAX_RECOVERIES = 10     # the 11th crash ends the test (FR-K2)
+MAX_EMPTY_CUTS = 3      # bursts in a row that Strata cut before any input landed (FR-K2)
 RECOVERY_KINDS = ("crash", "native-crash", "anr", "process-death")
 DEFAULT_EVENTS = 1000
 DEFAULT_BURST = 100
 DEFAULT_THROTTLE_MS = 250
+EXPECTED_AFTER_CUT = "Monkey printed something unexpected"  # what a Monkey that was killed prints (monkey.py makes it alone)
 HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
 
 
@@ -63,6 +65,7 @@ class _Test:
         self.ended = False          # an end state (aborted or error) was set
         self.crashed = False        # Monkey reported a crash or an ANR
         self.failed_reopens = 0
+        self.empty_cuts = 0         # cut bursts in a row that landed no input
         self.last_failure = ""
         self.undo = None            # (stressor table entry, its result record) of the last stressor that has an undo
         self.notes = []
@@ -155,8 +158,9 @@ class _Test:
             if self._halt():
                 break
             burst = self._burst(n, entry)
+            extra = {"cut": burst["cut"]} if "cut" in burst else {}
             self._emit("burst", test=self.id, burst=n, events=burst["events"], rssMb=burst["rssMb"], seed=burst["seed"],
-                       eventsFile=burst["eventsFile"], injected=burst["injected"])
+                       eventsFile=burst["eventsFile"], injected=burst["injected"], **extra)
             if self.ended:
                 break
             if self.replay and self.replay.get("untilFirst") and (burst["findings"] or burst["stoppedBy"]):
@@ -192,20 +196,30 @@ class _Test:
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
             self._end("aborted", str(answer["abort"]), answer.get("signal"))
             return burst
+        self._leave_blocked()  # after `burst_started`: the watcher is judging before the front is read, and Back is input
+        if self.ended:
+            return burst
         cost = sum(events._cost(line) for line in events._script_lines(script))  # Monkey's event count: drags are many
         run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
         burst["injected"] = run.injected
+        cut = self._hook("burst_cut", self.id, n)  # the observer stopped Monkey itself: a blocked screen opened
+        cut = cut if isinstance(cut, str) and cut else None
+        if cut:
+            burst["cut"] = cut
         stopped_by = ({**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None)
         burst["stoppedBy"] = stopped_by
+        if cut and run.error and not str(run.error).startswith(EXPECTED_AFTER_CUT):  # anything else is not lost
+            burst["cutError"] = redact.redact(str(run.error), self.session.profile.get("redact_patterns") or ())[:200]
         self.crashed = self.crashed or stopped_by is not None
-        if run.error:
+        if run.error and not cut:
             self._fail(run.error)
             return burst
-        if not run.finished and stopped_by is None:  # Monkey quit by itself with no crash and no ANR (FR-K3)
+        if not run.finished and stopped_by is None and not cut:  # Monkey quit by itself with no crash and no ANR (FR-K3)
             self._fail(f"Monkey did not finish: {run.tail}")
             return burst
         reached = events.position(script, run.injected)
-        if count > 0 and reached == 0 and stopped_by is None:  # the loop would send the same events for ever
+        self.empty_cuts = self.empty_cuts + 1 if cut and reached == 0 else 0
+        if count > 0 and reached == 0 and stopped_by is None and not cut:  # the loop would send the same events for ever
             self._fail(f"Monkey made no progress: {run.injected} events injected, none of the {count} listed begun")
             return burst
         self.sent += reached
@@ -218,10 +232,53 @@ class _Test:
             return burst
         if self.ended:
             return burst
+        if self.empty_cuts >= MAX_EMPTY_CUTS:  # Back from the blocked screen did not help: no endless loop
+            self._end("aborted", f"{cut} {MAX_EMPTY_CUTS} times before any input landed")
+            return burst
         self._check(n, burst)
         if not self.ended:
             self._undo_last()
         return burst
+
+    def _front_before_burst(self):
+        """`(package, activity)` in front, or None (a note, once) when it could not be read: the burst then runs (the
+        boundary check after it reads the front again), because Back and a reopen on a screen nobody can see are input too."""
+        try:
+            found = screens._front(self.device)
+            problem = None if found[0] else "no activity in the answer"
+        except DeviceTimeout as error:
+            found, problem = None, str(error)
+        if problem is None:
+            return found
+        note = f"The front activity before a burst could not be read ({problem})."
+        if note not in self.notes:
+            self.notes.append(note)
+        return None
+
+    def _leave_blocked(self):
+        """FR-S9: a blocked screen in front when Monkey is about to start is left first (Back, then a reopen), or the
+        test ends before Monkey runs. One read of the front at a burst boundary, only with `blocked_screens`; no loop.
+        It runs after `burst_started`, so an abort of that hook sends no Back and reads no front."""
+        blocked = self.session.profile.get("blocked_screens")
+        if not blocked or self.boundary is None:
+            return
+        found = self._front_before_burst()
+        if found is None or found[0] != self.package or not _listed(blocked, found[1]):
+            return
+        front = found[1]
+        result = {"reopen": False, "back": False, "notes": []}
+        self.boundary._leave(result)
+        for note in result["notes"] + [f"blocked screen {front} was in front before a burst: Back"]:
+            if note not in self.notes:
+                self.notes.append(note)
+        if not result["reopen"]:
+            return
+        self._reopen()
+        if self.ended:
+            return
+        found = self._front_before_burst()
+        if found is not None and found[0] == self.package and _listed(blocked, found[1]):
+            self._end("aborted", f"blocked screen {found[1]} in front before a burst, after Back and a reopen")
 
     def _script(self, n, entry):
         """`(text, seed, number of events)` of burst `n`: generated, or the recorded file's bytes unchanged."""

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import bursts, engine, events, measure, monkey, ready
+from strata import bursts, engine, events, measure, monkey, ready, redact
 from strata.adb import DeviceTimeout
 from strata.backend import Backend
 from strata.captures import CapturePolicy
@@ -825,6 +825,265 @@ class Part:
 
     def test_ended(self, result):
         self.calls.append("test_ended")
+
+
+PIN_ACTIVITY = "com.etisalat.view.pin.PinActivity"
+BACK = "input keyevent KEYCODE_BACK"
+PIN_FRONT = activity(PACKAGE, PIN_ACTIVITY)
+
+
+class LeaveBlockedTest(unittest.TestCase):
+    """7n-1 round 4 (FR-S9, FR-K2, NFR-3): a blocked screen in front is left before Monkey, not tapped."""
+
+    def profile(self, blocked=(PIN_ACTIVITY,)):
+        return {"login_activities": ["com.etisalat.view.login.LoginActivity"], "blocked_screens": list(blocked)}
+
+    def started_hooks(self, calls):
+        return types.SimpleNamespace(burst_started=lambda test_id, n: calls.append((n, len(calls))) or None)
+
+    def test_a_blocked_screen_left_in_front_by_a_stressor_is_left_before_the_next_burst(self):
+        started, marks = [], []
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: started.append((n, len(r.device.log))))  # Back comes after
+
+        def apply(session, values):
+            marks.append(len(r.device.log))
+            r.device.answers[FRONT] = PIN_FRONT
+
+        table = stressor(apply=apply)
+        r = rig(self, events_planned=200, recipe={"stressors": {"fake": 1.0}}, stressors={"fake": table},
+                profile=self.profile(), hooks=hooks)
+        r.device.on(BACK, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+        result = r.run()
+        self.assertEqual((result["state"], len(result["bursts"])), ("passed", 2))
+        back = r.index(BACK)
+        self.assertGreater(back, marks[0])  # after the stressor
+        self.assertLess(back, r.indexes(MONKEY)[1])  # before the second Monkey
+        self.assertGreater(back, started[1][1])  # and after the hook `burst_started` of burst 2: the watcher is up first
+        self.assertEqual(r.indexes(BACK), [back])
+        self.assertTrue(any("blocked screen %s was in front before a burst: Back" % PIN_ACTIVITY in n
+                            for n in result["notes"]))
+
+    def test_a_blocked_screen_that_back_and_a_reopen_cannot_leave_ends_the_test_before_monkey(self):
+        started, cuts = [], []
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: started.append(n),
+                                      burst_cut=lambda test_id, n: cuts.append(n))
+        r = rig(self, events_planned=200, recipe={"stressors": {"fake": 1.0}},
+                stressors={"fake": stressor(apply=lambda session, values: r.device.answers.update({FRONT: PIN_FRONT}))},
+                profile=self.profile(), hooks=hooks)
+        result = r.run()
+        self.assertEqual(result["state"], "aborted")
+        self.assertEqual(result["reason"], "blocked screen %s in front before a burst, after Back and a reopen" % PIN_ACTIVITY)
+        self.assertEqual((r.device.runs, started, cuts), (1, [1, 2], [1]))  # burst 2 started, Monkey did not run for it
+        self.assertEqual(r.events("strata-error"), [])
+
+    def test_no_front_read_before_a_burst_without_blocked_screens(self):
+        base = rig(self, events_planned=200)
+        base_result = base.run()
+        for blocked in ([], None):
+            with self.subTest(blocked=blocked):
+                profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"]}
+                if blocked is not None:
+                    profile["blocked_screens"] = blocked
+                r = rig(self, events_planned=200, profile=profile)
+                r.run()
+                self.assertEqual(len(r.indexes(FRONT)), len(base.indexes(FRONT)))
+        listed = rig(self, events_planned=200, profile=self.profile(["com.etisalat.NeverInFront"]))
+        result = listed.run()
+        self.assertEqual(len(listed.indexes(FRONT)) - len(base.indexes(FRONT)), len(result["bursts"]))
+        self.assertEqual(len(result["bursts"]), len(base_result["bursts"]))
+
+
+class FrontBeforeBurstTest(unittest.TestCase):
+    """7n-1 round 5 (FR-S9, NFR-3): the front is read after `burst_started`; an unreadable one is a note, not a stop."""
+
+    def profile(self, blocked=(PIN_ACTIVITY,)):
+        return {"login_activities": ["com.etisalat.view.login.LoginActivity"], "blocked_screens": list(blocked)}
+
+    def one_shot_front(self, r, state, value):
+        """The first FRONT read after `state["armed"]` is set answers `value` (an Exception is raised); later ones are normal."""
+        def act():
+            if state["armed"]:
+                state["armed"], state["restore"] = False, True
+                if isinstance(value, Exception):
+                    raise value
+                r.device.answers[FRONT] = value
+            elif state["restore"]:
+                state["restore"] = False
+                r.device.answers[FRONT] = MAIN_FRONT
+        r.device.on(FRONT, act)
+
+    def test_a_burst_start_abort_sends_no_back_and_reads_no_front(self):
+        marks = []
+
+        def abort(test_id, n):
+            marks.append(len(r.device.log))
+            r.device.answers[FRONT] = PIN_FRONT
+            return {"abort": "log not readable: the backend cannot be watched", "signal": None}
+
+        r = rig(self, events_planned=100, profile=LeaveBlockedTest.profile(self), hooks=types.SimpleNamespace(burst_started=abort))
+        result = r.run()
+        self.assertEqual(result["state"], "aborted")
+        after = r.device.log[marks[0]:]
+        self.assertEqual([c for c in after if c in (FRONT, BACK) or c.startswith("am start")], [])
+        self.assertEqual(r.device.runs, 0)
+
+    def test_the_front_is_read_after_burst_started(self):
+        marks = []
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: marks.append(len(r.device.log)))
+        r = rig(self, events_planned=100, profile=self.profile(["com.etisalat.NeverInFront"]), hooks=hooks)
+        r.run()
+        heredoc = [i for i, line in enumerate(r.device.log) if line.startswith(HEREDOC)][0]
+        between = [i for i in r.indexes(FRONT) if heredoc < i < marks[0]]
+        self.assertEqual(between, [])
+        self.assertTrue([i for i in r.indexes(FRONT) if marks[0] <= i < r.index(MONKEY)])
+
+    def test_an_unreadable_front_before_a_burst_is_a_note_and_the_burst_runs(self):
+        cases = (("timeout", DeviceTimeout("slow"), "The front activity before a burst could not be read (slow)."),
+                 ("no activity", "nothing here", "The front activity before a burst could not be read (no activity in the answer)."))
+        for name, value, note in cases:
+            with self.subTest(name):
+                state = {"armed": False, "restore": False}
+                hooks = types.SimpleNamespace(burst_started=lambda test_id, n: state.update(armed=n == 1))
+                r = rig(self, events_planned=200, profile=self.profile(), hooks=hooks)
+                self.one_shot_front(r, state, value)
+                result = r.run()
+                self.assertEqual(result["state"], "passed")
+                self.assertEqual(result["notes"].count(note), 1)
+                self.assertEqual(r.indexes(BACK), [])
+                self.assertEqual(r.device.runs, len(result["bursts"]))
+
+    def test_a_listed_class_of_another_package_in_front_is_not_left(self):
+        state = {"armed": False, "restore": False}
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: state.update(armed=n == 1))
+        r = rig(self, events_planned=200, profile=self.profile(), hooks=hooks)
+        self.one_shot_front(r, state, activity("other.pkg", PIN_ACTIVITY))
+        result = r.run()
+        self.assertEqual(r.indexes(BACK), [])
+        self.assertFalse(any("before a burst" in n for n in result.get("notes", [])))
+        self.assertEqual(result["state"], "passed")
+
+
+class CutBurstTest(unittest.TestCase):
+    """7n-1 (FR-S9, FR-K2, FR-K3): the observer stopped Monkey itself, because a blocked screen opened."""
+
+    CUT = "blocked screen com.etisalat.view.pin.PinActivity opened"
+    ABORTED = "** Monkey aborted due to error.\nEvents injected: 1\n"
+
+    def hooks(self, cut, calls=None):
+        calls = [] if calls is None else calls
+        return types.SimpleNamespace(
+            burst_cut=lambda test_id, n: calls.append(("burst_cut", test_id, n)) or cut(n),
+            boundary=lambda test_id, n: calls.append(("boundary", test_id, n)) or [])
+
+    def test_a_burst_cut_by_strata_is_not_a_strata_error(self):
+        calls = []
+        r = rig(self, events_planned=200, hooks=self.hooks(lambda n: self.CUT if n == 1 else None, calls))
+        r.device.monkey_output = lambda run, script: self.ABORTED if run == 1 else None
+        result = r.run()
+        self.assertEqual((result["state"], result["reason"]), ("passed", None))
+        self.assertEqual(r.events("strata-error"), [])
+        self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+        self.assertNotIn("cutError", result["bursts"][0])  # what stopping Monkey leaves behind is expected
+        self.assertNotIn("cut", result["bursts"][1])
+        self.assertEqual([e.get("cut") for e in r.events("burst")][:2], [self.CUT, None])
+        self.assertEqual(calls[:2], [("burst_cut", "t1", 1), ("boundary", "t1", 1)])  # the boundary ran
+
+    def test_the_expected_results_of_a_stop_leave_no_cut_error(self):
+        for name, output in (("killed: no summary", "garbage"), ("did not finish", self.ABORTED)):
+            with self.subTest(name):
+                r = rig(self, events_planned=100, hooks=self.hooks(lambda n: self.CUT if n == 1 else None))
+                r.device.monkey_output = lambda run, script, output=output: output if run == 1 else None
+                result = r.run()
+                self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+                self.assertNotIn("cutError", result["bursts"][0])
+                self.assertEqual(r.events("strata-error"), [])
+
+    def test_a_real_error_of_a_cut_burst_is_kept_redacted_and_short(self):
+        from strata.monkey import MonkeyResult
+        for name, error, expected in (
+                ("not written", "the event list was not written to the device", "the event list was not written to the device"),
+                ("secret", "adb said Authorization: Bearer abc.def.ghi", "abc.def.ghi"),
+                ("long", "x" * 500, None),
+                ("injected none", "Monkey injected no events although 100 were listed", None),
+                ("profile pattern", "shell said ORDER-12345 failed", "ORDER-12345"),
+                ("printed with a semicolon", "Monkey printed something unexpected: a; b", None)):
+            with self.subTest(name):
+                profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"]}
+                if name == "profile pattern":
+                    self.assertIn("ORDER-12345", redact.redact(error))  # the built-in rules alone leave it
+                    profile["redact_patterns"] = ["ORDER-[0-9]+"]
+                r = rig(self, events_planned=100, profile=profile,
+                        hooks=self.hooks(lambda n: self.CUT if n == 1 else None))
+                fake = MonkeyResult(1, True, None, None, error, "")
+                with mock.patch.object(monkey, "run", return_value=fake):
+                    result = r.run()
+                if name == "printed with a semicolon":
+                    self.assertNotIn("cutError", result["bursts"][0])
+                    continue
+                kept = result["bursts"][0]["cutError"]
+                self.assertLessEqual(len(kept), 200)
+                if name == "not written":
+                    self.assertEqual(kept, expected)
+                elif name == "secret":
+                    self.assertNotIn(expected, kept)
+                    self.assertIn("adb said", kept)
+                elif name == "long":
+                    self.assertEqual(len(kept), 200)
+                elif name == "injected none":
+                    self.assertTrue(kept.startswith("Monkey injected no events"))
+                elif name == "profile pattern":
+                    self.assertNotIn(expected, kept)
+                    self.assertIn("shell said", kept)
+
+    def test_a_cut_burst_goes_on_to_measure_and_check_the_boundary(self):
+        r = rig(self, events_planned=100, hooks=self.hooks(lambda n: self.CUT))
+        r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
+        result = r.run()  # no "made no progress" error: Strata cut it
+        self.assertEqual(r.events("strata-error"), [])
+        self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+        self.assertEqual(len(boundary_commands(r.device)), len(result["bursts"]))
+
+    def test_three_empty_cut_bursts_end_the_test(self):
+        r = rig(self, events_planned=1000, hooks=self.hooks(lambda n: self.CUT))
+        r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
+        result = r.run()
+        self.assertEqual(events.position(r.device.scripts[0], 1), 0)
+        self.assertEqual((result["state"], result["reason"]), ("aborted", self.CUT + " 3 times before any input landed"))
+        self.assertEqual((len(result["bursts"]), r.device.runs, result["events"]["sent"]), (3, 3, 0))
+        self.assertEqual(r.events("strata-error"), [])
+
+    def test_a_cut_burst_that_landed_input_resets_the_count(self):
+        def cut(n):
+            return self.CUT if n <= 5 else None
+
+        def output(run, script):
+            return "Events injected: 1\n// Monkey finished\n" if run in (1, 2, 4, 5) else None
+
+        r = rig(self, events_planned=1000, hooks=self.hooks(cut))
+        r.device.monkey_output = output
+        result = r.run()
+        self.assertEqual(result["state"], "passed")  # empty cuts 1, 2, then input landed, then 1, 2, then no cut
+        self.assertEqual(r.events("strata-error"), [])
+
+    def test_without_burst_cut_nothing_changes(self):
+        for name, hooks in (("no hook", None), ("answers None", self.hooks(lambda n: None)), ("answers empty", self.hooks(lambda n: ""))):
+            with self.subTest(name):
+                r = rig(self, events_planned=1000, hooks=hooks)
+                r.device.monkey_output = lambda run, script: self.ABORTED
+                result = r.run()
+                self.assertEqual((result["state"], len(result["bursts"])), ("error", 1))
+                self.assertNotIn("cut", result["bursts"][0])
+                self.assertEqual(len(r.events("strata-error")), 1)
+
+    def test_a_broken_burst_cut_hook_is_a_note_and_the_burst_is_judged_as_before(self):
+        def broken(test_id, n):
+            raise RuntimeError("watcher gone")
+
+        r = rig(self, events_planned=1000, hooks=types.SimpleNamespace(burst_cut=broken))
+        r.device.monkey_output = lambda run, script: self.ABORTED
+        result = r.run()
+        self.assertEqual(result["state"], "error")
+        self.assertTrue(any("burst_cut" in e["detail"] for e in r.events("strata-error")))
 
 
 class RealHooksTest(unittest.TestCase):
