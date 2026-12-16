@@ -15,8 +15,13 @@ said at every `boundary`, read again by `test_ended` (which then ends a test tha
 `backend`), and the next test is refused at `burst_started`. A test whose log cannot be read cannot be watched, so it
 is refused at `burst_started` too: no input is sent to a backend nobody is watching (answers: `{"abort", "signal"}`).
 The log counts as unreadable also once `LogStream.lines()` has raised (its restart failed: the stream is dead for the
-rest of the test). A test that sent no input on a production backend may still be marked `aborted` while a stop is
-pending: conservative on purpose. A stop that no later test delivers is said in a result note and by `end_run()`.
+rest of the test), or when a line broke the backend watch itself. A test that sent no input on a production backend
+may still be marked `aborted` while a stop is pending: conservative on purpose. A stop that no later test delivers is
+said in a result note and by `end_run()`.
+
+A test that ended unwatched leaves the run blind: the next test is refused once at `burst_started` (so it ends), and the
+test after it starts clean. The refused test does not read the lines the blind one lost, and the test after it starts
+its log at "now": a production line lost in the gap is not read again.
 
 7m: `Observer` must come BEFORE `ManifestWriter` (and any part that answers `burst_started`) in `Hooks`: the manifest
 must see the notes and `findingIds`, and `Hooks` gives the first answer that is not None.
@@ -76,7 +81,8 @@ class _Test:
         self.pending = []              # findings whose log window is not complete: (id, time, capture, ui dump, window)
         self.windows = {}              # id(detection) -> (detection, log window, omitted) taken while the log was read
         self.ids = []
-        self.dead = False              # `stream.lines()` raised: the log is not read any more for this test
+        self.dead = False              # the log cannot be trusted: its stream died or a line broke the watch
+        self.stream_failed = False     # `stream.lines()` raised (its restart failed)
 
 
 class Observer:
@@ -91,12 +97,14 @@ class Observer:
         self._test = None
         self._stop = None              # the backend dict, pending until a test has ended with it
         self._unwatched = None         # the id of a test whose log is not read: it must not send input
+        self._blind = False            # the last drain of a test could not watch: the next test is refused once
         self._windowed = set()         # (kind, signature) of the findings whose log window was taken: repeats take none
 
     # -- hooks ----------------------------------------------------------------------------------
 
     def test_started(self, test, folder):
         self._unwatched = test.get("id")  # cleared only once the log of this test is really being read
+        blind, self._blind = self._blind, False  # a test after a blind end is refused (so it ends); the next is clean
         self._drop_test()
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
@@ -120,7 +128,7 @@ class Observer:
             current.notes.append(CLOCK_UNREADABLE)
             self._emit("strata-error", test=current.id, detail=CLOCK_UNREADABLE)
         self._test = current
-        if stream is not None:
+        if stream is not None and not blind:
             self._unwatched = None
 
     def opened(self, test_id, opened):
@@ -180,7 +188,7 @@ class Observer:
             return
         try:
             found = []
-            self._guard(t, "log", lambda: self._drain(t, found))
+            self._guard(t, "log", lambda: self._drain(t, found, final=True))
             self._end_backend(result)  # before anything that can fail
             self._guard(t, "log", lambda: found.extend(t.scanner.flush()))
             for detection in found:
@@ -199,6 +207,7 @@ class Observer:
                 result["capture"] = self._safely(lambda: t.evidence.capture_for("aborted", "aborted"),
                                                  lambda problem: _withheld("screenshot", problem))
         finally:
+            self._blind = self._blind or t.dead  # an unwatched test leaves the run blind: the next one is refused once
             notes = result.setdefault("notes", [])
             for note in t.notes + t.evidence.notes:
                 if note not in notes:
@@ -239,7 +248,7 @@ class Observer:
             return
         if result.get("signal") != "backend":
             if result.get("state") in ("aborted", "error"):
-                note = "backend changed: %s (seen after the test had ended)" % self._stop["host"]
+                note = "backend changed: %s (not delivered by this test)" % self._stop["host"]
                 notes = result.setdefault("notes", [])
                 if note not in notes:
                     notes.append(note)
@@ -251,11 +260,13 @@ class Observer:
 
     # -- the boundary ---------------------------------------------------------------------------
 
-    def _drain(self, t, found):
+    def _drain(self, t, found, final=False):
         """Read the log stream: detections in line order are added to `found`; a backend stop is held in `self._stop`.
 
         Each step of each line has its own `try`: a failure costs that step for that line (one `strata-error` per step
         kind per drain), and the backend watch reads the line first, so a line that breaks a later step is still seen.
+        A failed backend step or a dead log leaves the test unwatched (`t.dead`); in the `final` drain of a test, which
+        cannot be retried, it also leaves the run blind: the next test is refused once.
         """
         failed = set()
 
@@ -265,46 +276,68 @@ class Observer:
             except Exception as error:
                 if kind not in failed:
                     failed.add(kind)
-                    self._emit("strata-error", test=t.id, detail="log %s: %s: %s" % (kind, type(error).__name__, error))
+                    shown = type(error).__name__ if kind == "backend" else "%s: %s" % (type(error).__name__, error)
+                    self._emit("strata-error", test=t.id, detail="log %s: %s" % (kind, shown))  # backend: no message
+                if kind == "backend":  # a line the backend watch never saw: fail closed, the next burst does not tap
+                    t.dead = True
+                    self._blind = self._blind or final
+                    note = "backend watch failed on a log line: %s" % type(error).__name__
+                    if note not in t.notes:
+                        t.notes.append(note)
                 return None
 
         try:
             rows = t.stream.lines() if t.stream is not None else []
         except Exception as error:  # the restart of a dead log failed: nothing more will be read for this test
-            if not t.dead:
+            if not t.stream_failed:
                 note = "log stream stopped: %s: %s" % (type(error).__name__, error)
-                t.dead = True
+                t.stream_failed = True
                 t.notes.append(note)
                 self._emit("strata-error", test=t.id, detail=note)
-            return
+            t.dead = True
+            self._blind = self._blind or final
+            try:  # the lines read before the failure are held by the stream: read them now, nothing stays only there
+                rows = t.stream.lines()
+            except Exception:
+                rows = []
         queued = []  # detections whose log window has not been taken yet
-        for row in rows:
-            own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))  # the app's own lines only
-            if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
-                self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
-            parsed = step("parse", lambda: detectors.parse_line(row))
-            if parsed is not None:
-                step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))  # before add_log trims
-            step("evidence", lambda: t.evidence.add_log(row))
-            if parsed is None:
-                continue
-            t.last_time = parsed.time
-            if parsed.tag == "STRATA":
-                step("marker", lambda: self._marker(t, parsed))
-            if step("crash", lambda: self._begins_a_crash(t, parsed)):
-                t.crash_seen = True
-            mark = len(found)
-            found += step("scanner", lambda: t.scanner.feed(row)) or []
-            if own:
-                found += step("http", lambda: t.tracker.feed(row)) or []
-            if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
-                t.crash_seen = True
-            for detection in found[mark:]:
-                key = (detection.kind, detection.signature)
-                if key not in self._windowed:  # a repeat of a finding takes no window: the first one is kept
-                    self._windowed.add(key)
-                    queued.append(detection)
-            step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
+        try:
+            for row in rows:
+                # the app's own lines only
+                own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))
+                if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
+                    self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
+                parsed = step("parse", lambda: detectors.parse_line(row))
+                if parsed is not None:
+                    # before add_log trims
+                    step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))
+                step("evidence", lambda: t.evidence.add_log(row))
+                if parsed is None:
+                    continue
+                t.last_time = parsed.time
+                if parsed.tag == "STRATA":
+                    step("marker", lambda: self._marker(t, parsed))
+                if step("crash", lambda: self._begins_a_crash(t, parsed)):
+                    t.crash_seen = True
+                mark = len(found)
+                found += step("scanner", lambda: t.scanner.feed(row)) or []
+                if own:
+                    found += step("http", lambda: t.tracker.feed(row)) or []
+                if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
+                    t.crash_seen = True
+                for detection in found[mark:]:
+                    key = (detection.kind, detection.signature)
+                    if key not in self._windowed:  # a repeat of a finding takes no window: the first one is kept
+                        self._windowed.add(key)
+                        queued.append(detection)
+                step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
+        except Exception as error:  # a row broke something outside the steps: the rest is lost, fail closed
+            t.dead = True
+            self._blind = self._blind or final
+            note = "backend watch failed on a log line: %s" % type(error).__name__
+            if note not in t.notes:
+                t.notes.append(note)
+            self._emit("strata-error", test=t.id, detail="log rows: %s" % type(error).__name__)
 
     def _take_windows(self, t, queued, now, strict):
         """Take the log window of a detection once 5 s of log after it are read: a long burst would trim it away."""

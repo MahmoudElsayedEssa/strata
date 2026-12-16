@@ -131,6 +131,65 @@ class LogStreamTest(unittest.TestCase):
         self.assertEqual(sum(1 for entry in device.log if entry.startswith("stream ")), 1)
 
 
+class _FailingRestartDevice(FakeDevice):
+    """The first stream works; the restarts named in `fail` raise, as `adb` does when the device is gone."""
+
+    def __init__(self, streams, fail=(1,)):
+        super().__init__(streams=streams)
+        self.fail = set(fail)
+        self.opened = 0
+
+    def stream(self, command):
+        index = self.opened
+        self.opened += 1
+        if index in self.fail:
+            self.log.append("stream " + command)
+            raise OSError("adb gone")
+        return super().stream(command)
+
+
+class LogStreamCarryTest(unittest.TestCase):
+    def test_a_restart_that_fails_keeps_the_batch_for_the_next_read(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        b = log("12-16 10:00:02.000", 100, "App", "two")
+        device = _FailingRestartDevice([[a, b], [b]])
+        stream = make(device)
+        with self.assertRaises(OSError):
+            stream.lines()
+        self.assertEqual(list(stream.lines()), [a, b])  # the lines read before the failure are not lost
+        self.assertEqual(list(stream.lines()), [])  # and not given twice
+
+    def test_stop_drops_the_carried_lines(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        for stop in (False, True):
+            device = _FailingRestartDevice([[a]], fail=(1,))
+            stream = make(device)
+            with self.assertRaises(OSError):
+                stream.lines()
+            if stop:
+                stream.stop()
+            self.assertEqual(list(stream.lines()), [] if stop else [a])  # only the stop drops them
+
+
+class LogStreamStopOldTest(unittest.TestCase):
+    def test_a_failure_to_stop_the_old_reader_is_not_a_dead_stream(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        b = log("12-16 10:00:02.000", 100, "App", "two")
+        calls = []
+
+        def spawn(target):
+            calls.append(target)
+            if len(calls) == 3:  # the stop of the replaced stream
+                raise RuntimeError("no more threads")
+            target()
+
+        device = FakeDevice(streams=[[a], [a, b]])
+        time = Time()
+        stream = LogStream(device, START, spawn=spawn, clock=time.clock, sleep=time.sleep)
+        self.assertEqual(list(stream.lines()), [a, b])
+        self.assertEqual(len(stream.gaps), 1)
+
+
 class SlowReasonStream:
     """Like the real stream: reason() is None until the process has been reaped, a moment after the output ends."""
 

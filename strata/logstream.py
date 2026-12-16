@@ -57,6 +57,7 @@ class LogStream:
         self._skip_time = None
         self._skip = Counter()
         self.gaps = []
+        self._carry = []  # lines read before a restart failed: the next `lines()` gives them first
         self._begin(start_time)
 
     def _begin(self, from_time):
@@ -99,13 +100,27 @@ class LogStream:
         old = self._stream
         self._begin(after)
         if old is not None:
-            self._spawn(old.stop)  # stopping can block on the pipe: never on the caller's thread
+            try:
+                self._spawn(old.stop)  # stopping can block on the pipe: never on the caller's thread
+            except Exception:
+                pass  # best effort: the new stream is running, the old reader's lines are stale anyway
 
     def lines(self):
-        """The lines that arrived since the last call. Never waits for the device."""
-        given = []
+        """The lines that arrived since the last call. Never waits for the device.
+
+        When the restart of a dead log raises, the lines already read in this call are kept: the restarted stream
+        begins at the device's 'now', so they would never be read again. The next call gives them first.
+        """
+        given, self._carry = self._carry, []
         if self._stopped:
-            return given
+            return []
+        try:
+            return self._collect(given)
+        except Exception:
+            self._carry = given
+            raise
+
+    def _collect(self, given):
         restarted = False
         if self._ended is not None:
             self._restart()
@@ -145,6 +160,7 @@ class LogStream:
 
     def stop(self):
         self._stopped = True
+        self._carry = []
         if self._stream is not None:
             self._stream.stop()
 
