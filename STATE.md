@@ -4,7 +4,7 @@ Where agent work stands. The lead updates this at the end of each session so a f
 
 - **Updated:** 2026-12-16 by Claude Code (Opus 5.5), lead.
 - **Phase:** building P1, test-first. Spec closed for P1 ([docs/spec.md](docs/spec.md) draft 5); design in `design/`; device findings in [docs/device-check.md](docs/device-check.md).
-- **Current task:** T-001 step 2 built (skeleton, adb interface, recovery journal; 19 tests green). The gate needs a first commit on `main`, which waits for the owner's yes.
+- **Current task:** T-001 step 3 next (device, app, backend class, safety rules). Step 2 done: gate GREEN @ dc05808.
 - **Waiting on people:** T-003 (emulator and a staging or mockup build).
 - **Open decisions for the product owner:** spec section 11 (taps on a production backend; unknown backend; input mechanism). ADRs 0002 to 0005 are Proposed.
 

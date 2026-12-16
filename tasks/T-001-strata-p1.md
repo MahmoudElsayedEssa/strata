@@ -1,5 +1,5 @@
 # T-001 Strata first release (P1)
-Status: building | Owner: lead | Branch: main | LastUpdated: 2026-12-16 | Next: step 2 (skeleton, adb interface, recovery journal), test-first
+Status: building | Owner: lead | Branch: main | LastUpdated: 2026-12-16 | Next: step 3 (device, app, backend class, safety rules), test-first
 
 ## Goal (1 line)
 A developer connects an emulator or phone, picks screens and recipes, and gets a report of everything that broke, with statistics, after a plan that never stops early and leaves the device as it was.
@@ -69,6 +69,121 @@ Step 2 (skeleton, adb interface, recovery journal). Tests first, standard librar
 
 Fakes: `tests/fakes.py` — `FakeDevice`, a device with settings that commands read and write, and a log of every command in order. No real device in this step.
 
+### Step 3 (device, app, backend class and rules, text and capture policy): split into 3a, 3b, 3c
+
+Planner (Opus), 2026-12-16. Too big for one builder run (13 requirements), so three steps. **Order: 3a and 3c in parallel (no shared files); 3b after 3a** (it imports `strata/errors.py` from 3a). No migrations. Every test fails before its code exists (import error first, then a wrong result once a stub is in). Python 3.9: no `match`, no `X | Y` in annotations at runtime, standard library only. Pure functions over text and plain dicts; only 3a talks to a device (through `FakeDevice`).
+
+**Not in step 3, and where it goes:** FR-D6 disconnect wait and FR-S8/S9 (step 5); FR-D9 locked screen (step 4); FR-D8 `doctor`, FR-S10 web page, FR-S13 `--shareable` copy (step 7); FR-S11 revoke stressor (step 5; its restore is in the step-2 journal); the profile file and loader (step 4). Step 3 code takes the profile keys below as a plain `dict`.
+
+**Shared names (one contract for all three; later steps rely on them).** Profile keys: `packages` (list), `launcher_activity` (optional, `pkg/.Class`), `hosts` = `{"production": [...], "test": [...], "neutral": [...]}` (a host matches itself and its subdomains; the port is ignored), `http_patterns` = `{"request": regex with groups method, url; "response": regex with groups status, url, optional ms}`, `redact_patterns` (list of regex, added to built-in ones), `no_capture_screens` (activity class names or screen ids). Recipe dict keys used here: `name`, `no_tap` (missing means taps: fail closed), `needs_captures`. Backend classes are the strings `test`, `production`, `unknown`. `strata/errors.py`: `class Refused(Exception)` with `exit_code = 2` (FR-R8); every refusal in step 3 raises it with a message naming what to fix.
+
+#### Step 3a: device and app facts, debuggable only, what the device can do
+
+Files: `strata/errors.py`, `strata/device.py`, `strata/capabilities.py`, `tests/fakes.py` (extend), `tests/test_device.py`, `tests/test_capabilities.py`, fixtures in `tests/fixtures/device/written/` (new).
+
+Fake: `FakeDevice(settings=None, refuse=(), answers=None)`: `answers` maps an exact command to its output text; unknown commands still return `""`. The existing journal tests must stay green unchanged.
+
+Fixtures: the folder `tests/fixtures/device/xiaomi-25080RABDG-api37/` has no raw `getprop`, `dumpsys package`, `dumpsys battery`, `wm` or launcher-query output. Write them in `tests/fixtures/device/written/` in each command's real format, with the values the device check recorded (Xiaomi, 25080RABDG, Android 17, API 37, `com.etisalat` 88.8.8, `pkgFlags` with `DEBUGGABLE`, launchers `com.etisalat/.IconDefault` and `com.etisalat/leakcanary.internal.activity.LeakLauncherActivity`, 1280x2772), plus `README.md`: "written from the documented format, not recorded; T-003 replaces them with recorded output". Commands the code sends (the fake keys on these exact strings): `getprop`, `wm size`, `wm density`, `dumpsys battery`, `pm list packages`, `pm list features`, `dumpsys package <pkg>`, `cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER <pkg>`.
+
+`tests/test_device.py`
+- `test_device_facts_are_read_for_the_report` (FR-D4): model, manufacturer, Android version, API level, ABI, physical size and density (and any override), battery level and temperature in °C (the `temperature` value is in tenths), from the fixtures.
+- `test_emulator_and_network_connection_are_recognised` (FR-D4): `emulator-5554` or `ro.kernel.qemu=1` means emulator; a serial with `:` or `._adb-tls-connect.` means network adb; the Xiaomi serial is a real phone over USB.
+- `test_device_below_api_26_is_refused` (constraint: API 26+): raises `Refused`, names the API level.
+- `test_the_installed_package_is_used` (FR-D3): of `["com.etisalat", "com.etisalat_testing"]`, only the installed one is picked; an exact match on `package:<name>`, so `com.etisalat` does not match `com.etisalat_testing`.
+- `test_both_packages_installed_need_package_flag` (FR-D3): `Refused` names both and `--package`; with the chosen package given it is used.
+- `test_no_profile_package_installed_is_refused` (FR-D3).
+- `test_app_launcher_is_named_and_leakcanary_is_never_used` (FR-D3): the launcher is `com.etisalat/.IconDefault` and the launch command is `am start -W -n com.etisalat/.IconDefault`; a profile `launcher_activity` wins; two non-LeakCanary launchers and no profile entry: `Refused` naming both.
+- `test_app_facts_are_read` (FR-D4): version name, version code, debuggable `True`.
+- `test_app_that_is_not_debuggable_is_refused` (FR-S1): no `DEBUGGABLE` in `pkgFlags`: `Refused`, no override argument exists.
+- `test_unreadable_debuggable_flag_is_refused` (FR-S1, fail closed): `dumpsys package` output without a `pkgFlags` line: `Refused` saying the flag could not be read.
+- `test_reading_facts_changes_nothing_on_the_device` (FR-S4): every command in the fake's log is a read (no `settings put`, `am`, `wm size <n>`).
+
+`tests/test_capabilities.py` (FR-D5, FR-S6). `skipped(stressors, facts)` returns `[(stressor, reason)]`; `offline_method(facts)` returns `"wifi_and_data"`, `"data_only"`, `"emulator"` or `None`.
+- `test_nothing_is_skipped_on_a_usb_phone` — the P1 stressors on the Xiaomi facts.
+- `test_emulator_only_stressor_is_skipped_on_a_real_phone_with_reason` — `slow_network` (FR-ST14) is in the table, marked emulator-only.
+- `test_stressor_above_the_device_api_is_skipped_with_reason` — a table entry with a minimum API above the device's.
+- `test_offline_never_turns_wifi_off_over_network_adb` (FR-S6): network adb phone with telephony: `data_only`; network adb emulator: `emulator`.
+- `test_offline_is_skipped_over_network_adb_without_mobile_data` (FR-S6): no `android.hardware.telephony` in `pm list features`: skipped, reason names network adb and Wi-Fi.
+
+Builder's own run: `python3 -m unittest tests.test_device tests.test_capabilities tests.test_journal -v`.
+
+#### Step 3b: backend class, what each class may run, one run per device, asking once on a phone
+
+Files: `strata/backend.py`, `strata/rules.py`, `strata/lock.py`, `tests/test_backend.py`, `tests/test_rules.py`, `tests/test_lock.py`. Fixture: the recorded `tests/fixtures/device/xiaomi-25080RABDG-api37/http-lines-cold-start.txt`; test-backend lines are written inline in the test with a made-up host (`api.staging.example.test`). The MyEtisalat request/response patterns are written in the test module (the profile file is step 4).
+
+`tests/test_backend.py` (FR-S2). `classify(lines, profile)` returns `Backend(cls, hosts_by_kind, evidence, note)`; `BackendWatch(backend, profile).see(line)` returns `"stop"` or `None`.
+- `test_recorded_cold_start_is_production` — the fixture with `mab.etisalat.com.eg` production and `api.twistmena.com` neutral; the evidence lists both hosts and their kind.
+- `test_any_production_host_wins_over_test_hosts`.
+- `test_test_needs_a_test_host_and_nothing_unlisted` — test host plus neutral host: `test`.
+- `test_unlisted_host_makes_it_unknown` — test host plus an unlisted host: `unknown`.
+- `test_no_calls_is_unknown` and `test_only_neutral_calls_is_unknown`.
+- `test_host_matches_subdomains_and_ignores_port` — `mab.etisalat.com.eg:11003` matches `etisalat.com.eg`; `etisalat.com.eg.evil.test` does not.
+- `test_lines_not_matching_the_patterns_are_ignored` — header and body lines carry no host evidence.
+- `test_note_says_calls_outside_the_logged_client_are_not_seen`.
+- `test_watch_stops_input_when_production_or_unlisted_host_appears_under_test` — then the watch's class is `production` (the rest of the run follows production rules); a later test-host line changes nothing back.
+- `test_watch_changes_nothing_under_production_rules` — under `production` or `unknown` a new host returns `None`.
+
+`tests/test_rules.py` (FR-S3, FR-S14, FR-C5). `allowed(tests, cls, acknowledged, skip_refused)` returns `(to_run, not_run)`; `not_run` items carry the reason `"not run: not allowed on this backend"`.
+- `test_test_backend_runs_every_recipe`.
+- `test_production_without_acknowledgement_is_refused` — also for a no-tap plan; the message names `--allow-production-backend`; `exit_code == 2`.
+- `test_unknown_gets_production_rules` (spec 11 question 7).
+- `test_tap_recipe_is_refused_on_production_even_with_acknowledgement` — the message names the recipe.
+- `test_recipe_without_no_tap_key_counts_as_taps`.
+- `test_skip_refused_runs_the_allowed_tests_and_marks_the_others` — order of the allowed tests kept.
+- `test_skip_refused_with_nothing_allowed_is_refused`.
+- `test_real_phone_asks_once_and_lists_the_settings` (FR-S14) — `consent_needed(serial, is_emulator, folder)` true the first time on a phone; the question text lists the given setting keys; after `record_consent` it is false; never needed on an emulator.
+- `test_missing_consent_without_a_terminal_is_refused_naming_yes` (FR-C5) — non-interactive or `--json` without `--yes`: `Refused` naming `--yes`.
+
+`tests/test_lock.py` (FR-D7). `DeviceLock(serial, run_id, folder, alive=callable)`.
+- `test_second_run_on_the_same_device_is_refused_with_the_first_run_id`.
+- `test_lock_is_per_device` — two serials both lock.
+- `test_release_frees_the_device`.
+- `test_lock_of_a_dead_process_is_taken_over` — `alive` returns false for the recorded pid.
+- `test_lock_file_is_created_exclusively` — two acquires race through `os.O_EXCL`; exactly one wins.
+
+Builder's own run: `python3 -m unittest tests.test_backend tests.test_rules tests.test_lock -v`.
+
+#### Step 3c: text evidence and capture policy (parallel with 3a)
+
+Files: `strata/redact.py`, `strata/captures.py`, `tests/test_redact.py`, `tests/test_captures.py`. Fixtures: the recorded `http-lines-cold-start.txt` and `screen-open-lines-cold-start.txt`; header, body, token and other-app lines are written inline (made-up values only, no real secret-shaped strings the gate would flag: build them by concatenation, for example `"eyJ" + "hbGci..."`).
+
+`tests/test_redact.py` (FR-S7). Lines are logcat `threadtime` format.
+- `test_only_the_apps_own_lines_are_kept` — `keep_line(line, app_pids, package)`: a line from another pid is dropped.
+- `test_system_lines_about_the_app_are_kept` — `ActivityTaskManager` START/Displayed for the package (fixture), `AndroidRuntime` and `ActivityManager` ANR lines naming the package; the same tags about another package are dropped.
+- `test_http_request_and_response_are_reduced` — `reduce_http(line, patterns)` gives method, host, path, status, ms; query values are dropped (parameter names stay, `?a&b`).
+- `test_http_headers_and_bodies_are_never_kept` — an `Authorization:` header line, a `Cookie:` line and a JSON body line from the HTTP tag give `None`.
+- `test_tokens_cookies_jwts_sessions_and_phone_numbers_are_redacted` — built-in patterns; each replaced by `<redacted>`.
+- `test_profile_patterns_are_added_to_the_built_in_ones`.
+- `test_redaction_note_never_calls_evidence_safe` (FR-S7, FR-S13) — the note says "best effort" and does not contain "safe to share" without "not".
+
+`tests/test_captures.py` (FR-S12, FR-S13). `CapturePolicy(no_capture_screens, captures_off)`.
+- `test_capture_is_kept_only_for_a_finding_or_an_aborted_test` (a) — `keep("finding")`, `keep("aborted")` true; `keep("passed")` false.
+- `test_no_capture_on_a_listed_screen` (b) — `may_take(activity, screen_id)` false; the evidence text is `"capture withheld"`.
+- `test_no_captures_flag_turns_them_off_and_says_evidence_is_reduced` (c).
+- `test_recipe_that_needs_captures_is_announced_before_the_run` (d) — `notes_before_run(recipes, captures_off)` names `bigtext`; with `--no-captures` it says the recipe runs with reduced evidence.
+- `test_run_folder_is_private_to_its_owner` (FR-S13) — `make_private_folder(path)` gives mode `0o700` on POSIX (`skipUnless(os.name == "posix")`).
+- `test_run_folders_are_git_ignored` (FR-S13) — `.gitignore` holds `strata-runs/`.
+
+Builder's own run: `python3 -m unittest tests.test_redact tests.test_captures -v`.
+
+#### Gate and Definition of Done (each of 3a, 3b, 3c)
+- Gate (the verifier runs it, not the builder): `sh scripts/agent/gate.sh main`.
+- [ ] Every test above written first and seen failing for the right reason; the Log names the failure.
+- [ ] Its tests and the 19 earlier tests green; receipt `build/agent-receipt.md` GREEN.
+- [ ] Standard library only; no new device-changing command (step 3 only reads the device).
+- [ ] No count of tests is pinned anywhere today; nothing else to update.
+- [ ] Log line with who, model, test count; Handoff updated.
+
+#### Builder brief (one per step; fill in the letter)
+1. Task: `tasks/T-001-strata-p1.md`, step 3a / 3b / 3c; base `main`; no migration.
+2. Read the "Shared names" paragraph and your sub-step only; do not change step 2's modules except `tests/fakes.py` (3a, compatible).
+3. Write the named tests first, run your own run command, see them fail, then write the code.
+4. Exact command strings and dict keys are in the Contract; do not rename them.
+5. 3a: write the fixtures in `tests/fixtures/device/written/` with the README line.
+6. Python 3.9, standard library, `unittest` only.
+7. Do not run `gate.sh` or the whole suite; the verifier does.
+8. Commit on your step branch; report DONE, CHECKPOINT or BLOCKED.
+
 
 ## Constraints
 - AGENTS.md "What the business depends on": no app changes, never stop the plan, evidence kept small and redacted, measure at boundaries only, standard library only.
@@ -79,12 +194,12 @@ Fakes: `tests/fakes.py` — `FakeDevice`, a device with settings that commands r
 - Jenkins.
 
 ## Current Step (ONE sentence)
-Step 2: write the step 2 contract tests, see them fail, then build the skeleton, adb interface and journal.
+Step 3: write its contract tests, see them fail, then build device and app facts, the backend class and the safety rules.
 
 ## Plan (max 7)
 - [x] 1) Device check, round 1 (Xiaomi, Android 17: docs/device-check.md). Round 2 moved to T-003: a throwaway probe (not product code) tries every item in spec section 9 on an emulator and the Xiaomi phone, with all five debug variants for items 6 and 7, saves the real output into `tests/fixtures/`, and the spec is updated with the results — ready: after the Intent is confirmed; needs a connected device with a logged-in debug build
-- [~] 2) Skeleton and safety base (built, 19 tests green; gate waits for a first commit on main): package, `python -m strata`, the single `adb` interface, a fake device built from the fixtures, the recovery journal (FR-S4, FR-S5, FR-S11) — files: `strata/`, `tests/`, `pyproject.toml` — ready: after step 1
-- [ ] 3) Device, app, backend class and rules, text and capture policy (FR-D, FR-S) — ready: after step 2
+- [x] 2) Skeleton and safety base (19 tests; gate GREEN @ dc05808): package, `python -m strata`, the single `adb` interface, a fake device built from the fixtures, the recovery journal (FR-S4, FR-S5, FR-S11) — files: `strata/`, `tests/`, `pyproject.toml` — ready: after step 1
+- [ ] 3) Device, app, backend class and rules, text and capture policy (FR-D, FR-S), split: 3a device and app facts (FR-D3, D4, D5, S1, S6), 3b backend class and rules (FR-S2, S3, S14, D7), 3c text and capture policy (FR-S7, S12, S13) — ready: after step 2; 3a and 3c in parallel, 3b after 3a
 - [ ] 4) Screens: profile builder (Codesoul when available, else source files), open, confirm by marker, flag-aware reasons, locked-screen and logged-out handling (FR-SC, FR-D9) — ready: after step 2
 - [ ] 5) Input (event lists through Monkey's script runner), stressors and the keep-going loop (FR-I, FR-ST, FR-K) — ready: after steps 3 and 4
 - [ ] 6) Detectors, measurements, evidence, findings, manifest and replay (FR-DT, FR-M, FR-E, FR-F) — ready: after step 2
@@ -104,9 +219,11 @@ Step 2: write the step 2 contract tests, see them fail, then build the skeleton,
 
 - 2026-12-16 Spec closed for P1 at the owner's word; remaining device items moved to T-003. Tests switched to the standard library's unittest (nothing to install). Step 2 (lead (Opus)): contract written, 19 tests written first and seen failing (no `strata` package), then `strata/` built: `cli.py` (`--version`), `adb.py` (find adb, parse and choose devices, shell with timeout), `journal.py` (save original before apply, read back, restore in reverse with stop-Monkey first, keep unconfirmed entries, per-device atomic file). All 19 green. `gate.sh main` cannot run yet: the repo has no commits, so there is no `main` to compare with.
 
+- 2026-12-16 First commit on `main` at the owner's yes (dc05808). Gate: GREEN, 0 secret-looking strings, tests ok. Receipt: `build/agent-receipt.md` @ dc05808.
+
 ## Handoff (READ FIRST if resuming)
 - Current Step: product owner confirms the Intent and the choices in `docs/spec.md` section 11.
 - What's done: spec closed (draft 5); design done; device round 1 done; step 2 code and 19 tests green.
-- What's unfinished (exact): first commit on `main` (needs the owner's yes), then a green gate receipt for step 2; steps 3 to 7.
+- What's unfinished (exact): steps 3 (device, app, backend class, safety rules), 4 (screens), 5, 6, 7.
 - What was tried and failed: nothing yet.
 - Next command: `python3 -m unittest discover -s tests -t .`
