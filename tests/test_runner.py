@@ -1,17 +1,26 @@
 import dataclasses
+import datetime
 import json
+import os
 import random
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from strata import device as device_module, prepare, runner
+from strata import device as device_module, engine, events, manifests, observe, plan, prepare, report, runfolder
+from strata import runner
 from strata.errors import Refused
-from tests.fakes import FakeDevice
+from strata.evidence import DATE_COMMAND
+from strata.journal import Journal
+from strata.lock import DeviceLock
+from tests.fakes import FakeDevice, FakeStream
+from tests.test_bursts import FRONT, GUARD, LOCK, MAIN_FRONT, WRITTEN, Device as BurstDevice, read as read_screen
 from tests.test_device import phone_answers
-from tests.test_prepare import (ADB, APP_PID, PACKAGE, PROFILE, PS, SAMPLE, FakeRun, environment_text, listing,
-                                log_line, request)
+from tests.test_observe import crash
+from tests.test_prepare import (ADB, APP_PID, CLOCK_NOW, PACKAGE, PROFILE, PS, SAMPLE, Clock, FakeRun,
+                                environment_text, inline, listing, log_line, request)
 
 PLANS = Path(__file__).parent / "fixtures" / "plans"
 RECENT = "logcat -d -t 2000"
@@ -218,29 +227,411 @@ class RequestTest(RunnerCase):
     def test_a_bad_request_is_refused_naming_the_file(self):
         good = {"schema": "strata/1", "options": {}}
         bad = [
-            ("a list", []),
-            ("another schema", {"schema": "strata/2", "options": {}}),
-            ("no options", {"schema": "strata/1"}),
-            ("an unknown option", {"schema": "strata/1", "options": {"dry_runs": True}}),
-            ("a text flag", {"schema": "strata/1", "options": {"yes": "true"}}),
-            ("a text for screens", {"schema": "strata/1", "options": {"screens": "home"}}),
-            ("a bool seed", {"schema": "strata/1", "options": {"seed": True}}),
-            ("a text events", {"schema": "strata/1", "options": {"events": "5"}}),
-            ("a bool minutes", {"schema": "strata/1", "options": {"max_minutes": True}}),
-            ("a number profile", {"schema": "strata/1", "options": {"profile": 3}}),
-            ("a list replay", {"schema": "strata/1", "options": {"replay": []}}),
-            ("tests as an object", dict(good, tests={})),
+            ("a list", [], None),
+            ("another schema", {"schema": "strata/2", "options": {}}, "schema"),
+            ("no options", {"schema": "strata/1"}, "options"),
+            ("an unknown option", {"schema": "strata/1", "options": {"dry_runs": True}}, "dry_runs"),
+            ("a text flag", {"schema": "strata/1", "options": {"yes": "true"}}, "yes"),
+            ("a text for screens", {"schema": "strata/1", "options": {"screens": "home"}}, "screens"),
+            ("a number among the screens", {"schema": "strata/1", "options": {"screens": ["Home", 1]}}, "screens"),
+            ("a number among the recipes", {"schema": "strata/1", "options": {"recipes": ["taps", 1]}}, "recipes"),
+            ("a bool seed", {"schema": "strata/1", "options": {"seed": True}}, "seed"),
+            ("a text events", {"schema": "strata/1", "options": {"events": "5"}}, "events"),
+            ("a bool minutes", {"schema": "strata/1", "options": {"max_minutes": True}}, "max_minutes"),
+            ("a number profile", {"schema": "strata/1", "options": {"profile": 3}}, "profile"),
+            ("a list replay", {"schema": "strata/1", "options": {"replay": []}}, "replay"),
+            ("no runs folder", {"schema": "strata/1", "options": {"runs": None}}, "runs"),
+            ("tests as an object", dict(good, tests={}), "tests"),
         ]
-        for name, data in bad:
+        for name, data, key in bad:
             with self.subTest(name):
                 with self.assertRaises(Refused) as caught:
                     runner.options_from_request(data, where="/runs/r1/request.json")
                 self.assertIn("/runs/r1/request.json", str(caught.exception))
+                if key:
+                    self.assertIn(key, str(caught.exception))
                 self.assertEqual(caught.exception.exit_code, 2)
         with self.assertRaises(Refused) as caught:
             runner.options_from_request(bad[3][1])
         self.assertIn('Did you mean "dry_run"?', str(caught.exception))
         self.assertIn("request.json", str(caught.exception))
+
+    def test_an_unknown_request_key_is_shown_safely_and_cut(self):
+        for name, key in (("long", "x" * 200), ("control characters", "a\nb\x1b[31m")):
+            with self.subTest(name):
+                with self.assertRaises(Refused) as caught:
+                    runner.options_from_request({"schema": "strata/1", "options": {key: True}})
+                message = str(caught.exception)
+                self.assertNotIn("x" * 61, message)
+                self.assertNotIn("\n", message)
+                self.assertNotIn("\x1b", message)
+                self.assertIn("is not an option", message)
+
+    def test_a_request_without_a_runs_folder_never_reaches_a_run(self):
+        self.assertEqual(runner.Options().runs, "strata-runs")
+        options, _ = runner.options_from_request({"schema": "strata/1", "options": {}})
+        self.assertEqual(options.runs, "strata-runs")
+
+
+class GivenTestsTest(RunnerCase):
+    def bad_recipe_tests(self):
+        _, _, _, tests = runner.tests_for(self.options(screens=("Home",), recipes=("taps",), seed=1), self.env())
+        broken = dict(tests[0], recipe={})
+        return {"empty": [], "a recipe with no keys": [broken],
+                "a recipe without stressors": [dict(tests[0], recipe={k: v for k, v in tests[0]["recipe"].items()
+                                                                      if k != "stressors"})],
+                "a recipe without burst": [dict(tests[0], recipe={k: v for k, v in tests[0]["recipe"].items()
+                                                                  if k != "burst"})],
+                "a recipe without throttleMs": [dict(tests[0], recipe={k: v for k, v in tests[0]["recipe"].items()
+                                                                       if k != "throttleMs"})]}
+
+    def test_dry_run_with_given_tests_refuses_bad_tests(self):
+        for name, tests in self.bad_recipe_tests().items():
+            with self.subTest(name):
+                self.out.clear()
+                self.err.clear()
+                outcome = runner.dry_run(self.options(dry_run=True), self.env(), tests=tests)
+                self.assertEqual(outcome, runner.Outcome(2, None, None))
+                self.assertEqual(self.fake_run.calls, [])
+                self.assertEqual(self.device.log, [])
+                self.assertEqual(self.out, [])
+                self.assertTrue(self.err[0].startswith("strata: "))
+
+    def test_run_with_given_tests_refuses_a_recipe_with_missing_keys_before_anything_is_written(self):
+        for name, tests in self.bad_recipe_tests().items():
+            with self.subTest(name):
+                outcome = runner.run(self.options(), self.env(), tests=tests)
+                self.assertEqual(outcome, runner.Outcome(2, None, None))
+                self.assertEqual(self.fake_run.calls, [])
+                self.assertFalse(self.runs.exists())
+
+    def test_the_device_is_opened_with_the_capture_setting_of_the_options(self):
+        self.recent("https://stg.etisalat.eg/a")
+        real = prepare.open_device
+        for no_captures in (False, True):
+            with self.subTest(no_captures=no_captures):
+                with mock.patch.object(prepare, "open_device", wraps=real) as spy:
+                    runner.dry_run(self.options(screens=("Home",), recipes=("taps",), seed=1, no_captures=no_captures),
+                                   self.env())
+                self.assertIs(spy.call_args.kwargs["captures_off"], no_captures)
+
+
+EMULATOR = "List of devices attached\nemulator-5554\tdevice product:sdk_gphone model:sdk transport_id:1\n"
+EMULATOR_SERIAL = "emulator-5554"
+STAGING = "https://stg.etisalat.eg/api/profile"
+PRODUCTION = "https://mab.etisalat.com.eg/rest/account"
+FORCE_STOP = "am force-stop " + PACKAGE
+LATER = "17:08:55.000"
+
+
+class RunDevice(BurstDevice):
+    """An emulator that runs real bursts. The first log stream (the cold start's) gives `cold_lines`, the first one
+    after the device time was read for the second time (the observer's, per test) gives `test_lines`."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.cold_lines, self.test_lines = [], []
+        self.date_reads = 0
+        self.on(DATE_COMMAND, self._read_date)
+
+    def _read_date(self):
+        self.date_reads += 1
+
+    def stream(self, command):
+        self.log.append("stream " + command)
+        lines = []
+        if self.date_reads == 1:
+            lines, self.cold_lines = self.cold_lines, []
+        elif self.date_reads >= 2:
+            lines, self.test_lines = self.test_lines, []
+        return FakeStream(lines)
+
+
+class RunCase(RunnerCase):
+    """A run on an emulator: the real engine, the real observer and recorder; `run_test` is faked unless a test says."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = Clock()
+        self.fake_run = FakeRun(EMULATOR)
+        answers = phone_answers()
+        answers.update({
+            prepare.ENV_COMMAND: environment_text(), DATE_COMMAND: CLOCK_NOW, FRONT: MAIN_FRONT,
+            LOCK: read_screen("window-unlocked.txt"), GUARD: (WRITTEN / "guard" / "guard-before.txt").read_text(
+                encoding="utf-8"),
+            PS: "PID RSS NAME\n%d 150000 %s" % (APP_PID, PACKAGE), events.AREA_COMMAND: "Physical size: 1080x2400\n---strata---\n"})
+        self.device = RunDevice(answers=answers, settings={"system screen_off_timeout": "60000"})
+        self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+
+    def env(self, run=None, **changes):
+        changes.setdefault("clock", self.clock.clock)
+        changes.setdefault("sleep", self.clock.sleep)
+        changes.setdefault("spawn", inline)
+        changes.setdefault("install_interrupts", False)
+        return super().env(run, **changes)
+
+    def run_options(self, **changes):
+        changes.setdefault("screens", ("Home",))
+        changes.setdefault("recipes", ("taps",))
+        changes.setdefault("seed", 7)
+        changes.setdefault("events", 100)
+        return self.options(**changes)
+
+    def fake_test(self, state="passed", reason=None, during=None, raises=None):
+        """A `run_test` that emits like the real one and returns a blank result with its bursts filled."""
+        def run_test(session, test):
+            session.runlog.emit("test-started", test=test["id"], screen=test["screen"]["id"],
+                                recipe=test["recipe"]["name"])
+            session.runlog.emit("burst", test=test["id"], burst=1, seed=test["seed"], events=test["events"],
+                                eventsFile="bursts/b001.mks", injected=test["events"], rssMb=None)
+            if during:
+                during(session, test)
+            if raises:
+                raise raises
+            result = engine.blank_result(test, state, reason)
+            result["bursts"] = [{"n": 1, "seed": test["seed"], "events": test["events"]}]
+            session.runlog.emit("test-ended", test=test["id"], state=state, reason=reason)
+            return result
+        return run_test
+
+    def results_of(self, outcome):
+        return json.loads((outcome.folder / "results.json").read_text(encoding="utf-8"))
+
+    def event_types(self, outcome):
+        text = (outcome.folder / "events.ndjson").read_text(encoding="utf-8")
+        return [json.loads(row) for row in text.splitlines()]
+
+    def locks_left(self):
+        return list(self.locks.glob("*.lock")) if self.locks.exists() else []
+
+
+class RunTest(RunCase):
+    # -- before the device ----------------------------------------------------------------------
+
+    def test_a_bad_plan_in_the_foreground_exits_2_and_writes_nothing(self):
+        options = self.run_options(recipes=("nosuch",))
+        outcome = runner.run(options, self.env())
+        self.assertEqual(outcome, runner.Outcome(2, None, None))
+        self.assertFalse(self.runs.exists())
+        self.assertEqual(self.fake_run.calls, [])
+        self.assertEqual(len(self.err), 1)
+        self.assertTrue(self.err[0].startswith("strata: "))
+
+    def test_a_bad_test_list_in_a_detached_child_writes_a_refused_results(self):
+        run_id, folder = runfolder.new_run(self.runs, datetime.datetime(2026, 12, 16, 10, 0, 0))
+        options = self.run_options(from_request=str(folder), json=True)
+        _, _, _, tests = runner.tests_for(self.run_options(), self.env())
+        tests[0]["seed"] = "7"
+        runfolder.write_json(folder / runfolder.REQUEST, runner.options_to_request(options, tests))
+        outcome = runner.run(options, self.env(), tests=tests)
+        self.assertEqual(outcome, runner.Outcome(2, run_id, folder))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["runId"]), ("refused", 2, run_id))
+        self.assertIn("seed", data["reason"])
+        self.assertEqual(self.fake_run.calls, [])
+        self.assertEqual(self.event_types(outcome)[-1]["type"], "run-ended")
+        self.assertEqual(self.event_types(outcome)[-1]["status"], "refused")
+        self.assertEqual(runfolder.read_pid(folder), os.getpid())
+        self.assertTrue((folder / "report.html").exists())
+        self.assertEqual(self.locks_left(), [])
+
+    def test_given_tests_skip_the_plan_loader_but_not_its_checks(self):
+        _, _, _, tests = runner.tests_for(self.run_options(), self.env())
+        bad = [dict(tests[0], seed=None)]
+        boom = AssertionError("the plan loader must not run")
+        with mock.patch.object(plan, "load_plan", side_effect=boom), mock.patch.object(plan, "grid", side_effect=boom):
+            outcome = runner.run(self.run_options(), self.env(), tests=bad)
+            self.assertEqual(outcome, runner.Outcome(2, None, None))
+            self.assertEqual(self.fake_run.calls, [])
+            self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()), tests=tests)
+        self.assertEqual(outcome.exit_code, 0)
+
+    # -- one run, end to end --------------------------------------------------------------------
+
+    def test_one_test_end_to_end_on_a_fake_device(self):
+        self.device.test_lines = crash(LATER, pid=APP_PID)
+        profile = json.loads((self.profile_folder / "profile.json").read_text(encoding="utf-8"))
+        profile["app_frame_prefixes"] = ["com.etisalat."]
+        (self.profile_folder / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
+        options = self.run_options(screens=("app",))
+        outcome = runner.run(options, self.env())
+        self.assertEqual(outcome.exit_code, 1)
+        folder = outcome.folder
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"]), ("completed", 1, True))
+        self.assertEqual(len(data["findings"]), 1)
+        finding = data["findings"][0]
+        self.assertEqual(finding["history"]["state"], "new")
+        self.assertEqual(data["tests"][0]["state"], "found")
+        self.assertEqual(data["tests"][0]["findingIds"], [finding["id"]])
+        self.assertIn(finding["signature"], (folder / "report.html").read_text(encoding="utf-8"))
+        index = json.loads((self.runs / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual([r["runId"] for r in index["runs"]], [outcome.run_id])
+        self.assertTrue((folder / "tests" / "t1" / "manifest.json").exists())
+        self.assertTrue((folder / "tests" / "t1" / "bursts" / "b001.mks").exists())
+        self.assertEqual(runfolder.read_pid(folder), os.getpid())
+        again, given = runner.options_from_request(json.loads((folder / "request.json").read_text(encoding="utf-8")))
+        self.assertEqual(again, options)
+        self.assertEqual([t["id"] for t in given], ["t1"])
+        self.assertEqual(data["backend"]["class"], "test")
+        self.assertEqual(data["backend"]["evidence"], [{"host": "stg.etisalat.eg", "kind": "test", "calls": 1}])
+        self.assertEqual(self.locks_left(), [])
+        self.assertTrue(any(line.startswith("Report: ") for line in self.out))
+        self.assertEqual(self.err, [])
+
+    def test_a_tap_recipe_on_a_production_backend_is_refused_with_exit_2(self):
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        outcome = runner.run(self.run_options(), self.env())
+        self.assertEqual(outcome.exit_code, 2)
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"]), ("refused", 2))
+        self.assertEqual(data["backend"]["class"], "production")
+        self.assertEqual(data["backend"]["evidence"], [{"host": "mab.etisalat.com.eg", "kind": "production", "calls": 1}])
+        last = self.event_types(outcome)[-1]
+        self.assertEqual((last["type"], last["status"], last["exitCode"]), ("run-ended", "refused", 2))
+        self.assertFalse([c for c in self.device.log if c.startswith("monkey")])
+        self.assertEqual(self.locks_left(), [])
+        self.assertTrue(any("strata: " in line for line in self.err))
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assertEqual(Journal(self.device, EMULATOR_SERIAL, self.journal).pending(), [])
+
+    def test_skip_refused_runs_the_rest_and_marks_the_others(self):
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        options = self.run_options(recipes=("taps", "sweep"), allow_production_backend=True, skip_refused=True)
+        outcome = runner.run(options, self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual({t["id"]: t["state"] for t in data["tests"]}, {"t1": "notrun", "t2": "passed"})
+        self.assertEqual(data["tests"][0]["reason"], "not run: not allowed on this backend")
+        self.assertEqual(data["acknowledged"], "--allow-production-backend")
+        self.assertEqual(data["backend"]["class"], "production")
+        self.assertEqual(outcome.exit_code, 3)
+
+    # -- the device -----------------------------------------------------------------------------
+
+    def test_a_live_run_on_the_device_refuses_the_second(self):
+        DeviceLock(EMULATOR_SERIAL, "run-x", self.locks, alive=lambda pid: True).acquire()
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(), alive=lambda pid: True))
+        self.assertEqual(outcome.exit_code, 2)
+        data = self.results_of(outcome)
+        self.assertEqual(data["status"], "refused")
+        self.assertIn("run-x", data["reason"])
+        self.assertIn("run-x", "".join(self.err))
+        self.assertNotIn(FORCE_STOP, self.device.log)
+        self.assertEqual(len(self.locks_left()), 1)  # the other run's lock is still there
+
+    def leftover(self):
+        self.device.settings["system font_scale"] = "1.0"
+        journal = Journal(self.device, EMULATOR_SERIAL, self.journal)
+        journal.change("font", read="settings get system font_scale", apply="settings put system font_scale 1.5",
+                       restore="settings put system font_scale {original}")
+        self.device.log.clear()
+
+    def test_leftover_changes_are_restored_before_the_cold_start(self):
+        self.leftover()
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertLess(self.device.log.index("settings put system font_scale 1.0"), self.device.log.index(FORCE_STOP))
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+
+    def test_leftovers_that_stay_give_exit_4_and_restored_false(self):
+        self.leftover()
+        self.device.refuse.add("system font_scale")
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 4)
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"]), ("refused", 4, False))
+        self.assertIn("strata restore", data["reason"])
+        self.assertNotIn(FORCE_STOP, self.device.log)
+        self.assertEqual(self.locks_left(), [])
+        self.assertEqual(self.event_types(outcome)[-1]["exitCode"], 4)
+
+    # -- output and consent ---------------------------------------------------------------------
+
+    def test_json_mode_prints_only_event_lines(self):
+        outcome = runner.run(self.run_options(json=True), self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 0)
+        parsed = [json.loads(line) for line in "".join(self.out).splitlines()]
+        self.assertTrue(all(isinstance(item, dict) and "type" in item for item in parsed))
+        self.assertEqual(parsed[0]["type"], "run-started")
+        self.assertEqual(parsed[-1]["type"], "run-ended")
+        self.assertEqual(self.err, [])
+        self.assertTrue(all(line.endswith("\n") for line in self.out))
+
+    def test_a_real_phone_without_consent_under_json_exits_2_naming_yes(self):
+        self.fake_run = FakeRun()  # a phone, not an emulator
+        outcome = runner.run(self.run_options(json=True), self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 2)
+        data = self.results_of(outcome)
+        self.assertEqual(data["status"], "refused")
+        self.assertIn("--yes", data["reason"])
+        last = json.loads("".join(self.out).splitlines()[-1])
+        self.assertEqual((last["type"], last["status"], last["exitCode"]), ("run-ended", "refused", 2))
+        self.assertNotIn(FORCE_STOP, self.device.log)
+        self.assertFalse(self.consent.exists())
+        self.assertEqual(self.locks_left(), [])
+
+    def test_a_detached_child_never_asks(self):
+        self.fake_run = FakeRun()
+        run_id, folder = runfolder.new_run(self.runs, datetime.datetime(2026, 12, 16, 10, 0, 0))
+        options = self.run_options(from_request=str(folder))
+        _, _, _, tests = runner.tests_for(options, self.env())
+        asked = []
+
+        def ask(question):
+            asked.append(question)
+            raise AssertionError("a detached child must not ask")
+
+        runfolder.write_json(folder / runfolder.REQUEST, runner.options_to_request(options, tests))
+        outcome = runner.run(options, self.env(interactive=True, ask=ask, run_test=self.fake_test()), tests=tests)
+        self.assertEqual(outcome.exit_code, 2)
+        self.assertIn("--yes", self.results_of(outcome)["reason"])
+        self.assertEqual(asked, [])
+
+    # -- while it runs --------------------------------------------------------------------------
+
+    def test_results_json_exists_after_the_first_burst(self):
+        seen = []
+
+        def during(session, test):
+            data = json.loads((session.runlog.folder / "results.json").read_text(encoding="utf-8"))
+            seen.append((data["status"], data["startedAt"], data["backend"]["class"]))
+
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(during=during)))
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], "running")
+        self.assertRegex(seen[0][1], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertEqual(seen[0][2], "test")
+        self.assertEqual(self.results_of(outcome)["status"], "completed")
+
+    def test_the_observer_is_the_first_hook_part_and_the_manifest_writer_the_second(self):
+        seen = []
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(
+            during=lambda session, test: seen.append(list(session.hooks.parts)))))
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertEqual([type(part) for part in seen[0]], [observe.Observer, manifests.ManifestWriter])
+
+    def test_the_lock_is_released_whatever_happens(self):
+        production = [log_line(50, APP_PID, request(PRODUCTION))]
+        cases = (
+            ("refused in run_plan", {"cold": production}, self.fake_test(), None),
+            ("run_test raising", {}, self.fake_test(raises=RuntimeError("boom")), None),
+            ("report.write raising", {}, self.fake_test(), mock.patch.object(report, "write",
+                                                                             side_effect=OSError("disk full"))),
+        )
+        for name, changes, run_test, patcher in cases:
+            with self.subTest(name):
+                self.device.cold_lines = changes.get("cold") or [log_line(50, APP_PID, request(STAGING))]
+                try:
+                    if patcher:
+                        with patcher:
+                            runner.run(self.run_options(), self.env(run_test=run_test))
+                    else:
+                        runner.run(self.run_options(), self.env(run_test=run_test))
+                except OSError:
+                    pass  # 7m-3 stops report failures from escaping; here only the lock matters
+                self.assertEqual(self.locks_left(), [])
 
 
 if __name__ == "__main__":
