@@ -313,10 +313,11 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(result["backend"]["source"], "a cold start that failed")
         self.assertIn("cold start failed", result["backend"]["note"])
         self.assertIsNone(result["backend"]["decidedAt"])
-        with self.subTest("a second failure on the way: no device call is made, check() still returns"):
+        with self.subTest("a second failure on the way: no guess is read, check() still returns"):
             with mock.patch.object(prepare, "cold_start", side_effect=OSError("adb is gone")), \
-                    mock.patch.object(prepare, "passive_backend", side_effect=OSError("too many open files")):
+                    mock.patch.object(prepare, "passive_backend", side_effect=OSError("too many open files")) as guess:
                 result = self.check(device=device, launch=True, spawn=inline)
+            guess.assert_not_called()
             self.assertEqual(self.states(result)["backend"], "warning")
             self.assertEqual(self.by_id(result)["backend"]["title"], "Backend not read")
             self.assertEqual(result["backend"]["class"], "unknown")
@@ -333,6 +334,30 @@ class DoctorTest(unittest.TestCase):
             with mock.patch.object(prepare, "cold_start", side_effect=RuntimeError()):
                 result = self.check(device=device, launch=True, spawn=inline)
             self.assertTrue(self.by_id(result)["backend"]["detail"].endswith("could not be read: RuntimeError"))
+
+    def test_an_error_that_cannot_be_printed_shows_its_type(self):
+        class Unprintable(Exception):
+            def __str__(self):
+                raise ValueError("no text")
+
+        self.assertEqual(doctor._error_text(Unprintable()), "Unprintable")
+
+    def test_the_home_folder_is_shortened_only_at_a_path_boundary(self):
+        cases = [
+            ("posix", "/Users/ahmed", "cannot run /Users/ahmed/sdk", "OSError: cannot run ~/sdk"),
+            ("posix", "/Users/ahmed", "cannot run /Users/ahmedsalem/sdk", "OSError: cannot run /Users/ahmedsalem/sdk"),
+            ("posix", "/Users/ahmed", "home is /Users/ahmed", "OSError: home is ~"),
+            ("nt", "C:\\Users\\Ahmed", "cannot run c:\\users\\ahmed\\sdk", "OSError: cannot run ~\\sdk"),
+            ("nt", "C:\\Users\\Ahmed", "cannot run C:\\Users\\Ahmed2\\x", "OSError: cannot run C:\\Users\\Ahmed2\\x"),
+        ]
+        for os_name, home, message, expected in cases:
+            with self.subTest(os_name=os_name, message=message):
+                self.assertEqual(doctor._error_text(OSError(message), home=home, os_name=os_name), expected)
+        with self.subTest("POSIX matching is case sensitive"):
+            self.assertEqual(doctor._error_text(OSError("at /users/ahmed/x"), home="/Users/ahmed", os_name="posix"),
+                             "OSError: at /users/ahmed/x")
+        with self.subTest("a home of one character is left alone"):
+            self.assertEqual(doctor._error_text(OSError("at /x"), home="/", os_name="posix"), "OSError: at /x")
 
     def test_launch_with_a_lock_folder_that_cannot_be_made_falls_back_to_the_guess(self):
         blocker = self.tmp / "not-a-folder"

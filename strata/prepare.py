@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from strata import adb, backend, capabilities, detectors, device as device_module, measure, redact, rules
+from strata import adb, backend, capabilities, detectors, device as device_module, measure, recipes, redact, rules
 from strata.adb import DeviceTimeout
 from strata.captures import CapturePolicy
 from strata.errors import NotRestored, Refused
@@ -231,7 +231,7 @@ def take_device(prepared: Prepared, run_id: str, lock_folder=LOCKS, alive=None) 
         lock.release()
         keys = ", ".join(entry.key for entry in prepared.journal.pending()) or "unknown"
         raise NotRestored(
-            "The device gave no answer while changes from an earlier run were put back (%s); entries still in the journal: %s. "
+            "The device gave no answer while changes from an earlier run were put back (%s); entries not put back: %s. "
             "Run `strata restore` when the device answers." % (error, keys)) from error
     except BaseException:
         lock.release()
@@ -240,7 +240,7 @@ def take_device(prepared: Prepared, run_id: str, lock_folder=LOCKS, alive=None) 
         lock.release()
         keys = ", ".join(problem.key for problem in problems)
         raise NotRestored(
-            "Changes from an earlier run are still on %s and could not be put back; entries still in the journal: %s. "
+            "Changes from an earlier run are still on %s and could not be put back; entries not put back: %s. "
             "Run `strata restore` (or put them back by hand) before the next run." % (prepared.serial, keys))
     return lock
 
@@ -251,7 +251,7 @@ def setting_keys(tests, skipped_names) -> List[str]:
     words = {SCREEN_TIMEOUT}
     for test in tests:
         for name, chance in ((test.get("recipe") or {}).get("stressors") or {}).items():
-            if chance and chance > 0 and name not in skipped and name in SETTING_WORDS:
+            if recipes.chance_above_zero(chance) and name not in skipped and name in SETTING_WORDS:
                 words.add(SETTING_WORDS[name])
     return sorted(words)
 
@@ -282,7 +282,7 @@ def _device_stamp(device) -> Optional[str]:
     return "%s.%s" % (found.group(1), (fraction + "000")[:3] if fraction.isdigit() else "000")
 
 
-def _unknown(note: str) -> ColdStart:
+def unknown(note: str) -> ColdStart:
     nothing = {kind: [] for kind in backend.KINDS}
     return ColdStart(backend.Backend(backend.UNKNOWN, nothing, [], note), {}, None)
 
@@ -302,7 +302,7 @@ def cold_start(prepared: Prepared, clock, sleep, spawn, wait_s: float = COLD_STA
         device.shell("am force-stop " + app.package)
         stamp = _device_stamp(device)
         if stamp is None:
-            return _unknown("device clock unreadable")
+            return unknown("device clock unreadable")
         stream = LogStream(device, stamp, spawn=spawn, sleep=sleep, clock=clock)
         device.shell(app.launch_command)
         keeper.see_pids(measure.app_pids(device, app.package))
@@ -323,7 +323,7 @@ def cold_start(prepared: Prepared, clock, sleep, spawn, wait_s: float = COLD_STA
             sleep(READ_STEP_S)
         return _decided(kept, calls, profile)
     except DeviceTimeout as error:
-        return _unknown("the device gave no answer during the cold start: %s" % error)
+        return unknown("the device gave no answer during the cold start: %s" % error)
     finally:
         if stream is not None:
             stream.stop()
@@ -336,7 +336,7 @@ def passive_backend(prepared: Prepared) -> ColdStart:
         pids = set(measure.app_pids(device, package))
         text = device.shell(RECENT_LOG)
     except DeviceTimeout as error:
-        return _unknown("the device gave no answer: %s" % error)
+        return unknown("the device gave no answer: %s" % error)
     calls, kept = collections.Counter(), []
     for line in text.splitlines():
         parsed = detectors.parse_line(line)
@@ -347,4 +347,7 @@ def passive_backend(prepared: Prepared) -> ColdStart:
             kept.append(found)
             calls[host] += 1
     result = backend.classify(kept, profile)
-    return ColdStart(dataclasses.replace(result, note=PASSIVE_NOTE), dict(calls), None)
+    note = PASSIVE_NOTE
+    if result.note.endswith(backend.ANY_TAG_NOTE):  # that sentence is a warning a guess must not lose
+        note = PASSIVE_NOTE + "." + backend.ANY_TAG_NOTE
+    return ColdStart(dataclasses.replace(result, note=note), dict(calls), None)

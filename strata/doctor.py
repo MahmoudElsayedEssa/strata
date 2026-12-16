@@ -6,6 +6,7 @@ because an earlier one failed is left out, and the failure names it.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -182,12 +183,19 @@ def _logs(device, app, in_front) -> dict:
     return _check("logs", "ok", "Debug logs are visible", "%d of the last %d log lines are the app's own." % (len(seen), len(lines)))
 
 
-def _error_text(error) -> str:
-    """`<Type>: <message>` with secrets masked and the home folder shown as `~`; just `<Type>` for an empty message."""
-    message = str(error)
-    home = os.path.expanduser("~")
+def _error_text(error, home=None, os_name=os.name) -> str:
+    """`<Type>: <message>` with secrets masked and the home folder shown as `~` (only where a path part ends);
+    just `<Type>` for an empty or unprintable message."""
+    try:
+        message = str(error)
+    except Exception:  # a message that cannot be made is as good as an empty one
+        message = ""
+    home = os.path.expanduser("~") if home is None else home
     if len(home) > 1:
-        message = message.replace(home, "~")
+        if os_name == "nt":
+            message = re.sub(re.escape(home) + r"(?=[\\/]|$)", lambda _: "~", message, flags=re.IGNORECASE)
+        else:
+            message = re.sub(re.escape(home) + r"(?=/|$)", lambda _: "~", message)
     message = redact.redact(message)
     return "%s: %s" % (type(error).__name__, message) if message else type(error).__name__
 
@@ -224,7 +232,7 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
                         source = "a cold start"
                     except Exception as error:  # doctor reports; one failed read never escapes `check()`
                         unread = error
-                        found = prepare._unknown("the cold start failed")  # no second device call: it could fail too
+                        found = prepare.unknown("the cold start failed")  # no second device call: it could fail too
                         source = "a cold start that failed"
             finally:
                 held.release()

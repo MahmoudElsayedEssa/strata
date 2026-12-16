@@ -265,7 +265,7 @@ class HttpTagTest(unittest.TestCase):
         self.assertEqual(watch.cls, "production")
 
     def test_an_unlisted_host_in_a_non_http_line_is_said_in_the_note(self):
-        said = "An unlisted host was seen in a log line that is not an HTTP client line; it still counts."
+        said = "A production or unlisted host was seen in a log line that is not an HTTP client line; it still counts."
         stray = ANALYTICS + "--> GET https://tracker.unlisted.example.test/c"
         backend = classify([request("https://stg.etisalat.eg/a"), stray], self.profile)
         self.assertEqual(backend.cls, "unknown")
