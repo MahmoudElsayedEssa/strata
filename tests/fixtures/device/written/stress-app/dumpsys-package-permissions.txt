@@ -1,0 +1,16 @@
+Packages:
+  Package [com.etisalat] (a1b2c3d):
+    userId=10321
+    pkg=Package{e4f5a6b com.etisalat}
+    versionCode=888 minSdk=26 targetSdk=34
+    versionName=88.8.8
+    install permissions:
+      android.permission.INTERNET: granted=true
+      android.permission.ACCESS_NETWORK_STATE: granted=true
+    User 0: ceDataInode=0 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false
+      gids=[3003]
+      runtime permissions:
+        android.permission.CAMERA: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED]
+        android.permission.ACCESS_FINE_LOCATION: granted=true, flags=[ ONE_TIME]
+        android.permission.READ_SMS: granted=true, flags=[ POLICY_FIXED]
+        android.permission.RECORD_AUDIO: granted=false, flags=[ USER_SENSITIVE_WHEN_DENIED]
