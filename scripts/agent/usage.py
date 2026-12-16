@@ -87,7 +87,9 @@ def step_in(text):
     folder ('../proj-t-1-x--s2') gives its branch ('t-1/x--s2'), so a step is counted once, not per spelling."""
     match = STEP.search(text)
     if not match:
-        return ""
+        # The lead's own briefs name the worktree folder and the task: ".claude/worktrees/s7m2 ... task T-001".
+        folder, task = re.search(r"worktrees/s(\d+\w*)", text), re.search(r"\bT-\d+\b", text)
+        return f"{task.group(0)}--s{folder.group(1)}" if folder and task else ""
     step = match.group(0).split("..")[-1].lstrip(".").removeprefix("origin/")
     folder = re.fullmatch(r"(?:.*/)?[^/]+?-(t-\d+)-(.+)", step, re.IGNORECASE)
     return f"{folder.group(1)}/{folder.group(2)}" if folder else step
@@ -125,6 +127,8 @@ def check():
     assert bucket({"autopilot", "step"}) == "lead" and bucket({"step", "verify"}) == "builder" and bucket(set()) == "other"
     assert step_in("Diff: git diff t-1/x...origin/t-1/x--s2a.") == "t-1/x--s2a"
     assert step_in("cd ../my-app-t-1-x--s2 && ls") == "t-1/x--s2" and step_in("t-1/x--s2") == "t-1/x--s2"
+    assert step_in("Verify step 7m-2 of task T-001 in /repo/.claude/worktrees/s7m2: run the gate") == "T-001--s7m2"
+    assert step_in("nine steps of task T-001, each in .claude/worktrees/s<step>") == ""
     assert step_in("no step here") == "" and STEP.fullmatch("t-1/x--s10") and not STEP.fullmatch("main")
     usage = {"input_tokens": 1e6, "output_tokens": 1e6, "cache_read_input_tokens": 1e6,
              "cache_creation_input_tokens": 2e6, "cache_creation": {"ephemeral_1h_input_tokens": 1e6}}

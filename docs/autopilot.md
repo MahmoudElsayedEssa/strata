@@ -152,6 +152,8 @@ Merging into or committing on a protected branch; pushing; opening a PR; deployi
 - Build output goes to a log in `build/`; agents read only the failures.
 - Review in full once per step. Should and nit findings of a merge-ready step are leftovers: the lead keeps them in the task Handoff and builds them as one cleanup step per batch (about five items or 400 changed lines), with one review for the batch. Never batch a step that adds behaviour or touches safety code (backend detection, journal, observer, replay, redaction): each gets its own full review.
 - No hand-over for size: update `STATE.md` and the task Log after every merge so work survives a compaction, and keep going.
+- Keep the task file small: it is read on every step. After a merge, when no step is in flight, the lead runs `python3 scripts/agent/archive-task.py tasks/<task file>` (add `--block '<heading>'` for a group heading whose steps are all merged) and commits the result: the Contracts and older Log lines of merged steps move to `tasks/archive/`. Nobody reads a task file whole: search its headings, then read the step's block and the Handoff. A Handoff item that is done is deleted, not kept for reference.
+- A brief for a verifier or reviewer names the step branch (`T-001--s7m2`), one step per run, so `usage.py` can tie the run to its step.
 - Measure: `python scripts/agent/usage.py`. When most input tokens are cache reads (`usage.py` shows the share), cost is the size of each call; long sessions and Opus doing long reads are what to cut.
 
 ## Standing permissions
