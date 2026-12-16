@@ -21,12 +21,13 @@ class RunLog:
         self._file = os.fdopen(descriptor, "a", encoding="utf-8", newline="\n")
 
     def emit(self, type, **fields):
-        """Append `{"t": seconds since the log began, "type": ..., **fields}` and force it to disk."""
+        """Append `{"t": seconds since the log began, "type": ..., **fields}`, force it to disk, return the record."""
         line = {"t": round(self.clock() - self.began, 3), "type": type}
         line.update({key: value for key, value in fields.items() if key not in line})  # a field `t` cannot replace the time
         self._file.write(json.dumps(line, ensure_ascii=False) + "\n")
         self._file.flush()
         os.fsync(self._file.fileno())
+        return line
 
     def test_folder(self, test_id) -> Path:
         """`tests/<id>/` with its `bursts/` folder, private; made on first use."""
