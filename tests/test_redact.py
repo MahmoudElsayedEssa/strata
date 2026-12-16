@@ -337,10 +337,69 @@ class RedactTest(unittest.TestCase):
 
     def test_a_path_in_an_evidence_line_is_masked(self):
         got = redact.evidence_line(
-            line(23414, "App", "read /data/user/0/%s/cache/a.json failed" % PKG), {23414}, PKG, PATTERNS)
+            line(23414, "App", "read /data/user/0/%s/cache/a.json: failed" % PKG), {23414}, PKG, PATTERNS)
         self.assertIn("/data/user/0/%s/<path>" % PKG, got)
         self.assertNotIn("a.json", got)
-        self.assertTrue(got.endswith(" failed"))
+        self.assertTrue(got.endswith(": failed"))
+
+    def test_a_path_with_spaces_is_masked_to_its_end(self):
+        """FR-S7: a name with spaces is masked whole; the mask ends at `: `, ` (`, a quote, a comma or the line's end."""
+        got = redact.redact("open /sdcard/Download/Ahmed Salem CV.pdf")
+        self.assertEqual(got, "open /sdcard/<path>")
+        got = redact.redact("open /sdcard/Download/Ahmed Salem CV.pdf: open failed: ENOENT")
+        self.assertEqual(got, "open /sdcard/<path>: open failed: ENOENT")
+        got = redact.redact("open /sdcard/Download/Ahmed Salem CV.pdf (No such file)")
+        self.assertEqual(got, "open /sdcard/<path> (No such file)")
+        got = redact.evidence_line(
+            line(23414, "App", "open /sdcard/Download/Ahmed Salem CV.pdf"), {23414}, PKG, PATTERNS)
+        self.assertNotIn("Salem", got)
+        self.assertNotIn("CV", got)
+
+    def test_more_shared_storage_roots_are_masked(self):
+        roots = ["/mnt/sdcard/", "/storage/self/primary/", "/data/media/0/", "/data/media/10/",
+                 "/storage/1A2B-3C4D/"]
+        for root in roots:
+            with self.subTest(root=root):
+                got = redact.redact("open failed: %sDCIM/Ahmed Salem.jpg (No such file)" % root)
+                self.assertEqual(got, "open failed: %s<path> (No such file)" % root)
+        for text in ("/storage/zzzz-1111/a.txt", "/storage/1a2b-3c4d/a.txt", "/data/media/x/a.txt"):
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), text)
+
+    def test_a_masked_path_ends_at_a_quote_or_comma(self):
+        for text, want in (
+                ('{"file":"/sdcard/Download/Ahmed Salem.pdf","size":3}', '{"file":"/sdcard/<path>","size":3}'),
+                ("name='/sdcard/Download/Ahmed Salem.pdf' size=3", "name='/sdcard/<path>' size=3"),
+                ("files /sdcard/a b.txt, /sdcard/c d.txt", "files /sdcard/<path>, /sdcard/<path>")):
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), want)
+
+    def test_a_secret_after_a_path_is_still_redacted(self):
+        """The path mask runs last: it must not eat the key name of a `key: value` that follows."""
+        for text, secret in (
+                ('upload /data/user/0/com.x/files/Ahmed Salem.txt token: "abcdef123"', "abcdef123"),
+                ("/sdcard/x.log password: hunter22", "hunter22"),
+                ('/sdcard/x token="abc12345"', "abc12345"),
+                ("/sdcard/x Cookie: session=abc12345", "abc12345")):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                self.assertNotIn(secret, got)
+                self.assertNotIn("Salem", got)
+                self.assertNotIn("x.log", got)
+                self.assertIn("<path>", got)
+
+    def test_a_masked_path_ends_at_a_tab_or_a_carriage_return(self):
+        self.assertEqual(redact.redact("open /sdcard/a b.txt\tmore"), "open /sdcard/<path>\tmore")
+        self.assertEqual(redact.redact("open /sdcard/a b.txt\r\nnext"), "open /sdcard/<path>\r\nnext")
+
+    def test_a_name_with_an_apostrophe_comma_or_parenthesis_leaves_a_tail(self):
+        """Accepted gaps (best effort): the mask ends at the first terminator inside such a name."""
+        for text, want in (
+                ("/sdcard/Download/Ahmed's CV.pdf", "/sdcard/<path>'s CV.pdf"),
+                ("/sdcard/Download/Salem, Ahmed.pdf", "/sdcard/<path>, Ahmed.pdf"),
+                ("/sdcard/Download/CV (Ahmed Salem).pdf", "/sdcard/<path> (Ahmed Salem).pdf")):
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), want)
 
 
 if __name__ == "__main__":
