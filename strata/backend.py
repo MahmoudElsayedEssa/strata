@@ -13,6 +13,7 @@ NOTE = (
     "Only calls through the app's logged HTTP client are seen; calls from web views, "
     "Flutter and image loading are not seen."
 )
+ANY_TAG_NOTE = " An unlisted host was seen in a log line that is not an HTTP client line; it still counts."
 
 
 @dataclass(frozen=True)
@@ -83,27 +84,34 @@ def call_host(line: str, profile: dict, any_tag: bool = False) -> Optional[str]:
     return None
 
 
+def _counted(line: str, profile: dict) -> Tuple[Optional[str], bool]:
+    """(host, True when only the any-tag rule counted it)."""
+    host = call_host(line, profile)
+    if host is not None:
+        return host, False
+    host = call_host(line, profile, any_tag=True)
+    if host is not None and host_kind(host, profile) in ("production", "unlisted"):
+        return host, True
+    return None, False
+
+
 def counted_host(line: str, profile: dict) -> Optional[str]:
     """The host of a line that counts as evidence. The tag filter only holds back evidence that points
     toward test (test and neutral hosts): a production or unlisted host counts from ANY tag of the app's
     lines, so a second client under another tag can still pull the class away from test."""
-    host = call_host(line, profile)
-    if host is not None:
-        return host
-    host = call_host(line, profile, any_tag=True)
-    if host is not None and host_kind(host, profile) in ("production", "unlisted"):
-        return host
-    return None
+    return _counted(line, profile)[0]
 
 
 def classify(lines, profile: Optional[dict]) -> Backend:
     profile = profile or {}
     hosts_by_kind = {kind: [] for kind in KINDS}
     evidence = []
+    tagged, any_only = set(), set()
     for line in lines:
-        host = counted_host(line, profile)
+        host, via_any_tag = _counted(line, profile)
         if host is None:
             continue
+        (any_only if via_any_tag else tagged).add(host)
         kind = host_kind(host, profile)
         if host not in hosts_by_kind[kind]:
             hosts_by_kind[kind].append(host)
@@ -117,6 +125,8 @@ def classify(lines, profile: Optional[dict]) -> Backend:
     note = NOTE
     if not evidence:
         note = "No calls were seen. " + NOTE
+    if any_only - tagged:
+        note += ANY_TAG_NOTE
     return Backend(cls, hosts_by_kind, evidence, note)
 
 
