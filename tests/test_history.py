@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from strata import history
 from strata.errors import Refused
@@ -509,6 +510,13 @@ class HistoryTest(unittest.TestCase):
         given, _ = self.take(results(RUN1, [test_entry()]), now)
         self.assertEqual(given["_note"], "index.lock of process 4242 was older than 60 s and was taken over; if that "
                                          "run was still writing, its entry may be missing from the history.")
+        self.assertFalse(lock.exists())
+
+    def test_the_takeover_note_names_the_stale_age(self):
+        with mock.patch.object(history, "STALE_AGE", 30.0):
+            lock, now = self.aged_lock("4242", 31)
+            given, _ = self.take(results(RUN1, [test_entry()]), now)
+        self.assertIn("older than 30 s", given["_note"])
         self.assertFalse(lock.exists())
 
     def test_an_old_lock_of_a_dead_process_is_taken_over_without_a_note(self):
