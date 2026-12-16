@@ -140,11 +140,15 @@ _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 # so a 2-label host the run never saw (foo.eg) is not guessed and can leak; (2) dict keys are never scrubbed, only values;
 # (3) a serial under 4 characters is not scrubbed: too likely to hit ordinary words; (4) the guess takes a package whose root
 # is a country code (eg.etisalat.app) and R8-obfuscated frames (c.b.a.dk) for hosts and replaces them, on purpose.
-# An address with a port is the serial only when it is the device's own (the serial pattern); any other is a host (IPv4 rule).
+# An address with a port is the serial only when it is the device's own (the serial pattern); any other is a host (IPv4 rule),
+# but in the no-guess fields (app, runId, folder, dates) it is scrubbed only when it is the serial or a seen host.
+# (5) A name after "_" or after a letter outside ASCII is read as a name of its own, so my_config.json.gz can be taken for a
+# host; a known host joined to such text is left out all the same. A prefix before a known host is at most 8 labels (bounded
+# on purpose: a longer dotted string would take quadratic time).
 _SERIAL_FORMS = re.compile(r"emulator-[0-9]+")
 _IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?(?![0-9])")
 _IPV6 = re.compile(r"\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?|(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
-_NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::[0-9]{1,5})?(?![\w-])")
+_NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::[0-9]{1,5})?(?![A-Za-z0-9-])")
 _BACKEND_CHANGED = re.compile(r"(backend changed: ).*")
 _BACKEND_CHANGED_HOST = re.compile(r"backend changed: ([^\s,;]+)")
 SERIAL_LEFT_OUT = "[serial]"
@@ -192,7 +196,7 @@ def _known_pattern(hosts):
     if not hosts:
         return None
     names = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
-    return re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)*(?:%s)(?::[0-9]{1,5})?(?![\w-])" % names, re.IGNORECASE)
+    return re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.){0,8}(?:%s)(?::[0-9]{1,5})?(?![A-Za-z0-9-])" % names, re.IGNORECASE)
 
 
 def _ipv6_part(match):

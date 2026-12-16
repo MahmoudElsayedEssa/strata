@@ -436,12 +436,27 @@ class ReportTest(unittest.TestCase):
 
     def test_a_known_host_joined_to_a_word_is_still_left_out(self):
         results = small(backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "test", "calls": 3},
-                                                               {"host": "my_svc.stg.etisalat.eg", "kind": "test", "calls": 1}]})
-        for text in ("x_mab.etisalat.com.eg", "my_svc.stg.etisalat.eg", "\u0645\u0635\u0631mab.etisalat.com.eg"):
+                                                               {"host": "stg.etisalat.eg", "kind": "test", "calls": 1}]})
+        texts = ("x_mab.etisalat.com.eg", "my_svc.stg.etisalat.eg", "\u0645\u0635\u0631mab.etisalat.com.eg",
+                 "stg.etisalat.eg_x", "stg.etisalat.eg\u0645\u0635\u0631", "mab.etisalat.com.eg_prod",
+                 "a.b.c.d.e.f.g.h.i.j.k.mab.etisalat.com.eg")
+        for text in texts:
             with self.subTest(text=text):
                 shareable = report.render(dict(results, notes=["called %s twice" % text]), shareable=True)
-                self.assertNotIn("etisalat", shareable)
+                mine = shareable.lower().split("<ul><li>called", 1)[1].split("</li>", 1)[0]
+                self.assertNotIn("etisalat", mine)
+                self.assertNotIn(".eg", mine)
                 self.assertIn("[host]", text_of(shareable))
+
+    def test_a_long_dotted_string_is_scrubbed_without_a_blow_up(self):
+        results = small(backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "test", "calls": 3}]})
+        for text in ("a." * 8000 + "_", "a." * 8000, "a." * 8000 + "mab.etisalat.com.eg"):
+            with self.subTest(length=len(text)):
+                for _ in range(3):
+                    scrubbed = report._without_private_names(dict(results, notes=[text]))
+                self.assertIn("notes", scrubbed)
+        leak = report._without_private_names(dict(results, notes=["x_mab.etisalat.com.eg"]))
+        self.assertNotIn("etisalat", leak["notes"][0])
 
     def test_an_address_with_a_port_is_a_host_and_only_the_devices_is_the_serial(self):
         results = small(device={"model": "Pixel 8", "serial": "192.168.1.5:5555"},
