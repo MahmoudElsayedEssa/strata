@@ -1,0 +1,262 @@
+import re
+import unittest
+from pathlib import Path
+
+from strata import events
+from strata.device import DeviceFacts
+from strata.events import Area, burst_seed, make_burst, parse_area, position, stressor_for, values_rng
+from tests.fakes import FakeDevice
+
+FIXTURES = Path(__file__).parent / "fixtures" / "device"
+RECORDED = FIXTURES / "xiaomi-25080RABDG-api37"
+WRITTEN = FIXTURES / "written" / "input"
+AREA = Area(0, 191, 1279, 2700)
+FACTS = DeviceFacts(serial="s1", size="1280x2772")
+PROBE = (
+    "type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n"
+    "RunCmd(log -t STRATA probe-mark-1)\nDrag(640,1900,640,900,12)\nUserWait(600)\nDrag(640,900,640,1900,12)\n"
+    "UserWait(600)\nRunCmd(log -t STRATA probe-mark-2)\nDispatchPress(KEYCODE_BACK)\nUserWait(600)\n"
+    "RunCmd(log -t STRATA probe-mark-3)\n"
+)
+ALL_KINDS = {"tap": 10, "doubleTap": 10, "longPress": 10, "scroll": 10, "fling": 10, "pinch": 10, "back": 10, "text": 10}
+
+
+def body(script):
+    lines = script.splitlines()
+    assert lines[:4] == ["type= raw events", "count= 1", "speed= 1.0", "start data >>"]
+    return lines[4:]
+
+
+def numbers(line):
+    inside = line[line.index("(") + 1 : line.rindex(")")]
+    return [int(p) for p in inside.split(",") if re.fullmatch(r"-?\d+", p)]
+
+
+def kind(line):
+    return line.split("(")[0]
+
+
+def inputs(script):
+    return [l for l in body(script) if kind(l) != "RunCmd"]
+
+
+def burst(recipe, count=200, seed=7, area=AREA, marker="t1b1"):
+    return make_burst(seed, recipe, area, count, marker)
+
+
+class BurstTests(unittest.TestCase):
+    def test_burst_seed_is_derived_from_the_test_seed_and_stable(self):
+        self.assertEqual(burst_seed(42, 1), 64878673)
+        self.assertEqual(burst_seed(42, 1), burst_seed(42, 1))
+        self.assertNotEqual(burst_seed(42, 1), burst_seed(42, 2))
+        self.assertNotEqual(burst_seed(42, 1), burst_seed(43, 1))
+
+    def test_same_seed_gives_the_same_list_byte_for_byte(self):
+        recipe = {"mix": ALL_KINDS}
+        self.assertEqual(burst(recipe, seed=5), burst(recipe, seed=5))
+        self.assertNotEqual(burst(recipe, seed=5), burst(recipe, seed=6))
+
+    def test_list_has_the_script_header_and_the_asked_number_of_events(self):
+        script = burst({"mix": ALL_KINDS}, count=100)
+        self.assertTrue(script.startswith("type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n"))
+        self.assertTrue(script.endswith("\n"))
+        self.assertEqual(len(inputs(script)), 100)
+        self.assertEqual(events.count_events(script), 100)
+        self.assertEqual(burst({"mix": {"tap": 1}}, count=1).count("Tap("), 1)
+
+    def test_mix_follows_the_recipe_weights(self):
+        script = burst({"mix": {"tap": 50, "scroll": 50}}, count=1000)
+        lines = inputs(script)
+        self.assertEqual(len(lines), 1000)
+        taps = sum(1 for l in lines if kind(l) == "Tap")
+        drags = sum(1 for l in lines if kind(l) == "Drag")
+        self.assertEqual(taps + drags, 1000)
+        self.assertTrue(400 <= taps <= 600, taps)
+        self.assertTrue(400 <= drags <= 600, drags)
+
+    def test_a_recipe_with_no_weights_scrolls_and_presses_back(self):
+        lines = inputs(burst({}, count=500))
+        self.assertEqual({kind(l) for l in lines}, {"Drag", "DispatchPress"})
+        self.assertGreater(sum(1 for l in lines if kind(l) == "Drag"), 400)
+
+    def test_every_touch_stays_inside_the_safe_area(self):
+        small = Area(100, 300, 700, 1500)
+        for area in (AREA, small):
+            for line in inputs(burst({"mix": ALL_KINDS}, count=600, area=area, seed=3)):
+                if kind(line) in ("DispatchPress", "DispatchString"):
+                    continue
+                values = numbers(line)
+                if kind(line) == "PressAndHold":
+                    values = values[:2]
+                elif kind(line) == "Drag":
+                    values = values[:4]
+                elif kind(line) == "PinchZoom":
+                    values = values[:8]
+                for x, y in zip(values[0::2], values[1::2]):
+                    self.assertTrue(area.left <= x <= area.right and area.top <= y <= area.bottom, (line, area))
+
+    def test_back_presses_are_list_entries_and_home_never_is(self):
+        script = burst({"mix": ALL_KINDS}, count=300)
+        self.assertIn("DispatchPress(KEYCODE_BACK)", body(script))
+        self.assertNotIn("HOME", script)
+        self.assertNotIn("KEYCODE_APP_SWITCH", script)
+
+    def test_no_tap_list_holds_only_long_vertical_scrolls_through_the_middle_and_back(self):
+        recipe = {"noTap": True, "mix": {"tap": 100, "pinch": 100, "text": 100, "scroll": 80, "back": 20}}
+        lines = inputs(burst(recipe, count=300))
+        middle = (AREA.left + AREA.right) // 2
+        self.assertEqual({kind(l) for l in lines}, {"Drag", "DispatchPress"})
+        for line in lines:
+            if kind(line) == "DispatchPress":
+                self.assertEqual(line, "DispatchPress(KEYCODE_BACK)")
+                continue
+            x1, y1, x2, y2, steps = numbers(line)
+            self.assertEqual((x1, x2), (middle, middle))
+            self.assertGreaterEqual(abs(y2 - y1), 0.4 * (AREA.bottom - AREA.top))
+            self.assertGreaterEqual(steps, 5)
+
+    def test_no_tap_default_weights_are_scroll_90_back_10(self):
+        lines = inputs(burst({"noTap": True, "mix": {"tap": 100}}, count=1000))
+        backs = sum(1 for l in lines if kind(l) == "DispatchPress")
+        self.assertTrue(50 <= backs <= 150, backs)
+
+    def test_every_drag_has_move_steps_so_it_is_never_a_tap(self):
+        drags = [numbers(l) for l in inputs(burst({"mix": ALL_KINDS}, count=600)) if kind(l) == "Drag"]
+        self.assertGreater(len(drags), 50)
+        for x1, y1, x2, y2, steps in drags:
+            self.assertGreaterEqual(steps, 5)
+            self.assertNotEqual((x1, y1), (x2, y2))
+
+    def test_scrolls_are_long_and_flings_short_and_fast(self):
+        area_height, short_side = AREA.bottom - AREA.top, min(AREA.right - AREA.left, AREA.bottom - AREA.top)
+        scrolls = [numbers(l) for l in inputs(burst({"mix": {"scroll": 1}}, count=100))]
+        for x1, y1, x2, y2, steps in scrolls:
+            self.assertEqual(x1, x2)
+            self.assertEqual(steps, 20)
+            self.assertGreaterEqual(abs(y2 - y1), 0.4 * area_height)
+        for x1, y1, x2, y2, steps in (numbers(l) for l in inputs(burst({"mix": {"fling": 1}}, count=100))):
+            self.assertEqual(steps, 5)
+            self.assertGreaterEqual(max(abs(x2 - x1), abs(y2 - y1)), 0.1 * short_side)
+
+    def test_typed_text_only_when_the_recipe_asks(self):
+        self.assertNotIn("DispatchString", burst({"mix": {"tap": 1, "scroll": 1}}, count=300))
+        texts = [l for l in inputs(burst({"mix": {"text": 1}}, count=100)) if kind(l) == "DispatchString"]
+        self.assertEqual(len(texts), 100)
+        for line in texts:
+            typed = line[len("DispatchString(") : -1]
+            self.assertRegex(typed, r"^[a-z0-9]{6,12}$")
+
+    def test_markers_are_written_every_n_events(self):
+        script = burst({"mix": {"tap": 1}, "markerEvery": 10}, count=25, marker="t3b2")
+        lines = body(script)
+        markers = [(i, l) for i, l in enumerate(lines) if kind(l) == "RunCmd"]
+        self.assertEqual([l for _, l in markers], [f"RunCmd(log -t STRATA t3b2e{e})" for e in (1, 11, 21)])
+        self.assertEqual([i for i, _ in markers], [0, 11, 22])
+        self.assertEqual(len(inputs(script)), 25)
+        self.assertRegex(events.make_burst(1, {}, AREA, 3, "t3b2").splitlines()[4], r"^RunCmd\(log -t STRATA t3b2e1\)$")
+
+    def test_default_marker_spacing_is_ten_events(self):
+        script = burst({"mix": {"tap": 1}}, count=25, marker="t1b1")
+        self.assertEqual(sum(1 for l in body(script) if kind(l) == "RunCmd"), 3)
+
+    def test_double_tap_is_two_tap_lines_and_counts_two_events(self):
+        lines = inputs(burst({"mix": {"doubleTap": 1}}, count=20))
+        self.assertEqual(len(lines), 20)
+        self.assertEqual({kind(l) for l in lines}, {"Tap"})
+        self.assertEqual(len(inputs(burst({"mix": {"doubleTap": 1}}, count=3))), 3)
+
+    def test_position_from_events_injected_uses_monkey_event_costs(self):
+        self.assertEqual(events.count_events(PROBE), 3)
+        self.assertEqual(position(PROBE, 36), 3)
+        self.assertEqual(position(PROBE, 36), events.count_events(PROBE))
+        self.assertEqual(position(PROBE, 8), 1)
+        self.assertEqual(position(PROBE, 17), 2)
+        self.assertEqual(position(PROBE, 30), 2)
+        self.assertEqual(position(PROBE, 0), 0)
+        self.assertEqual(position(PROBE, 500), 3)
+
+    def test_position_counts_costs_of_every_kind_of_line(self):
+        script = "type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\nTap(1,1)\nPressAndHold(1,1,800)\nPinchZoom(1,1,2,2,3,3,4,4,10)\nDispatchString(abc123)\n"
+        self.assertEqual([position(script, n) for n in (2, 3, 5, 6, 19, 20)], [1, 2, 2, 3, 3, 4])
+
+
+class AreaTests(unittest.TestCase):
+    def test_safe_area_from_the_recorded_insets(self):
+        text = "Physical size: 1280x2772\n---strata---\n" + (RECORDED / "insets.txt").read_text(encoding="utf-8")
+        area, note = parse_area(text, FACTS)
+        self.assertEqual(area, Area(0, 191, 1279, 2771))
+        self.assertEqual(note, "")
+
+    def test_rotated_screen_swaps_width_and_height(self):
+        area, _ = parse_area((WRITTEN / "window-rotated.txt").read_text(encoding="utf-8"), FACTS)
+        self.assertEqual(area, Area(0, 191, 2771, 1279))
+        numeric, _ = parse_area("Physical size: 1000x2000\n---strata---\nmCurrentRotation=3\n  InsetsSource id=1 type=statusBars frame=[0,0][2000,50] visible=true flags= sideHint=TOP", FACTS)
+        self.assertEqual(numeric, Area(0, 50, 1999, 999))
+
+    def test_override_size_wins_and_facts_size_is_the_last_resort(self):
+        override, _ = parse_area("Physical size: 1280x2772\nOverride size: 720x1560\n---strata---\n", FACTS)
+        self.assertLess(override.right, 720)
+        self.assertLess(override.bottom, 1560)
+        from_facts, _ = parse_area("---strata---\n", DeviceFacts(serial="s", size="1080x2400"))
+        self.assertLess(from_facts.right, 1080)
+        self.assertGreater(from_facts.right, 1000)
+
+    def test_side_insets_cut_left_and_right_and_bottom_cuts_from_below(self):
+        text = (
+            "Physical size: 1000x2000\n---strata---\n"
+            "InsetsSource id=1 type=navigationBars frame=[0,1900][1000,2000] visible=true flags= sideHint=BOTTOM\n"
+            "InsetsSource id=2 type=systemGestures frame=[0,0][40,2000] visible=true flags= sideHint=LEFT\n"
+            "InsetsSource id=3 type=systemGestures frame=[960,0][1000,2000] visible=true flags= sideHint=RIGHT\n"
+        )
+        self.assertEqual(parse_area(text, FACTS)[0], Area(40, 0, 960, 1900))
+
+    def test_unreadable_insets_fall_back_to_fixed_margins_and_say_so(self):
+        area, note = parse_area("Physical size: 1000x2000\n---strata---\nmCurrentRotation=ROTATION_0\n", FACTS)
+        self.assertEqual(note, "edge zones not readable; fixed margins used")
+        self.assertEqual(area, Area(60, 160, 939, 1839))
+
+    def test_read_area_is_one_call(self):
+        device = FakeDevice(answers={events.AREA_COMMAND: "Physical size: 1000x2000\n---strata---\n"})
+        area, note = events.read_area(device, FACTS)
+        self.assertEqual(device.log, [events.AREA_COMMAND])
+        self.assertTrue(note)
+        self.assertLess(area.right, 1000)
+
+
+class StressorChoiceTests(unittest.TestCase):
+    RECIPE = {"stressors": {"rotation": 0.5, "dark_mode": 0.5, "font_size": 0.5}}
+    AVAILABLE = ["rotation", "dark_mode", "font_size"]
+
+    def test_stressor_choice_follows_chance_seed_and_device(self):
+        recipe = self.RECIPE
+        never = {"stressors": {"rotation": 0}}
+        always = {"stressors": {"rotation": 1}}
+        for n in range(2, 40):
+            self.assertIsNone(stressor_for(9, n, never, ["rotation"]))
+            self.assertEqual(stressor_for(9, n, always, ["rotation"]), "rotation")
+            self.assertIsNone(stressor_for(9, n, always, ["dark_mode"]))
+        self.assertIsNone(stressor_for(9, 1, always, ["rotation"]))
+        picks = [stressor_for(9, n, recipe, self.AVAILABLE) for n in range(2, 60)]
+        self.assertEqual(picks, [stressor_for(9, n, recipe, self.AVAILABLE) for n in range(2, 60)])
+        self.assertTrue(set(picks) <= set(self.AVAILABLE) | {None})
+        self.assertGreater(len(set(picks)), 2)
+        other = [stressor_for(10, n, recipe, self.AVAILABLE) for n in range(2, 60)]
+        self.assertNotEqual(picks, other)
+        without = [stressor_for(9, n, recipe, ["dark_mode"]) for n in range(2, 60)]
+        self.assertTrue(set(without) <= {"dark_mode", None})
+
+    def test_each_order_applies_the_listed_stressors_in_turn(self):
+        recipe = {"stressorOrder": "each", "stressors": {"font_size": 0, "rotation": 0, "dark_mode": 0}}
+        available = ["rotation", "font_size"]
+        self.assertIsNone(stressor_for(1, 1, recipe, available))
+        self.assertEqual([stressor_for(1, n, recipe, available) for n in (2, 3)], ["font_size", "rotation"])
+        self.assertIsNone(stressor_for(1, 4, recipe, available))
+
+    def test_values_rng_is_seeded_from_test_seed_and_burst(self):
+        first = [values_rng(5, 2).random() for _ in range(2)]
+        self.assertEqual(first[0], first[1])
+        self.assertNotEqual(values_rng(5, 2).random(), values_rng(5, 3).random())
+
+
+if __name__ == "__main__":
+    unittest.main()
