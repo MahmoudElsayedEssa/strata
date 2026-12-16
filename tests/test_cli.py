@@ -1,13 +1,21 @@
+import contextlib
+import io
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import cli
+from strata import adb, cli, runfolder, runner
+from strata.errors import NotRestored, Refused
+from strata.journal import Journal
+from strata.lock import DeviceLock
+from tests.fakes import FakeDevice
+from tests.test_history import finding as make_finding, results as make_results
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = ROOT / "tests" / "fixtures" / "profiles" / "sample"
@@ -109,6 +117,458 @@ class CliTest(unittest.TestCase):
         missing = strata("profile", "build", "--profile", str(SAMPLE), "--repo", str(ROOT / "no-such-folder"))
         self.assertEqual(missing.returncode, 2)
         self.assertNotIn("Traceback", missing.stderr)
+
+
+def call(*argv):
+    """`cli.main` with its output captured: `(exit code, stdout, stderr)`."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+MINIMAL = {
+    "doctor": [], "devices": [], "recipes": [], "run": [], "status": ["run-1"], "wait": ["run-1"],
+    "stop": ["run-1"], "findings": ["run-1"], "replay": ["F-0001", "--run", "run-1"], "report": ["run-1"],
+    "history": [], "restore": [], "schema": [], "ui": [],
+}
+FONT = ("settings get system font_scale", "settings put system font_scale 1.5", "settings put system font_scale {original}")
+
+
+class CommandLineTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.runs = self.tmp / "strata-runs"
+
+    def patch(self, target, **kwargs):
+        patcher = mock.patch(target, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def make_run(self, data=None, name="2026-12-10_09-00-00"):
+        folder = self.runs / name
+        folder.mkdir(parents=True)
+        (folder / "results.json").write_text(json.dumps(
+            data if data is not None else make_results("run-20261210-090000", status="completed", exit_code=0)),
+            encoding="utf-8")
+        return folder
+
+    # -- the commands exist and take --json -------------------------------------------------------
+
+    def test_every_command_in_fr_c1_exists(self):
+        for name, extra in MINIMAL.items():
+            with self.subTest(command=name):
+                args = cli.parser().parse_args([name, *extra])
+                self.assertEqual(args.command, name)
+        for name in ("screens", "profile"):
+            self.assertIn(name, cli.parser().format_help())
+
+    def test_every_command_takes_json(self):
+        every = dict(MINIMAL, screens=[], profile=["build", "--repo", "x"])
+        for name, extra in every.items():
+            with self.subTest(command=name):
+                args = cli.parser().parse_args([name, *extra, "--json"])
+                self.assertIs(args.json, True)
+                self.assertIs(cli.parser().parse_args([name, *extra]).json, False)
+
+    # -- run ----------------------------------------------------------------------------------------
+
+    def test_run_builds_options_from_flags_and_repeats_screen_and_recipe(self):
+        run = self.patch("strata.runner.run", return_value=runner.Outcome(0, "run-1", None))
+        code, out, err = call("run", "--profile", "p", "--device", "S1", "--package", "com.x", "--screen", "A",
+                              "--screen", "B", "--recipe", "taps", "--recipe", "fast", "--events", "500",
+                              "--seed", "7", "--max-minutes", "2.5", "--skip-refused", "--no-captures",
+                              "--runs", "elsewhere")
+        self.assertEqual(code, 0, err)
+        options = run.call_args[0][0]
+        self.assertEqual(options, runner.Options(
+            profile="p", device="S1", package="com.x", screens=("A", "B"), recipes=("taps", "fast"), events=500,
+            seed=7, max_minutes=2.5, skip_refused=True, no_captures=True, runs="elsewhere"))
+        # the acknowledgement flags are only ever what the person typed
+        self.assertIs(options.yes, False)
+        self.assertIs(options.allow_production_backend, False)
+        run.reset_mock()
+        call("run", "--plan", "nightly", "--yes", "--allow-production-backend", "--json", "--dry-run")
+        options = run.call_args[0][0]
+        self.assertEqual((options.plan, options.yes, options.allow_production_backend, options.json, options.dry_run),
+                         ("nightly", True, True, True, True))
+
+    def test_run_detach_and_the_hidden_from_request_go_to_launch(self):
+        run = self.patch("strata.runner.run")
+        detach = self.patch("strata.launch.detach", return_value=runner.Outcome(0, "run-1", None))
+        child = self.patch("strata.launch.child", return_value=runner.Outcome(1, "run-1", None))
+        code, _, err = call("run", "--screen", "A", "--recipe", "taps", "--detach")
+        self.assertEqual((code, detach.call_count), (0, 1), err)
+        self.assertIs(detach.call_args[0][0].detach, True)
+        code, _, err = call("run", "--from-request", str(self.tmp / "folder"))
+        self.assertEqual(code, 1, err)
+        self.assertEqual(str(child.call_args[0][0]), str(self.tmp / "folder"))
+        run.assert_not_called()
+        helped = io.StringIO()
+        with contextlib.redirect_stdout(helped), self.assertRaises(SystemExit):
+            cli.main(["run", "--help"])
+        self.assertNotIn("from-request", helped.getvalue())
+
+    def test_run_exit_code_is_the_runs(self):
+        run = self.patch("strata.runner.run")
+        for exit_code in (0, 1, 3, 4):
+            with self.subTest(exit_code=exit_code):
+                run.return_value = runner.Outcome(exit_code, "run-1", None)
+                self.assertEqual(call("run", "--screen", "A", "--recipe", "taps")[0], exit_code)
+
+    def test_refusals_print_one_json_object_under_json(self):
+        status = self.patch("strata.control.status", side_effect=Refused("There is no run 'x' in strata-runs."))
+        code, out, err = call("status", "x", "--json")
+        self.assertEqual((code, err), (2, ""))
+        self.assertEqual(json.loads(out), {"error": "There is no run 'x' in strata-runs.", "exitCode": 2})
+        status.side_effect = NotRestored("Changes are still on the device.")
+        code, out, err = call("status", "x", "--json")
+        self.assertEqual((code, err), (4, ""))
+        self.assertEqual(json.loads(out), {"error": "Changes are still on the device.", "exitCode": 4})
+        code, out, err = call("status", "x")
+        self.assertEqual((code, out), (4, ""))
+        self.assertEqual(err, "strata: Changes are still on the device.\n")
+        run = self.patch("strata.runner.run", side_effect=Refused("Give a screen."))
+        code, out, err = call("run", "--json")
+        self.assertEqual((code, err), (2, ""))
+        event = json.loads(out)  # `run` prints its refusal as one event line
+        self.assertEqual((event["type"], event["status"], event["exitCode"], event["reason"]),
+                         ("run-ended", "refused", 2, "Give a screen."))
+        run.reset_mock()
+        code, out, err = call("run", "--json", "--events", "many")  # a flag that is not a number
+        self.assertEqual((code, err), (2, ""))
+        self.assertEqual(json.loads(out)["status"], "refused")
+        run.assert_not_called()
+        code, out, err = call("status", "--json")  # a missing argument
+        self.assertEqual((code, err), (2, ""))
+        self.assertEqual(sorted(json.loads(out)), ["error", "exitCode"])
+
+    def test_adb_errors_exit_2(self):
+        find = self.patch("strata.adb.find_adb")
+        self.patch("strata.prepare.start_server")
+        devices = self.patch("strata.prepare.devices")
+        cases = [(find, adb.AdbNotFound("adb was not found.")), (devices, adb.NoDevice("No device is ready.")),
+                 (devices, adb.SeveralDevices("2 devices.")), (devices, adb.DeviceTimeout("adb gave no answer."))]
+        for target, error in cases:
+            with self.subTest(error=type(error).__name__):
+                find.side_effect = devices.side_effect = None
+                target.side_effect = error
+                code, out, err = call("devices")
+                self.assertEqual((code, out, err), (2, "", "strata: %s\n" % error))
+                code, out, err = call("devices", "--json")
+                self.assertEqual((code, err, json.loads(out)), (2, "", {"error": str(error), "exitCode": 2}))
+
+    def test_a_ctrl_c_out_of_a_run_or_a_launch_exits_3(self):
+        for target, argv in (("strata.runner.run", ["run", "--screen", "A", "--recipe", "taps"]),
+                             ("strata.launch.detach", ["run", "--detach"]),
+                             ("strata.launch.child", ["run", "--from-request", "folder"]),
+                             ("strata.launch.replay", ["replay", "t1", "--run", "latest"])):
+            with self.subTest(target=target):
+                with mock.patch(target, side_effect=KeyboardInterrupt):
+                    code, out, err = call(*argv)
+                    self.assertEqual((code, out), (3, ""))
+                    self.assertIn("strata: ", err)
+                    self.assertIn("strata restore", err)
+                    self.assertNotIn("Traceback", err)
+                    code, out, err = call(*argv, "--json")
+                    event = json.loads(out)  # one event line, nothing else
+                    self.assertEqual((code, err, event["type"], event["exitCode"]), (3, "", "run-ended", 3))
+
+    # -- status, wait, stop -------------------------------------------------------------------------
+
+    def test_status_and_wait_print_the_run_status(self):
+        data = {"runId": "run-20261210-090000", "folder": "2026-12-10_09-00-00", "status": "completed", "reason": None,
+                "exitCode": 1, "restored": True, "tests": {"found": 1, "passed": 2}, "findings": {"crash": 1},
+                "current": None, "alive": False, "stopRequested": 0}
+        status = self.patch("strata.control.status", return_value=dict(data))
+        wait = self.patch("strata.control.wait", return_value=dict(data))
+        code, out, err = call("status", "latest", "--runs", "r")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(status.call_args[0][:2], ("r", "latest"))
+        self.assertIn("run-20261210-090000", out)
+        self.assertIn("completed", out)
+        self.assertIn("crash", out)
+        code, out, err = call("status", "latest", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["status"], "completed")
+        self.assertEqual(json.loads(out)["exitCode"], 1)
+        for exit_code, status_word in ((0, "completed"), (1, "completed"), (3, "interrupted"), (4, "completed")):
+            with self.subTest(exit_code=exit_code):  # `wait` exits with the run's own exit code
+                wait.return_value = dict(data, status=status_word, exitCode=exit_code)
+                code, out, err = call("wait", "run-1", "--timeout", "30", "--json")
+                self.assertEqual((code, err), (exit_code, ""))
+                self.assertEqual(json.loads(out)["exitCode"], exit_code)
+        self.assertEqual(wait.call_args[0][:3], ("strata-runs", "run-1", 30.0))
+
+    def test_wait_timeout_exits_3_with_status_running(self):
+        running = {"runId": "run-1", "status": "running", "reason": None, "exitCode": None, "restored": None,
+                   "tests": {}, "findings": {}, "current": {"test": "t1", "burst": 2}, "alive": True,
+                   "stopRequested": 0, "waited": "timeout"}
+        wait = self.patch("strata.control.wait", return_value=running)
+        code, out, err = call("wait", "run-1", "--timeout", "5", "--json")
+        self.assertEqual((code, err), (3, ""))
+        self.assertEqual(json.loads(out)["status"], "running")
+        self.assertEqual(json.loads(out)["waited"], "timeout")
+        code, out, err = call("wait", "run-1", "--timeout", "5")
+        self.assertEqual(code, 3)
+        self.assertIn("running", out)
+        self.assertIn("5", out + err)
+        wait.side_effect = KeyboardInterrupt  # Ctrl-C ends the waiting, not the run
+        code, out, err = call("wait", "run-1")
+        self.assertEqual(code, 3)
+        self.assertIn("keeps", err)
+
+    def test_wait_refuses_a_nan_or_negative_timeout(self):
+        wait = self.patch("strata.control.wait")
+        for value in ("nan", "-1", "-0.5"):
+            with self.subTest(timeout=value):
+                code, out, err = call("wait", "run-1", "--timeout=" + value, "--json")
+                self.assertEqual((code, err), (2, ""))
+                self.assertIn("--timeout", json.loads(out)["error"])
+        wait.assert_not_called()
+        wait.return_value = {"status": "completed", "exitCode": 0}
+        self.assertEqual(call("wait", "run-1", "--timeout", "0")[0], 0)  # one look, then give up
+
+    def test_stop_prints_what_the_request_means(self):
+        stop = self.patch("strata.control.stop", return_value={
+            "runId": "run-1", "level": 1, "meaning": "finish the current step, put the device back, write the report"})
+        code, out, err = call("stop", "run-1", "--runs", "r")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(stop.call_args[0], ("r", "run-1"))
+        self.assertIn("run-1", out)
+        self.assertIn("finish the current step, put the device back, write the report", out)
+        code, out, err = call("stop", "run-1", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["level"], 1)
+        stop.side_effect = Refused("Run run-1 has already ended (completed).")
+        code, out, err = call("stop", "run-1")
+        self.assertEqual(code, 2)
+        self.assertIn("already ended", err)
+
+    # -- findings, replay, report, history ----------------------------------------------------------
+
+    def test_findings_filter_by_kind_with_stack_evidence_and_replay(self):
+        crash = make_finding("F-0001", "crash", "NPE at Foo.bar", test="t1")
+        crash.update(stack=["java.lang.NullPointerException", "at Foo.bar(Foo.kt:12)"],
+                     evidence={"capture": {"state": "kept", "file": "evidence/F-0001.png"},
+                               "uiDump": {"state": "kept"}, "log": ["E boom"], "logOmitted": 0},
+                     replay={"command": "strata replay F-0001 --run run-20261210-090000 --until-first",
+                             "class": "same-input-env", "differs": [], "reproduced": {"times": 0, "of": 0}})
+        anr = make_finding("F-0002", "anr", "ANR in Main", test="t1")
+        anr["evidence"] = {"capture": {"state": "withheld", "reason": "screen is no-capture"}}
+        escaping = make_finding("F-0003", "crash", "ISE at Bill", test="t2")
+        escaping["evidence"] = {"capture": {"state": "kept", "file": "../../secret.png"}}
+        folder = self.make_run(make_results("run-20261210-090000", findings=[crash, anr, escaping]))
+        code, out, err = call("findings", "latest", "--kind", "crash", "--runs", str(self.runs), "--json")
+        self.assertEqual((code, err), (0, ""))
+        data = json.loads(out)
+        self.assertEqual([f["id"] for f in data["findings"]], ["F-0001", "F-0003"])
+        first = data["findings"][0]
+        self.assertEqual(first["stack"], ["java.lang.NullPointerException", "at Foo.bar(Foo.kt:12)"])
+        wanted = folder.resolve() / "tests" / "t1" / "evidence" / "F-0001.png"
+        self.assertEqual(Path(first["evidence"]["capture"]["path"]), wanted)
+        self.assertTrue(Path(first["evidence"]["capture"]["path"]).is_absolute())
+        self.assertEqual(Path(first["evidence"]["uiDump"]["path"]),
+                         folder.resolve() / "tests" / "t1" / "evidence" / "F-0001.ui.xml")
+        self.assertTrue(first["replay"]["command"].startswith("strata replay F-0001 --run run-20261210-090000"))
+        self.assertIn("--runs", first["replay"]["command"])  # the run is not in the default folder
+        self.assertNotIn("path", data["findings"][1]["evidence"]["capture"])  # a file name that leaves the folder
+        everything = json.loads(call("findings", "run-20261210-090000", "--runs", str(self.runs), "--json")[1])
+        self.assertEqual([f["id"] for f in everything["findings"]], ["F-0001", "F-0002", "F-0003"])
+        self.assertNotIn("path", everything["findings"][1]["evidence"]["capture"])  # withheld: nothing to point at
+        code, out, err = call("findings", "latest", "--runs", str(self.runs))
+        self.assertEqual(code, 0, err)
+        self.assertIn("F-0001", out)
+        self.assertIn(str(wanted), out)
+
+    def test_replay_passes_target_run_and_until_first(self):
+        replay = self.patch("strata.launch.replay", return_value=runner.Outcome(1, "run-2", None))
+        code, _, err = call("replay", "F-0003", "--run", "run-1", "--until-first", "--device", "S1", "--package",
+                            "com.x", "--yes", "--allow-production-backend", "--no-captures", "--detach",
+                            "--runs", "r", "--json")
+        self.assertEqual(code, 1, err)
+        options = replay.call_args[0][0]
+        self.assertEqual(options.replay, {"target": "F-0003", "run": "run-1", "untilFirst": True})
+        self.assertEqual((options.device, options.package, options.yes, options.allow_production_backend,
+                          options.no_captures, options.detach, options.runs, options.json),
+                         ("S1", "com.x", True, True, True, True, "r", True))
+        call("replay", "t2", "--run", "latest")
+        options = replay.call_args[0][0]
+        self.assertEqual(options.replay, {"target": "t2", "run": "latest", "untilFirst": False})
+        self.assertEqual((options.yes, options.allow_production_backend, options.detach), (False, False, False))
+
+    def test_report_rebuilds_and_shareable_writes_the_copy(self):
+        folder = self.make_run(make_results("run-20261210-090000", findings=[make_finding()]))
+        code, out, err = call("report", "latest", "--runs", str(self.runs))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(Path(out.strip()), folder / "report.html")
+        self.assertIn("run-20261210-090000", (folder / "report.html").read_text(encoding="utf-8"))
+        self.assertFalse((folder / "report-shareable.html").exists())
+        code, out, err = call("report", "run-20261210-090000", "--shareable", "--runs", str(self.runs), "--json")
+        self.assertEqual((code, err), (0, ""))
+        data = json.loads(out)
+        self.assertEqual(Path(data["file"]), folder / "report-shareable.html")
+        self.assertIs(data["shareable"], True)
+        self.assertTrue((folder / "report-shareable.html").exists())
+
+    def test_history_lists_runs_and_finding_states(self):
+        from strata import history
+        found = make_finding()
+        self.runs.mkdir()
+        history.update(self.runs, make_results("run-20261201-100000", findings=[found], status="completed", exit_code=1))
+        history.update(self.runs, make_results("run-20261202-100000"))
+        code, out, err = call("history", "--runs", str(self.runs))
+        self.assertEqual(code, 0, err)
+        self.assertIn("run-20261201-100000", out)
+        self.assertIn("run-20261202-100000", out)
+        runs = json.loads(call("history", "--runs", str(self.runs), "--json")[1])["runs"]
+        self.assertEqual([r["runId"] for r in runs], ["run-20261202-100000", "run-20261201-100000"])
+        code, out, err = call("history", "--findings", "--runs", str(self.runs))
+        self.assertEqual(code, 0, err)
+        self.assertIn("crash", out)
+        self.assertIn("uncovered", out)
+        rows = json.loads(call("history", "--findings", "--runs", str(self.runs), "--json")[1])["findings"]
+        self.assertEqual([(r["kind"], r["state"]) for r in rows], [("crash", "uncovered")])
+        empty = json.loads(call("history", "--runs", str(self.tmp / "none"), "--json")[1])
+        self.assertEqual(empty["runs"], [])
+
+    # -- restore ------------------------------------------------------------------------------------
+
+    def restore_setup(self):
+        self.device = FakeDevice({"system font_scale": "1.0"})
+        self.journal_folder, self.locks = self.tmp / "journal", self.tmp / "locks"
+        self.patch("strata.adb.find_adb", return_value="adb")
+        self.patch("strata.prepare.start_server")
+        self.patch("strata.prepare.devices", return_value=[adb.DeviceEntry("phone-1", "device", "Pixel")])
+        self.patch("strata.adb.Adb", return_value=self.device)
+        self.patch("strata.journal.default_folder", return_value=self.journal_folder)
+        self.patch("strata.prepare.LOCKS", new=self.locks)
+        left = Journal(self.device, "phone-1", self.journal_folder)
+        left.change("font", read=FONT[0], apply=FONT[1], restore=FONT[2])  # a run died after this change
+
+    def test_restore_exits_4_when_something_stays(self):
+        self.restore_setup()
+        code, out, err = call("restore", "--json")
+        self.assertEqual((code, err), (0, ""))
+        data = json.loads(out)
+        self.assertEqual((data["device"], data["putBack"], data["problems"]), ("phone-1", ["font"], []))
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual(Journal(self.device, "phone-1", self.journal_folder).pending(), [])
+        self.assertEqual(list(self.locks.glob("*.lock")), [])
+        Journal(self.device, "phone-1", self.journal_folder).change("font", read=FONT[0], apply=FONT[1], restore=FONT[2])
+        self.device.refuse.add("system font_scale")  # the device will not take the original back
+        code, out, err = call("restore", "--json")
+        self.assertEqual((code, err), (4, ""))
+        data = json.loads(out)
+        self.assertEqual([(p["key"], p["expected"], p["actual"]) for p in data["problems"]], [("font", "1.0", "1.5")])
+        self.assertEqual([e.key for e in Journal(self.device, "phone-1", self.journal_folder).pending()], ["font"])
+        self.assertEqual(list(self.locks.glob("*.lock")), [])  # the lock is let go whatever happened
+        code, out, err = call("restore")
+        self.assertEqual((code, err), (4, ""))
+        self.assertIn("font", out)
+
+    def test_restore_refuses_while_a_run_holds_the_device(self):
+        self.restore_setup()
+        holder = DeviceLock("phone-1", "run-20261210-090000", self.locks).acquire()  # this process: alive
+        self.addCleanup(holder.release)
+        before = list(self.device.log)
+        code, out, err = call("restore")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("run-20261210-090000", err)
+        self.assertEqual(self.device.log, before)  # nothing was sent to the device
+        self.assertEqual([e.key for e in Journal(self.device, "phone-1", self.journal_folder).pending()], ["font"])
+        self.assertTrue((self.locks / "phone-1.lock").exists())  # the run's lock is not touched
+
+    def test_restore_takes_the_lock_then_reloads_the_journal_before_restoring(self):
+        self.restore_setup()
+        seen = []
+        lock_file = self.locks / "phone-1.lock"
+
+        class Spy:
+            def __init__(self, device, serial, folder=None):
+                seen.append(("init", lock_file.exists()))
+
+            def reload(self):
+                seen.append(("reload", lock_file.exists()))
+
+            def pending(self):
+                return []
+
+            def restore(self):
+                seen.append(("restore", lock_file.exists()))
+                return []
+
+        self.patch("strata.journal.Journal", new=Spy)
+        self.assertEqual(call("restore")[0], 0)
+        self.assertEqual([step for step, _ in seen if step != "init"], ["reload", "restore"])
+        self.assertTrue(all(held for step, held in seen if step != "init"))
+        self.assertFalse(lock_file.exists())
+
+    # -- the rest -----------------------------------------------------------------------------------
+
+    def test_schema_prints_the_schema(self):
+        text = (ROOT / "docs" / "schema.md").read_text(encoding="utf-8")
+        code, out, err = call("schema")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("# Strata data schema `strata/1`", out)
+        self.assertEqual(out.strip(), text.strip())
+        code, out, err = call("schema", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {"schema": "strata/1", "text": text})
+
+    def test_doctor_exits_2_on_a_failure_and_json_lists_the_checks(self):
+        ok = {"id": "adb", "state": "ok", "title": "adb found", "detail": "/sdk/adb", "fix": ""}
+        bad = {"id": "app", "state": "failure", "title": "The app cannot be used", "detail": "not debuggable",
+               "fix": "Install a debuggable build."}
+        report = {"checks": [ok, bad], "device": None, "app": None, "backend": None, "pending": [], "ok": False}
+        check = self.patch("strata.doctor.check", return_value=report)
+        code, out, err = call("doctor", "--profile", "p", "--device", "S1", "--package", "com.x", "--launch", "--json")
+        self.assertEqual((code, err), (2, ""))
+        self.assertEqual(check.call_args[0][0], "p")
+        self.assertEqual((check.call_args[1]["serial"], check.call_args[1]["package"], check.call_args[1]["launch"]),
+                         ("S1", "com.x", True))
+        data = json.loads(out)
+        self.assertEqual([c["id"] for c in data["checks"]], ["adb", "app"])
+        self.assertIs(data["ok"], False)
+        code, out, err = call("doctor", "--profile", "p")
+        self.assertEqual(code, 2)
+        self.assertIn("The app cannot be used", out)
+        self.assertIn("Install a debuggable build.", out)
+        self.assertIs(check.call_args[1]["launch"], False)
+        check.return_value = dict(report, checks=[ok], ok=True)
+        self.assertEqual(call("doctor", "--profile", "p")[0], 0)
+
+    def test_recipes_and_devices_list(self):
+        code, out, err = call("recipes")
+        self.assertEqual((code, err), (0, ""))
+        for name in ("taps", "sweep", "chaos"):
+            self.assertIn(name, out)
+        names = [r["name"] for r in json.loads(call("recipes", "--json")[1])["recipes"]]
+        self.assertIn("sweep", names)
+        self.patch("strata.adb.find_adb", return_value="adb")
+        self.patch("strata.prepare.start_server")
+        self.patch("strata.prepare.devices", return_value=[
+            adb.DeviceEntry("emulator-5554", "device", "sdk_gphone"), adb.DeviceEntry("R5CT", "unauthorized", None)])
+        code, out, err = call("devices")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("emulator-5554", out)
+        self.assertIn("unauthorized", out)
+        listed = json.loads(call("devices", "--json")[1])["devices"]
+        self.assertEqual([(d["serial"], d["state"], d["model"]) for d in listed],
+                         [("emulator-5554", "device", "sdk_gphone"), ("R5CT", "unauthorized", None)])
+
+    def test_ui_starts_the_web_server(self):
+        web = types.SimpleNamespace(serve=mock.Mock())
+        with mock.patch.dict(sys.modules, {"strata.web": web}):
+            self.assertEqual(call("ui", "--port", "8123", "--no-browser", "--runs", "r", "--profile", "p")[0], 0)
+            web.serve.assert_called_once_with("r", profile="p", port=8123, open_browser=False)
+            web.serve.reset_mock()
+            self.assertEqual(call("ui")[0], 0)
+            web.serve.assert_called_once_with("strata-runs", profile=None, port=0, open_browser=True)
+            web.serve.side_effect = KeyboardInterrupt  # closing the page's server with Ctrl-C is not a failure
+            self.assertEqual(call("ui")[0], 0)
 
 
 if __name__ == "__main__":
