@@ -25,10 +25,11 @@ _LINE = re.compile(
 # from older runs once. `/system/...` and `/data/app/...` have no personal data and native frames need
 # them, so they are left alone. The mask runs after the secret passes, so it cannot hide a `key: value`.
 PATH_MASK = "<path>"
-_APP_PATH = re.compile(
-    r"(?<![\w.~-])(?P<root>/data/user/[0-9]+/[\w.]+/|/data/data/[\w.]+/|/data/user_de/[0-9]+/[\w.]+/|"
-    r"/storage/emulated/[0-9]+/|/storage/self/primary/|/storage/[0-9A-F]{4}-[0-9A-F]{4}/|"
-    r"/data/media/[0-9]+/|/mnt/sdcard/|/sdcard/)(?:(?!: | \()[^\"',\n\r\t])+")
+_PATH_ROOT = (r"/data/user/[0-9]+/[\w.]+/|/data/data/[\w.]+/|/data/user_de/[0-9]+/[\w.]+/|"
+              r"/storage/emulated/[0-9]+/|/storage/self/primary/|/storage/[0-9A-F]{4}-[0-9A-F]{4}/|"
+              r"/data/media/[0-9]+/|/mnt/sdcard/|/sdcard/")
+_PATH_REST = r"(?:(?!: | \()[^\"',\n\r\t])+"
+_APP_PATH = re.compile(r"(?<![\w.~-])(?P<root>" + _PATH_ROOT + r")" + _PATH_REST)
 _COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
 _DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
 _REPLACED_WHOLE = [
@@ -44,7 +45,8 @@ _KEY_NAME = (r"(?:\b\w*(?:token|api[_-]?key|password|passwd|pwd|secret(?:[_-]?ke
              r"authorization|session[_-]?id|jsessionid)|\bsid|"
              r"\bpass(?![ \t]*:[ \t]*(?:\d|true\b|false\b|null\b)))")
 # the key, its (possibly escaped) closing quote, the separator
-_KEY_SEP = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=][ \t]*"
+_NAME_SEP_NO_BLANKS = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=]"
+_KEY_SEP = _NAME_SEP_NO_BLANKS + r"[ \t]*"
 # a value in quotes: up to the matching quote (an escaped character inside does not
 # end it) or, when the quote never closes, to the end of the line
 _QUOTED_VALUES = [
@@ -55,9 +57,48 @@ _QUOTED_VALUES = [
     # that is not itself preceded by a backslash
     re.compile(r"(?P<key>" + _KEY_SEP + r"\\[\"'])(?:.*?(?=(?<!\\)\\[\"'])|.*$)", re.I | re.M),
 ]
+# a secret key whose value is a device path: redacted to the end of the path (a name may hold spaces),
+# not to its first space, which `_KEY_THEN_VALUE` would do. The path stops before anything that looks like
+# `key:` or `key=` (any shape: after a space, a dot, a bracket, a slash), so a later secret is left to
+# `_KEY_THEN_VALUE` and is never swallowed here.
+_KEY_AHEAD = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=]"
+_KEY_THEN_PATH = re.compile(
+    r"(?P<key>" + _KEY_SEP + r")[\[(]?(?:" + _PATH_ROOT + r")(?:(?!: | \()(?!" + _KEY_AHEAD + r")[^\"',\n\r\t])+", re.I)
+# `<redacted>` (with the scheme before it) that is already the whole value is left alone: a second pass
+# changes nothing, and the colon or dot after it (`token=<redacted>: open failed`) is not eaten. It is
+# tested right after the separator, before any blank, so the blanks that follow cannot backtrack past it.
+_ALREADY = r"(?![ \t]*(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?" + re.escape(REDACTED) + r"(?=[:.]*(?:\s|$)))"
+_VALUE_CHAR = r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))"
+# a value ends before anything that looks like `key:` or `key=` (the next secret's name is not eaten);
+# its first character is always taken, so `token=mytoken:x` is one value; key names met at the very
+# start (`token: password: x`, an empty value) is redacted with the value after it (one name is over-masked,
+# no secret is left)
 _KEY_THEN_VALUE = re.compile(
-    r"(?P<key>" + _KEY_SEP + r"[\[(]?[ \t]*(?:\\?[\"'])?(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)"
-    r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))+", re.I)
+    r"(?P<key>" + _NAME_SEP_NO_BLANKS + _ALREADY + r"[ \t]*(?:[\[(][ \t]*)?(?:\\?[\"'])?"
+    r"(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)(?:" + _KEY_AHEAD + r"[ \t]*)*" + _VALUE_CHAR + r"(?:(?!" + _KEY_AHEAD + r")" + _VALUE_CHAR + r")*", re.I)
+
+
+_QUOTE_THEN_SEP = re.compile(r"[\"'][ \t]*[:=]")
+_KEY_ONLY = re.compile(_KEY_NAME, re.I)
+
+
+def _redact_quoted(match):
+    """A quoted value, unless it is only a key name followed by `:` or `=` (then the value pass takes it)."""
+    quoted = match.group(0)[len(match.group("key")):]
+    if _QUOTE_THEN_SEP.match(match.string, match.end()) and _KEY_ONLY.fullmatch(quoted):
+        return match.group(0)
+    return match.group("key") + REDACTED
+
+
+def _redact_value(match):
+    """`key` and `<redacted>`; a space keeps the redaction apart from the key the value stopped before
+    (`token: abc{password: x` gives `token: <redacted> password: <redacted>`: the punctuation before a
+    stopped-at key is dropped)."""
+    after = match.string[match.end():match.end() + 1]
+    key = match.group("key")
+    # a quoted key name swallowed with the value (`token: "secret": x`): its closing quote goes back
+    close = key[-1] if key[-1:] in ("\"", "'") and key[-1] in match.group(0)[len(key):] else ""
+    return key + REDACTED + close + (" " if after.isalnum() or after == "_" else "")
 
 
 def _mask_path(match):
@@ -67,13 +108,30 @@ def _mask_path(match):
     return match.group("root") + PATH_MASK + tail
 
 
+def _redact_key_path(match):
+    """`key` and the redacted path; a colon, space or dot that ends the sentence stays outside, as in
+    `_mask_path`. When the path stopped before a following secret key, a space keeps the two apart so the
+    next pass finds that key."""
+    rest = match.group(0)[len(match.group("key")):]
+    tail = rest[len(rest.rstrip(": .")):]
+    after = match.string[match.end():match.end() + 1]
+    if (after.isalnum() or after == "_") and not tail.endswith((" ", "\t")):
+        tail += " "
+    return match.group("key") + REDACTED + tail
+
+
 def redact(text, extra_patterns=()):
-    """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
+    """Replace secret-looking parts with <redacted>. The profile's patterns are added.
+
+    The order: cookie and digest, quoted values, a secret key's path value, key and value, whole tokens,
+    the profile's `extra_patterns`, then the path mask. So a profile pattern sees the path as logged, never
+    `<path>`."""
     out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
     out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
     for quoted in _QUOTED_VALUES:
-        out = quoted.sub(lambda m: m.group("key") + REDACTED, out)
-    out = _KEY_THEN_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
+        out = quoted.sub(_redact_quoted, out)
+    out = _KEY_THEN_PATH.sub(_redact_key_path, out)
+    out = _KEY_THEN_VALUE.sub(_redact_value, out)
     for pattern in _REPLACED_WHOLE:
         out = pattern.sub(REDACTED, out)
     for pattern in extra_patterns or ():
