@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from strata import ready, rules
-from strata.errors import Refused
+from strata.errors import NotRestored, Refused
 
 BOOT_ID = "cat /proc/sys/kernel/random/boot_id"
 WAIT_DEVICE_S = 60
@@ -342,6 +342,12 @@ class _Run:
         self.restore_raised = False
         try:
             return [dataclasses.asdict(p) for p in self.session.journal.restore()]
+        except NotRestored as error:
+            self.restore_raised = True
+            return [{"key": "journal", "expected": "restored", "actual": f"restore failed: {type(error).__name__}: {error}"}]
+        except Refused as error:  # the device was put back; only the journal file was not saved (FR-S5)
+            return [{"key": "journal", "expected": "saved",
+                     "actual": f"journal file not saved: {type(error).__name__}: {error}"}]
         except Exception as error:
             self.restore_raised = True
             return [{"key": "journal", "expected": "restored", "actual": f"restore failed: {type(error).__name__}: {error}"}]

@@ -759,6 +759,8 @@ class LateFailureTest(unittest.TestCase):
         self.assertIn({"key": "run log", "expected": "written",
                        "actual": "stopped at once while closing; run-ended not written"}, run["problems"])
         self.assertEqual(sum(1 for p in run["problems"] if p["key"] == "run log"), 1)
+        plain = rig(self).run()  # the same rig with a plain run log: the Ctrl-C at run-ended changes neither
+        self.assertEqual((run["status"], run["exitCode"]), (plain["status"], plain["exitCode"]))
 
     def test_a_stop_at_once_while_closing_keeps_the_first_log_problem(self):
         """An earlier write error stays the one `run log` problem; the Ctrl-C does not replace it."""
@@ -873,6 +875,23 @@ class RestoreProblemTest(unittest.TestCase):
         self.assertFalse(run["restored"])
         self.assertEqual(run["exitCode"], 4)
         self.assertTrue(run["problems"])
+
+    def test_a_restore_that_could_not_save_the_journal_is_still_restored(self):
+        """FR-S5: the device was put back, only the journal file was not saved: restored, with a problem."""
+        r = rig(self, tests=make_tests(1))
+
+        def restore():
+            r.journal.entries = []  # everything went back; only the file write failed
+            raise Refused("The device was put back, but the journal file could not be saved: x (OSError: disk full).")
+        r.journal.restore = restore
+        run = r.run()
+        self.assertEqual(r.journal.pending(), [])
+        self.assertTrue(run["restored"])
+        self.assertNotEqual(run["exitCode"], 4)
+        mine = [p for p in run["problems"] if p["key"] == "journal" and "test" not in p]  # the final restore's
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["expected"], "saved")
+        self.assertTrue(mine[0]["actual"].startswith("journal file not saved: Refused: The device was put back"))
 
     def test_a_stop_at_once_during_the_final_restore_still_ends_the_log(self):
         r = rig(self, tests=make_tests(2))
