@@ -1501,5 +1501,116 @@ class LeakWaitTest(unittest.TestCase):
         self.assertEqual(r.time.now, before)
 
 
+    def stop_pending(self, r):
+        """A test that ended with a production line unanswered (the stop stays pending) while LeakCanary is analysing."""
+        r.start()
+        r.burst(1, [self.DUMP], now="10:00:02.000")
+        r.device.feeds[-1].pending.extend(fixture("http.txt")[4:])
+        r.jobs.run()
+        r.end("error", reason="Strata error: Monkey did not finish")
+        return {"kind": "backend", "class": "production", "host": "prod.example.com"}
+
+    def test_a_ctrl_c_in_the_sleep_keeps_the_backend_dict_and_the_findings_so_far(self):
+        r = Rig(self)
+        stop = self.stop_pending(r)
+        self.supply(r, crash("10:00:03.000"))
+        calls = []
+        real = r.time.sleep
+
+        def interrupted(seconds):
+            calls.append(seconds)
+            if len(calls) == 3:
+                raise KeyboardInterrupt
+            real(seconds)
+
+        r.observer._sleep = interrupted
+        answers = r.observer.end_run()  # no re-raise: the Ctrl-C has done its job
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(answers[0], stop)
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual([f["kind"] for f in r.observer.findings.all()], ["crash"])
+        self.assertTrue(r.device.feeds[-1].stopped)
+        self.assertEqual([e["detail"] for e in r.events("strata-error")], ["leak wait stopped: KeyboardInterrupt"])
+        self.assertEqual(r.observer.end_run(), [stop])
+
+    def test_a_ctrl_c_in_the_stream_read_keeps_the_backend_dict_and_the_findings_so_far(self):
+        r = Rig(self)
+        stop = self.stop_pending(r)
+        stream = r.observer._leak.stream
+        reads = []
+
+        def lines():
+            reads.append(1)
+            if len(reads) == 2:
+                raise KeyboardInterrupt
+            return crash("10:00:03.000")
+
+        stream.lines = lines
+        answers = r.observer.end_run()
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual(answers[0], stop)
+        self.assertEqual([f["kind"] for f in r.observer.findings.all()], ["crash"])
+        self.assertTrue(r.device.feeds[-1].stopped)
+
+    def test_the_wait_ends_when_a_stop_is_requested(self):
+        r = Rig(self)
+        asked = []
+
+        def stopping():
+            asked.append(1)
+            return len(asked) > 2
+
+        r.observer._stopping = stopping
+        self.running(r)
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now - before, 2 * observe.LEAK_STEP_S)  # asked before each sleep: two sleeps, then out
+        self.assertEqual([e["detail"] for e in r.events("strata-error")], ["leak wait ended: a stop was requested"])
+        self.assertTrue(r.device.feeds[-1].stopped)
+
+    def test_a_stop_already_requested_ends_the_wait_before_the_first_sleep(self):
+        r = Rig(self)
+        r.observer._stopping = lambda: True
+        self.running(r)
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now, before)
+        self.assertTrue(r.device.feeds[-1].stopped)
+
+    def test_the_observer_takes_a_stopping_check_as_a_keyword(self):
+        r = Rig(self)
+        stopping = lambda: False
+        observer = Observer(r.device, r.journal, r.profile, AppFacts(PACKAGE, "1.0", 10, True, f"{PACKAGE}/{MAIN}"),
+                            CapturePolicy([], False), r.runlog, r.backend, "run-1", spawn=r.jobs, clock=r.time,
+                            sleep=r.time.sleep, stopping=stopping)
+        self.assertIs(observer._stopping, stopping)
+        self.assertIsNone(r.observer._stopping)
+
+    def test_a_stopping_check_that_raises_does_not_end_the_wait_early_or_lose_answers(self):
+        r = Rig(self)
+        r.observer._stopping = mock.Mock(side_effect=RuntimeError("source gone"))
+        self.running(r)
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now - before, observe.LEAK_WAIT_S)  # still bounded by its limit
+
+    def test_a_dead_or_held_stream_is_not_waited_for(self):
+        for how in ("dead", "held"):
+            with self.subTest(how):
+                r = Rig(self)
+                self.running(r)
+                t = r.observer._leak
+                if how == "dead":
+                    t.dead = True
+                else:
+                    t.lingering = [mock.Mock(started=True, done=threading.Event())]  # a watcher still inside the stream
+                before = r.time.now
+                reads = mock.Mock(side_effect=AssertionError("the stream is not read"))
+                t.stream.lines = reads
+                self.assertEqual(r.observer.end_run(), [])
+                self.assertEqual(r.time.now, before)
+                reads.assert_not_called()
+                self.assertTrue(r.device.feeds[-1].stopped)
+
 if __name__ == "__main__":
     unittest.main()

@@ -215,13 +215,14 @@ class _Test:
 
 class Observer:
     def __init__(self, device, journal, profile, app, policy, runlog, backend, run_id, spawn=None,
-                 clock=time.monotonic, sleep=time.sleep):
+                 clock=time.monotonic, sleep=time.sleep, stopping=None):
         self.device, self.journal, self.profile, self.app = device, journal, profile or {}, app
         self.policy, self.runlog = policy, runlog
         self.package = app.package
         self.watch = BackendWatch(backend, self.profile)
         self.findings = Findings(run_id, redact_patterns=self.profile.get("redact_patterns") or ())
         self._spawn, self._clock, self._sleep = spawn, clock, sleep
+        self._stopping = stopping      # None, or a callable: True once a stop was requested (it ends the leak wait)
         self._test = None
         self._stop = None              # the backend dict, pending until a test has ended with it
         self._unwatched = None         # the id of a test whose log is not read: it must not send input
@@ -366,20 +367,22 @@ class Observer:
 
     def end_run(self):
         """A backend dict while a stop is still pending (no later test delivered it) first, then the leaks that a
-        LeakCanary analysis still running at the end of the last test reported (FR-DT5)."""
+        LeakCanary analysis still running at the end of the last test reported (FR-DT5). A Ctrl-C or a failure in the
+        wait ends the wait only: what was found so far is added and the answers, the backend dict first, are returned."""
         answers = self._stopped()
         t, self._leak = self._leak, None
         if t is None:
             return answers
         try:
-            answers += self._wait_for_leaks(t)
-        except Exception as error:  # the backend dict above is never lost to a failed leak wait
-            self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, error))
+            if not t.dead and not self._stream_held(t):  # a hung watcher may still be inside the stream: read nothing
+                self._wait_for_leaks(t, answers)
+        except (Exception, KeyboardInterrupt) as error:
+            self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         finally:
             try:
                 self._stop_stream(t)
-            except Exception as error:
-                self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, error))
+            except (Exception, KeyboardInterrupt) as error:
+                self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         return answers
 
     # -- the recorder's listener ----------------------------------------------------------------
@@ -714,36 +717,46 @@ class Observer:
         if t is not None:
             self._stop_stream(t)
 
-    def _wait_for_leaks(self, t):
-        """Wait, bounded, for the analysis of the kept test; the detections are findings of that test (approximate)."""
+    def _asked_to_stop(self):
+        try:
+            return bool(self._stopping is not None and self._stopping())
+        except Exception:  # a check that fails does not end the wait: its limit still does
+            return False
+
+    def _wait_for_leaks(self, t, answers):
+        """Wait, bounded, for the analysis of the kept test; the detections are findings of that test (approximate).
+        Each answer is appended to `answers` as it is made, so a Ctrl-C leaves what was found so far there."""
         wait = detectors.LeakWait(self._clock, LEAK_WAIT_S)
         found = []
         try:
             while wait.waiting(t.scanner.analysis_running):
+                if self._asked_to_stop():
+                    self._emit("strata-error", test=t.id, detail="leak wait ended: a stop was requested")
+                    break
                 self._sleep(LEAK_STEP_S)
                 for row in list(t.stream.lines()):
                     found += t.scanner.feed(row)
+            if wait.timed_out:
+                self._emit("strata-error", test=t.id, detail="leak analysis still running after %d s" % LEAK_WAIT_S)
         except Exception as error:  # the stream died: what was read still counts, the wait ends
             self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, error))
-        if wait.timed_out:
-            self._emit("strata-error", test=t.id, detail="leak analysis still running after %d s" % LEAK_WAIT_S)
+        except KeyboardInterrupt as error:  # the Ctrl-C has done its job here: what was found so far still counts
+            self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         try:
             found += t.scanner.flush()
-        except Exception as error:
-            self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, error))
-        answers = []
+        except (Exception, KeyboardInterrupt) as error:
+            self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         for detection in found:
             try:
                 if detection.kind == "leak":
                     detection = dataclasses.replace(detection, approximate=True)
                 finding = self.findings.add(detection, t.id, t.burst, None, after=t.label)
+                answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
                 if self.findings.is_new(finding["id"]):
                     self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
                                signature=finding["signature"], frame=finding["frame"])
-                answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
             except Exception as error:  # one detection that fails costs that detection
                 self._emit("strata-error", test=t.id, detail="leak finding: %s: %s" % (type(error).__name__, error))
-        return answers
 
     def _emit(self, event, **fields):
         try:
