@@ -45,7 +45,10 @@
   "burst": 5,
   "throttleMs": 100,
   "mix": {
-   "tap": 100
+   "tap": 100,
+   "longPress": 10,
+   "fling": 10,
+   "text": 10
   },
   "stressors": {},
   "stressorOrder": "random",

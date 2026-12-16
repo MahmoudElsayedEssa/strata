@@ -18,8 +18,8 @@ TARGET = re.compile(r"^(F-[0-9]{4,}|t[0-9]+)$")
 MANIFEST = manifests.FILE_NAME
 
 NO_TAP_MIN_DRAG_PX = 100  # a shorter drag is a tap (`events._scroll` is at least 40% of the area tall)
-_N = "([0-9]{1,5})"       # a coordinate, or a hold in ms
-_S = "([0-9]{1,3})"       # steps of a drag or a pinch (the values `events.make_burst` writes are checked below)
+_N = "(0|[1-9][0-9]{0,4})"  # a coordinate, or a hold in ms; no leading zero, so a number reads one way
+_S = "([1-9][0-9]{0,2})"    # steps of a drag or a pinch (the values `events.make_burst` writes are checked below)
 SCROLL_STEPS, FLING_STEPS, PINCH_STEPS = 20, 5, 10  # as written by `events._scroll`, `_fling`, `_pinch` (events.py has no names)
 MAX_EVENTS_FILE_BYTES = 1024 * 1024  # a burst is at most `recipes.MAX_BURST` lines of under 200 bytes
 MAX_BACKGROUND_S = 60                # `background` waits at most this long (a run waits 5 s)
@@ -169,8 +169,35 @@ def check_stressors(manifest, where="this test"):
     return sorted(checked, key=lambda item: item["order"])
 
 
-def _check_events(path, no_tap):
-    """The number of input events in the file, or `Refused` at the first line `events.make_burst` would not write."""
+def _kind_of(line, drag, hold, pinch):
+    """The `events.KINDS` names a line that passed the grammar can be (a tap line is `tap` or `doubleTap`)."""
+    if drag:
+        return ("scroll",) if int(drag.group(5)) == SCROLL_STEPS else ("fling",)
+    if hold:
+        return ("longPress",)
+    if pinch:
+        return ("pinch",)
+    if BACK.fullmatch(line):
+        return ("back",)
+    return ("text",) if TEXT.fullmatch(line) else ("tap", "doubleTap")
+
+
+def _coordinates(drag, hold, pinch, tap):
+    """The numbers of a line that are positions on the screen (not the steps, not the hold time)."""
+    if drag:
+        return [int(drag.group(i)) for i in range(1, 5)]
+    if hold or tap:
+        return [int(g) for g in (hold or tap).groups()[:2]]
+    return [int(pinch.group(i)) for i in range(1, 9)] if pinch else []
+
+
+def _check_events(path, no_tap, recipe, longest):
+    """The number of input events in the file, or `Refused` at the first line `events.make_burst` would not write.
+
+    After the grammar and the noTap rule, a line must be a kind the recipe's mix sends (`events._weights`), the
+    file may hold at most `recipe["burst"]` input events, and every coordinate must be below `longest` (the longer
+    side of the recorded screen).
+    """
     try:
         with open(path, "rb") as handle:
             data = handle.read(MAX_EVENTS_FILE_BYTES + 1)
@@ -187,7 +214,8 @@ def _check_events(path, no_tap):
     if parts[-1] != "":
         raise Refused("%s line %d is not a line Strata writes (%r); Strata does not send it."
                       % (path, first + len(parts) - 1, parts[-1][:60]))
-    count = 0
+    count, off_screen = 0, None
+    sent = {kind for kind, weight in events._weights(recipe) if weight > 0}
     for k, line in enumerate(parts[:-1], first):
         if MARKER.fullmatch(line):
             continue
@@ -201,14 +229,42 @@ def _check_events(path, no_tap):
                                                     and abs(int(drag.group(2)) - int(drag.group(4))) >= NO_TAP_MIN_DRAG_PX)):
             raise Refused("%s line %d (%s) is not allowed when the recipe of this test has noTap true; Strata does not "
                           "send it." % (path, k, line))
+        if not sent.intersection(_kind_of(line, drag, hold, pinch)):
+            raise Refused("%s line %d (%s) is a kind of input the recipe of this test does not send; Strata does not "
+                          "send it." % (path, k, line))
+        if off_screen is None and any(n >= longest for n in _coordinates(drag, hold, pinch, TAP.fullmatch(line))):
+            off_screen = (k, line)
         count += 1
     if count == 0:
         raise Refused("%s has no input events, only markers; there is nothing to replay." % path)
+    if events.count_events(text) > recipe["burst"]:
+        raise Refused("%s has %d input events; the recipe sends at most %d in one burst."
+                      % (path, events.count_events(text), recipe["burst"]))
+    if off_screen:
+        raise Refused("%s line %d (%s) points off the screen the test was recorded on (%d px is the longer side); "
+                      "Strata does not send it." % (path, off_screen[0], off_screen[1], longest))
     return count
 
 
+def _longest_side(manifest, where):
+    """The longer of the recorded `device.widthPx` and `heightPx` (a stressor may have turned the screen)."""
+    device = manifest.get("device")
+    sizes = [device.get(key) if isinstance(device, dict) else None for key in ("widthPx", "heightPx")]
+    if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 1 for n in sizes):
+        raise Refused("The manifest %s does not say the screen size (device.widthPx and device.heightPx, whole numbers "
+                      "from 1), so it cannot be replayed." % where)
+    return max(sizes)
+
+
 def build_test(replay, catalogue, until_first):
-    """The test dict to run: `t1`, the recorded recipe and seed, today's catalogue entry, the recorded files."""
+    """The test dict to run: `t1`, the recorded recipe and seed, today's catalogue entry, the recorded files.
+
+    A replay file may never do more than a normal run: each file must be what `events.make_burst` writes for this
+    recipe (grammar, kinds of the mix, at most `burst` input events) with every coordinate on the recorded screen.
+    Accepted gaps: the system-bar edges are not refused (the drawing area is not in the manifest; a later step after
+    7n adds it), and a file swapped between this check and `bursts._script` (that takes a process already running as
+    the user).
+    """
     recorded = replay.manifest
     files = check_files(recorded, replay.test_folder)
     stressors = check_stressors(recorded, str(replay.test_folder))
@@ -230,13 +286,14 @@ def build_test(replay, catalogue, until_first):
     if entry is None:
         raise Refused("The screen %s of test %s is not in today's catalogue, so it cannot be replayed."
                       % (screen_id, replay.test_id))
+    longest = _longest_side(recorded, where)
     seeds = {b.get("n"): b.get("seed") for b in recorded["bursts"]}
     bursts, total = [], 0
     for number, path in files:
         burst_seed = seeds.get(number)
         bursts.append({"n": number, "eventsFile": str(path),
                        "seed": burst_seed if isinstance(burst_seed, int) and not isinstance(burst_seed, bool) else None})
-        total += _check_events(path, recipe.get("noTap") is True)
+        total += _check_events(path, recipe.get("noTap") is True, recipe, longest)
     target = replay.finding["id"] if replay.finding else replay.test_id
     return {
         "id": "t1", "n": 1, "screen": dict(entry), "recipe": recipe, "seed": seed, "events": total,

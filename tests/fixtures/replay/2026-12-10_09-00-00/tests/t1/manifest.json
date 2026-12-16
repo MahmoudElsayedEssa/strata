@@ -46,7 +46,8 @@
   "throttleMs": 250,
   "mix": {
    "tap": 50,
-   "scroll": 50
+   "scroll": 50,
+   "back": 10
   },
   "stressors": {
    "rotation": 1
