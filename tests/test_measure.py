@@ -335,6 +335,19 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(cpu["seconds"], 0.8)  # 50 ticks of the old life after the start plus 30 of the new one
         self.assertTrue(cpu["atLeast"])
 
+    def test_a_start_time_read_again_after_an_unreadable_one_is_not_counted_twice(self):
+        # FR-M2: 5/100, 5/150, unreadable/30 (a new life), then 9/45: the 30 ticks held without a start time
+        # are the ones the later readable start time carries on, not a second count
+        device = FakeDevice(answers={measure.start_command(PACKAGE, [7]): joined("", stat_line(7, 100, 0, start=5), "")})
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7])
+        for stat in (stat_line(7, 150, 0, start=5), stat_line(7, 30, 0, start="x"), stat_line(7, 45, 0, start=9)):
+            device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined("", stat, "")
+            meter.boundary([7], 10)
+        cpu = meter.summary()["cpu"]
+        self.assertEqual(cpu["seconds"], 0.95)  # 50 ticks of the first life plus 45 of the last
+        self.assertTrue(cpu["atLeast"])
+
     def test_a_start_time_that_cannot_be_read_keeps_the_life_seen_last(self):
         # FR-M2: a start time that is None at a boundary is the same life as before, not a new process with all its ticks
         device = FakeDevice(answers={measure.start_command(PACKAGE, [7]): joined("", stat_line(7, 100, 0, start=5), "")})

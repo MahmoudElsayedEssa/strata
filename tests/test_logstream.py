@@ -242,6 +242,23 @@ class LogStreamRestartTest(unittest.TestCase):
         self.assertTrue(device.made[0].stopped)
         self.assertFalse(device.made[1].stopped)
 
+    def test_the_old_stream_is_stopped_off_the_callers_thread(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        device = ScriptedDevice([SlowReasonStream([a], ["gone"]), SlowReasonStream([], [None])])
+        spawned = []
+        time = Time()
+
+        def recording(target):
+            spawned.append(target)
+            target()
+
+        stream = LogStream(device, START, spawn=recording, clock=time.clock, sleep=time.sleep)
+        stream.lines()
+        old = device.made[0]
+        # every call the stream handed to `spawn` ran; the old stream's stop was one of them, not a direct call
+        self.assertTrue(any(getattr(target, "__self__", None) is old for target in spawned))
+        self.assertTrue(old.stopped)
+
     def test_gaps_after_the_same_line_are_one_gap(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
         device = FakeDevice(streams=[[a]], reasons=["adb exited with code 1: device offline"])

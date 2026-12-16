@@ -290,6 +290,11 @@ class Meter:
             if start is not None and known is not None and start != known:
                 self._cpu_lost = True  # the pid is a new process: the old one keeps its ticks, the new one counts from 0
             key = (pid, start)
+            if start is not None and known is None and ((pid, None) in self._ticks or (pid, None) in self._base):
+                # the start time is readable again after an unreadable one: the ticks held without it are this life's
+                for held in (self._ticks, self._base):
+                    if (pid, None) in held:
+                        held[key] = max(held.get(key, 0), held.pop((pid, None)))
             if value < self._base.get(key, 0):  # no start time to tell: it fell, so the pid was reused; count from 0
                 del self._base[key]
             self._ticks[key] = max(value, self._ticks.get(key, 0))
