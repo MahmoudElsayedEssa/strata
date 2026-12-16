@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 SEPARATOR = "---strata---"
 PS_COMMAND = "ps -A -o PID,RSS,NAME"
-PACKAGE_NAME = re.compile(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+")
+PACKAGE_NAME = re.compile(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+", re.ASCII)
 CLK_TCK = 100
 HOT_BATTERY_C = 40
 COMPARE_NOTE = "Numbers compare only on the same device and build type; debug builds are slower than release."
@@ -276,6 +276,8 @@ class Meter:
             self._cpu_lost = True
         for pid, (start, value) in lives.items():
             known = self._life.get(pid)
+            if start is None:
+                start = known  # unreadable now: the life seen last, not a new process that counts all its ticks
             if start is not None and known is not None and start != known:
                 self._cpu_lost = True  # the pid is a new process: the old one keeps its ticks, the new one counts from 0
             key = (pid, start)
@@ -288,10 +290,10 @@ class Meter:
 
     def _take_rss(self, text: str) -> Optional[float]:
         rows = parse_ps_rss(text, self.package)
-        self._pids = sorted(rows)
         if not rows:
             self._why.setdefault("rssPeakMb", "no process of the package in ps")
             return None
+        self._pids = sorted(rows)
         mb = _mb(sum(rows.values()))
         self._rss.append(mb)
         return mb
