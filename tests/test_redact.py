@@ -262,6 +262,50 @@ class RedactTest(unittest.TestCase):
         middle = "word" + "eyJ" + "hbGci.abcdefg.hijklmn"
         self.assertEqual(redact.redact("see " + middle + " ok"), "see " + middle + " ok")
 
+    def test_jwt_after_url_encoding_or_a_hyphen_is_replaced(self):
+        jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxIn0" + "." + "sig-sig_9"
+        for text in ("cb?id_token%3D" + jwt, "data %22" + jwt + "%22", "u=x-" + jwt):
+            out = redact.redact(text)
+            self.assertNotIn("zdWIiOiIxIn0", out, text)
+            self.assertNotIn("sig-sig_9", out, text)
+            self.assertIn("<redacted>", out, text)
+        frame = "at com.app.KeyJsonParser.parseValue.inner(Parser.java:9)"
+        self.assertEqual(redact.redact(frame), frame)
+
+    def test_a_backslash_inside_an_unquoted_value_does_not_end_it(self):
+        out = redact.redact("token=ab\\/cdEFgh next")
+        self.assertNotIn("cdEFgh", out)
+        self.assertNotIn("ab", out.replace("<redacted>", "").replace("token", ""))
+        out = redact.redact('{"url":"https://h.example.test/a?token=ab\\/cdEFgh&x=1"}')
+        self.assertNotIn("cdEFgh", out)
+        self.assertIn("x=1", out)
+
+    def test_escaped_inner_quote_does_not_end_a_quoted_value(self):
+        out = redact.redact('password: "my \\"long\\" pass" end')
+        for word in ("my", "long", "pass\""):
+            self.assertNotIn(word, out.replace("password", ""), out)
+        self.assertIn("end", out)
+        out = redact.redact('{"password":"p@ss\\"w0rd tail"}')
+        self.assertNotIn("w0rd", out)
+        self.assertNotIn("tail", out)
+        out = redact.redact('{\\"password\\":\\"p@ss\\\\\\"w0rd tail\\"}')
+        self.assertNotIn("w0rd", out)
+        self.assertNotIn("tail", out)
+
+    def test_unterminated_quote_is_redacted_to_the_end_of_the_line(self):
+        out = redact.redact('login password: "my long pas')
+        self.assertNotIn("long", out)
+        self.assertNotIn("pas", out.replace("password", ""))
+        out = redact.redact("secret='two words\nnext line stays")
+        self.assertNotIn("words", out)
+        self.assertIn("next line stays", out)
+
+    def test_pass_followed_by_a_count_or_a_flag_is_left_alone(self):
+        for text in ("pass: 3 of 5 tests", "pass: true", "pass: false"):
+            self.assertEqual(redact.redact(text), text)
+        self.assertNotIn("hunter22", redact.redact("pass=hunter22"))
+        self.assertNotIn("hunter22", redact.redact("pass: hunter22"))
+
     def test_http_tags_come_from_the_caller(self):
         header = line(23414, "MyHttp", "Content-Type: application/json; token=" + "q" * 10)
         self.assertIsNone(redact.evidence_line(header, {23414}, PKG, PATTERNS, http_tags=("myhttp",)))

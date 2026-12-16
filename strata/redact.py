@@ -18,7 +18,7 @@ _COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[
 _DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
 _REPLACED_WHOLE = [
     re.compile(r"Bearer\s+[\w\-.~+/=]{6,}", re.I),
-    re.compile(r"(?<![\w\-])eyJ[\w\-]{5,}\.[\w\-]{5,}\.[\w\-]*"),
+    re.compile(r"eyJ[\w\-]{5,}\.eyJ[\w\-]{5,}\.[\w\-]*"),
     re.compile(r"\+\d[\d \-]{8,14}\d"),
     re.compile(r"(?<!\d)00\d{10,13}(?!\d)"),
     re.compile(r"(?<!\d)0\d{2,3}[ -]\d{3,4}[ -]\d{4}(?!\d)"),
@@ -26,22 +26,31 @@ _REPLACED_WHOLE = [
     re.compile(r"(?<!\d)(?:20)?1[0125]\d{8}(?!\d)"),
 ]
 _KEY_NAME = (r"(?:\b\w*(?:token|api[_-]?key|password|passwd|pwd|secret(?:[_-]?key)?|private[_-]?key|"
-             r"authorization|session[_-]?id|jsessionid)|\bsid|\bpass)")
+             r"authorization|session[_-]?id|jsessionid)|\bsid|"
+             r"\bpass(?![ \t]*:[ \t]*(?:\d|true\b|false\b|null\b)))")
 # the key, its (possibly escaped) closing quote, the separator
 _KEY_SEP = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=][ \t]*"
-# a value in quotes, escaped quotes included: everything up to the matching quote
-_QUOTED_VALUE = re.compile(
-    r"(?P<key>" + _KEY_SEP + r"(?P<q>\\?[\"']))(?P<val>[^\n]*?)(?=(?P=q))", re.I)
+# a value in quotes: up to the matching quote (an escaped character inside does not
+# end it) or, when the quote never closes, to the end of the line
+_QUOTED_VALUES = [
+    re.compile(r"(?P<key>" + _KEY_SEP + q + r")(?:\\.|[^\\" + q + r"\n])*", re.I)
+    for q in ('"', "'")
+] + [
+    # the value of a JSON string inside a string: ends at the first escaped quote
+    # that is not itself preceded by a backslash
+    re.compile(r"(?P<key>" + _KEY_SEP + r"\\[\"'])(?:.*?(?=(?<!\\)\\[\"'])|.*$)", re.I | re.M),
+]
 _KEY_THEN_VALUE = re.compile(
     r"(?P<key>" + _KEY_SEP + r"[\[(]?[ \t]*(?:\\?[\"'])?(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)"
-    r"[^\s\"'&,;})\]\\]+", re.I)
+    r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))+", re.I)
 
 
 def redact(text, extra_patterns=()):
     """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
     out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
     out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
-    out = _QUOTED_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
+    for quoted in _QUOTED_VALUES:
+        out = quoted.sub(lambda m: m.group("key") + REDACTED, out)
     out = _KEY_THEN_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
     for pattern in _REPLACED_WHOLE:
         out = pattern.sub(REDACTED, out)

@@ -1,5 +1,6 @@
 """Capture policy (FR-S12) and private run folders (FR-S13)."""
 import os
+import stat
 
 WITHHELD = "capture withheld"
 
@@ -70,7 +71,9 @@ def notes_before_run(recipes, captures_off):
 def _tighten(folder):
     """Make an existing folder owner-only, if the user owns it; never fail the run."""
     try:
-        info = os.stat(folder)
+        info = os.lstat(folder)
+        if stat.S_ISLNK(info.st_mode):
+            return
         if hasattr(os, "getuid") and info.st_uid != os.getuid():
             return
         os.chmod(folder, 0o700)

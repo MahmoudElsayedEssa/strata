@@ -113,5 +113,17 @@ class CapturesTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(runs.stat().st_mode), 0o700)
 
 
+    @unittest.skipUnless(os.name == "posix", "POSIX modes only")
+    def test_a_symlinked_runs_folder_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "elsewhere"
+            target.mkdir()
+            os.chmod(target, 0o755)
+            runs = Path(tmp) / "strata-runs"
+            os.symlink(str(target), str(runs))
+            captures.make_private_folder(runs / "run-1", root=runs)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+
+
 if __name__ == "__main__":
     unittest.main()
