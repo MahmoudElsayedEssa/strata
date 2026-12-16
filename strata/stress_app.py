@@ -48,8 +48,6 @@ def _pids(text: str) -> List[str]:
     return text.split()
 
 
-# ---- process_death (FR-ST3)
-
 @_guarded("process_death", "process death")
 def _process_death(session, values):
     device, package = session.device, session.app.package
@@ -77,8 +75,6 @@ def _process_death(session, values):
                    "the process could not be killed" if not killed else "the app did not start again", killed=killed)
 
 
-# ---- background (FR-ST5)
-
 @_guarded("background", "background")
 def _background(session, values):
     wait = values.get("waitS", DEFAULT_WAIT_S)
@@ -88,13 +84,11 @@ def _background(session, values):
     session.sleep(wait)
     session.device.shell(session.app.launch_command)
     session.sleep(SETTLE_S)
-    front = screens.top_activity(session.device)
-    if front and front.startswith(session.app.package + "."):
-        return _result("background", label, result_values, "applied", f"back in {front}")
+    front_package, shown = screens._front(session.device)
+    if front_package == session.app.package:
+        return _result("background", label, result_values, "applied", f"back in {shown}")
     return _result("background", label, result_values, "failed", f"the app is not in front after {wait} s in the background")
 
-
-# ---- dont_keep_activities (FR-ST4)
 
 @_guarded("dont_keep_activities", "do not keep activities")
 def _dont_keep_activities(session, values):
@@ -106,8 +100,6 @@ def _dont_keep_activities(session, values):
     return _result("dont_keep_activities", "do not keep activities", {}, "no-effect",
                    f"the setting reads {change.now!r} after the change")
 
-
-# ---- offline (FR-ST9, FR-S6)
 
 def _radios(method) -> List[str]:
     return {"emulator": ["wifi", "data"], "wifi_and_data": ["wifi", "data"], "data_only": ["data"]}.get(method, [])
@@ -135,17 +127,26 @@ def _offline(session, values):
                    "applied" if state == "none" else "no-effect", detail)
 
 
-def _undo_offline(session, values):
-    """Turn back on what apply turned off: the journal entry (original on) says which radio that was. The entry stays."""
-    method = capabilities.offline_method(session.facts)
-    pending = {entry.key: entry for entry in session.journal.pending()}
-    for radio in _radios(method):
-        key, _setting, _off, on = _RADIOS[radio]
-        if key in pending and pending[key].original == "1":
-            session.device.shell(on)
+def _undo_offline(session, values) -> str:
+    """Turn back on what apply turned off: the journal entry (original on) says which radio that was. The entry stays.
 
+    Never raises: a command that fails is named in the returned note ("" when all went well); the journal restores later (FR-K3).
+    """
+    notes = []
+    try:
+        method = capabilities.offline_method(session.facts)
+        pending = {entry.key: entry for entry in session.journal.pending()}
+        for radio in _radios(method):
+            key, _setting, _off, on = _RADIOS[radio]
+            if key in pending and pending[key].original == "1":
+                try:
+                    session.device.shell(on)
+                except Exception as error:
+                    notes.append(f"{on} failed: {type(error).__name__}: {error}")
+    except Exception as error:
+        notes.append(f"offline undo failed: {type(error).__name__}: {error}")
+    return "; ".join(notes)
 
-# ---- permission_revoke (FR-ST10, FR-S11)
 
 def _runtime_permissions(text: str) -> List[dict]:
     """Lines of the `runtime permissions:` sections: {"name", "granted", "flags"}."""
@@ -193,8 +194,6 @@ def _permission_revoke(session, values):
         return _result("permission_revoke", label, result_values, "applied", f"{short} revoked", reopen=True, killed=True)
     return _result("permission_revoke", label, result_values, "no-effect", f"{short} still reads: {change.now}")
 
-
-# ---- the table
 
 def _pick_none(rng, facts):
     return {}

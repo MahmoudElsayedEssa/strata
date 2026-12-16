@@ -28,8 +28,8 @@ def fixture(name):
     return (WRITTEN / name).read_text(encoding="utf-8")
 
 
-def front(activity):
-    return f"  mResumedActivity: ActivityRecord{{abc u0 {PACKAGE}/{activity} t12}}"
+def front(activity, package=PACKAGE):
+    return f"  mResumedActivity: ActivityRecord{{abc u0 {package}/{activity} t12}}"
 
 
 def answer_in_turn(device, command, answers):
@@ -91,6 +91,17 @@ class StressAppTest(unittest.TestCase):
 
     def test_background_with_another_app_in_front_is_failed(self):
         self.device.answers[FRONT_COMMAND] = "  mResumedActivity: ActivityRecord{abc u0 com.android.launcher/.Home t3}"
+        self.assertEqual(self.apply("background")["effect"], "failed")
+
+    def test_background_decides_by_the_package_that_owns_the_front_activity(self):
+        self.session.app = AppFacts("com.etisalat_testing", "88.8.8", 888, True, "com.etisalat_testing/com.etisalat.view.MainActivity")
+        self.device.answers[FRONT_COMMAND] = front("com.etisalat.view.MainActivity", "com.etisalat_testing")
+        result = self.apply("background")
+        self.assertEqual(result["effect"], "applied")
+        self.assertIn("com.etisalat.view.MainActivity", result["detail"])
+
+    def test_background_with_another_app_whose_name_starts_like_this_one_is_failed(self):
+        self.device.answers[FRONT_COMMAND] = front(".view.MainActivity", "com.etisalat.other")
         self.assertEqual(self.apply("background")["effect"], "failed")
 
     def test_dont_keep_activities_goes_through_the_journal(self):
@@ -161,6 +172,14 @@ class StressAppTest(unittest.TestCase):
             self.assertIn(f"pm revoke {PACKAGE} {CAMERA}", self.device.log)
         self.assertEqual(STRESSORS["permission_revoke"]["pick"](random.Random(3), self.facts)["pick"] in range(1000), True)
 
+    def test_a_recorded_permission_that_is_eligible_is_revoked(self):
+        self.device.answers[PERMISSIONS] = fixture("dumpsys-package-permissions.txt")
+        self.device.answers[CAMERA_READ] = f"{CAMERA}: granted=true, flags=[ USER_SET]"
+        self.device.on(f"pm revoke {PACKAGE} {CAMERA}", lambda: self.device.answers.__setitem__(CAMERA_READ, f"{CAMERA}: granted=false, flags=[ USER_SET]"))
+        result = self.apply("permission_revoke", {"permission": CAMERA})
+        self.assertEqual((result["effect"], result["values"]), ("applied", {"permission": CAMERA}))
+        self.assertIn(f"pm revoke {PACKAGE} {CAMERA}", self.device.log)
+
     def test_permission_is_saved_before_revoke_and_restored_with_its_flags(self):
         self.device.answers[PERMISSIONS] = fixture("dumpsys-package-permissions.txt")
         original = f"{CAMERA}: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED]"
@@ -193,6 +212,24 @@ class StressAppTest(unittest.TestCase):
         result = self.apply("permission_revoke", {"pick": 0})
         self.assertEqual((result["killed"], result["reopen"]), (True, True))
         self.assertEqual(result["label"], f"permission revoke {CAMERA}")
+
+    def test_process_death_with_no_process_at_the_start_is_no_effect(self):
+        self.device.answers[PIDOF] = ""
+        result = self.apply("process_death")
+        self.assertEqual((result["effect"], result["killed"]), ("no-effect", False))
+        self.assertEqual(result["detail"], "the app was not running")
+
+    def test_offline_undo_never_raises_when_the_device_times_out(self):
+        self.device.answers[NETWORK] = fixture("connectivity-none.txt")
+        result = self.apply("offline")
+
+        def timeout():
+            raise DeviceTimeout("svc wifi enable")
+
+        self.device.on("svc wifi enable", timeout)
+        note = STRESSORS["offline"]["undo"](self.session, result["values"])
+        self.assertIn("svc wifi enable", note)
+        self.assertIn("svc data enable", self.device.log)  # the next radio is still tried
 
     def test_a_device_failure_is_failed_not_raised(self):
         def timeout():
