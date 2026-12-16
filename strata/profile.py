@@ -103,7 +103,7 @@ def default_profile_name():
 
 def _locate(name_or_path):
     text = str(name_or_path)
-    bare = not any(sep in text for sep in ("/", "\\")) and not text.endswith(".json") and text not in (".", "..")
+    bare = not any(sep in text for sep in ("/", "\\", ":")) and not text.endswith(".json") and text not in (".", "..")
     if bare:
         folder = PROFILES / text
         if not (folder / PROFILE_FILE).is_file():
@@ -199,6 +199,10 @@ def _codesoul_block(value, where):
     for key in ("rules", "branch"):
         if not (isinstance(value.get(key), str) and value[key]):
             _fail(where, "codesoul." + key, "is needed and must be a text.")
+    rules = value["rules"]
+    if rules == ".." or any(sep in rules for sep in ("/", "\\", ":")):
+        _fail(where, "codesoul.rules", "must be a file name inside the profile folder, "
+              "without a folder, \"..\" or a drive.")
     return {"rules": value["rules"], "branch": value["branch"]}
 
 
@@ -227,7 +231,7 @@ def load_profile(name_or_path):
     battery = data.get("hot_battery_c", 40)
     if isinstance(battery, bool) or not isinstance(battery, (int, float)):
         _fail(where, "hot_battery_c", "must be a number of degrees Celsius.")
-    name = data.get("name", file.parent.name)
+    name = data.get("name", file.resolve().parent.name)
     if not (isinstance(name, str) and name):
         _fail(where, "name", "must be a text.")
 
@@ -274,6 +278,7 @@ def _check_entry(raw, index, where):
         _fail(where, f"{ident}.open.kind", f"must be one of {', '.join(OPEN_KINDS)}.")
     if opening["kind"] == "activity" and not (isinstance(opening.get("activity"), str) and opening["activity"]):
         _fail(where, f"{ident}.open.activity", "is needed when open.kind is \"activity\".")
+    _check_unknown(opening, ("kind", "url", "activity", "extras"), where, f"{ident}.open.")
     if "url" in opening and not isinstance(opening["url"], str):
         _fail(where, f"{ident}.open.url", "must be a text.")
     extras = opening.get("extras", {})
@@ -286,8 +291,10 @@ def _check_entry(raw, index, where):
     entry["blocked"] = _entry_list(entry, "blocked", where, ident, {})
     gates = entry.get("gatedBy", [])
     if not isinstance(gates, list) or not all(isinstance(g, dict) and isinstance(g.get("flag"), str)
-                                              and "default" in g for g in gates):
-        _fail(where, f"{ident}.gatedBy", "must be a list of {flag, default}.")
+                                              and isinstance(g.get("default"), bool) for g in gates):
+        _fail(where, f"{ident}.gatedBy", "must be a list of {flag, default}, default true or false.")
+    for gate in gates:
+        _check_unknown(gate, ("flag", "default"), where, f"{ident}.gatedBy.")
     entry["gatedBy"] = gates
     if not isinstance(entry.get("noCapture", False), bool):
         _fail(where, f"{ident}.noCapture", "must be true or false.")

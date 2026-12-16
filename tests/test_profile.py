@@ -1,5 +1,6 @@
 """Profile file and loader (FR-SC1, FR-SC6, FR-D3, NFR-10, R5, R9)."""
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -173,6 +174,30 @@ class ProfileLoadTest(ProfileCase):
         self.assertIn("nosuchapp", str(caught.exception))
         self.assertIn("myetisalat", str(caught.exception))
 
+    def test_name_falls_back_to_the_resolved_folder_name(self):
+        folder = self.folder(name=GONE)
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(folder)
+        self.assertEqual(load_profile(".")["name"], folder.resolve().name)
+
+    def test_names_with_a_colon_are_paths_not_profile_names(self):
+        # "C:app" is a drive-relative path on Windows; it must not be looked up in profiles/.
+        message = ""
+        with self.assertRaises(Refused) as caught:
+            load_profile("C:app")
+        message = str(caught.exception)
+        self.assertIn("no profile file there", message)
+        self.assertNotIn("Available", message)
+
+    def test_codesoul_rules_must_be_a_plain_file_name(self):
+        ok = load_profile(str(self.folder(codesoul={"rules": "codesoul.rules.yaml", "branch": "Production"})))
+        self.assertEqual(ok["codesoul"]["rules"], "codesoul.rules.yaml")
+        for rules in ("../x.yaml", "sub/x.yaml", "sub\\x.yaml", "..", "/etc/passwd", "C:x.yaml"):
+            with self.subTest(rules=rules):
+                message = self.refused(self.folder(codesoul={"rules": rules, "branch": "Production"}))
+                self.assertIn("codesoul.rules", message)
+
     def test_profile_that_is_not_json_is_refused_naming_the_file(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -230,6 +255,20 @@ class CatalogueTest(ProfileCase):
                 message = self.refused_catalogue([dict(base[2], **change)])
                 self.assertIn(key, message)
         self.assertIn("activity", self.refused_catalogue([dict(base[3], open={"kind": "activity"})]))
+
+    def test_unknown_keys_inside_open_and_gated_by_are_refused(self):
+        base = sample_screens()
+        with_extras = dict(base[3], open={"kind": "activity", "activity": "com.example.A", "extra": {"a": "b"}})
+        message = self.refused_catalogue([with_extras])
+        self.assertIn("PayBill.open.extra", message)
+        self.assertIn("extras", message)
+        for gates, key in (([{"flag": "f", "default": "yes"}], "default"),
+                           ([{"flag": "f", "default": True, "deflt": 1}], "deflt"),
+                           ([{"flag": "f"}], "default")):
+            with self.subTest(gates=gates):
+                self.assertIn(key, self.refused_catalogue([dict(base[2], gatedBy=gates)]))
+        good = self.load([dict(base[2], gatedBy=[{"flag": "f", "default": False}])])
+        self.assertEqual(good[0]["gatedBy"], [{"flag": "f", "default": False}])
 
     def test_missing_catalogue_says_how_to_build_one(self):
         profile = load_profile(str(self.folder()))
