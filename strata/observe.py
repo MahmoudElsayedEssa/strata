@@ -30,8 +30,11 @@ process ids the last test knew count as the app's, for the gap only): a producti
 `burst_started`, which reads what the stream has at that moment (the later lines wait for the boundary's drain). They
 are not evidence, findings or HTTP figures of the new test. Nothing is handed on from a dead or failed log, from a test
 whose final drain did not finish or left rows behind, to a test whose device clock is before the resume (it went back) or
-in January after a December resume (the year of an `MM-DD` time is not proven); that test starts at its own start. A
-clock that prints no fractions leaves its whole second in the gap. A resume that was not used (no clock, no stream) waits
+more than half a year after it (no resume is used across a year change, either way: the year of an `MM-DD` time is not
+proven); that test starts at its own start. A clock that prints no fractions leaves its whole second in the gap.
+Accepted gap: a clock that went back by a few seconds, still after the resume, ends the gap early (its first rows are
+read as the test's own). Accepted risk: a gap line that reaches the stream after the first `burst_started` read waits
+for the boundary's drain, at most one burst. A resume that was not used (no clock, no stream) waits
 for the next test.
 
 A LeakCanary analysis that is still running when the last test ends (FR-DT5): `test_ended` keeps that test (and its
@@ -254,7 +257,6 @@ class Observer:
         self._stopping = stopping      # None, or a callable: True once a stop was requested (it ends the leak wait)
         self._test = None
         self._stop = None              # the backend dict, pending until a test has ended with it
-        self._clock_whole = False      # the last `_device_time` read had no fractions
         self._unwatched = None         # the id of a test whose log is not read: it must not send input
         self._blind = False            # the last drain of a test could not watch: the next test is refused once
         self._leak = None              # the last test, kept for the leak wait of `end_run` (its stream is still open)
@@ -279,8 +281,7 @@ class Observer:
         device = self.device
         evidence = Evidence(device, self.policy, folder, keeper=keeper,
                             ui_dump=lambda: screens._read_dump(device, self.journal))
-        start = self._device_time()
-        whole = self._clock_whole
+        start, whole = self._clock_read()
         if start is None or (resume is not None and not self._resumable(resume[0], start)):
             resume = None  # no clock: no log to resume; a clock gone back or over the year: start at its own start
         stream = None
@@ -604,10 +605,11 @@ class Observer:
     @staticmethod
     def _resumable(resume_time, start):
         """A resume is used only when it is not after the start (a clock that went back would drop every new line) and
-        not a December time before a January start (how logcat dates an `MM-DD` time across the year is not proven)."""
-        if resume_time[:2] == "12" and start[:2] == "01":
-            return False
-        return detectors.elapsed(detectors.seconds(resume_time), detectors.seconds(start)) >= 0
+        less than half a year before it. The two times are compared as they are, with no wrap over the new year: a
+        resume across a year change is never used, because how logcat gives a year to an `MM-DD` time is unproven
+        (T7-18) and a stream begun in a year the device does not have would give no line at all."""
+        gap = detectors.seconds(start) - detectors.seconds(resume_time)
+        return 0 <= gap < detectors.YEAR_S / 2
 
     def _ends_the_gap(self, t, row):
         try:
@@ -804,14 +806,16 @@ class Observer:
         return t if t is not None and t.id == test_id else None
 
     def _device_time(self):
+        return self._clock_read()[0]
+
+    def _clock_read(self):
+        """`(time, whole)`: the device time as a log time (None when unreadable) and whether the clock had no fractions."""
         try:
             text = str(self.device.shell(DATE_COMMAND)).strip()
             found = _CLOCK.match(text)
-            self._clock_whole = bool(found) and found.group(2) in (None, "", "%N")
-            return _log_start(text)
+            return _log_start(text), bool(found) and found.group(2) in (None, "", "%N")
         except Exception:
-            self._clock_whole = False
-            return None
+            return None, False
 
     def _drop_test(self, keep=False):
         """End the running test's evidence and stream; with `keep` the stream stays open for the leak wait."""

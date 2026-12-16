@@ -959,6 +959,31 @@ class GapTest(unittest.TestCase):
         self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '01-01 00:00:02.000'")
         self.assertIsNone(r.observer._test.gap_until)
 
+    def test_a_resume_is_never_used_across_a_year_change_in_either_direction(self):
+        for last, start in (("01-02", "11-30"), ("02-20", "12-17"), ("01-05", "10-01"), ("12-30", "01-02")):
+            with self.subTest(last=last, start=start):
+                r = Rig(self)
+                r.start()
+                r.burst(1, ["%s 10:00:06.000 %5d %5d I App: tick" % (last, PID, PID)], now="10:00:07.000")
+                r.end()
+                r.device.answers[DATE_COMMAND] = "%s 10:00:08.000000000" % start
+                r.start("t2")
+                self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '%s 10:00:08.000'" % start)
+                self.assertIsNone(r.observer._test.gap_until)
+
+    def test_a_resume_at_the_start_or_the_day_before_is_used(self):
+        for last, start in (("12-16 10:00:05.000", "12-16 10:00:05"), ("12-15 23:59:58.000", "12-16 00:00:01"),
+                            ("12-31 23:59:58.000", "12-31 23:59:59")):
+            with self.subTest(last=last, start=start):
+                r = Rig(self)
+                r.start()
+                r.burst(1, ["%s %5d %5d I App: tick" % (last, PID, PID)], now="10:00:07.000")
+                r.end()
+                r.device.answers[DATE_COMMAND] = "%s.000000000" % start if "." not in start else start
+                r.start("t2")
+                self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '%s'" % last)
+                self.assertIsNotNone(r.observer._test.gap_until)
+
     def test_a_final_drain_that_failed_hands_nothing_on(self):
         r = Rig(self)
         r.start()
