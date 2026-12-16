@@ -320,7 +320,7 @@ class PrepareTest(unittest.TestCase):
             prepare.take_device(prepared, "run-mine", self.lock_folder)
         self.assertEqual(caught.exception.exit_code, 4)
         self.assertIsInstance(caught.exception, Refused)
-        self.assertIn("font", str(caught.exception))
+        self.assertIn("entries still in the journal: font", str(caught.exception))
         self.assertIn("strata restore", str(caught.exception))
         self.assertEqual(list(self.lock_folder.glob("*.lock")), [])  # the lock was let go
         DeviceLock(SERIAL, "run-next", self.lock_folder).acquire()  # and the next run may take it
@@ -351,6 +351,15 @@ class PrepareTest(unittest.TestCase):
             self.open(run=FakeRun(start_fails="error: token=abc123def"))
         self.assertNotIn("abc123def", str(caught.exception))
         self.assertIn("start-server", str(caught.exception))
+
+    def test_a_journal_save_that_fails_during_restore_comes_out_as_refused_and_frees_the_lock(self):
+        self.leftover_journal()
+        prepared = self.open()
+        with mock.patch.object(Journal, "save", side_effect=OSError("disk full")):
+            with self.assertRaises(Refused) as caught:
+                prepare.take_device(prepared, "run-mine", self.lock_folder)
+        self.assertNotIsInstance(caught.exception, OSError)
+        self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
 
     def test_the_lock_is_freed_when_restore_fails_for_any_other_reason(self):
         for error in (RuntimeError("boom"), KeyboardInterrupt()):

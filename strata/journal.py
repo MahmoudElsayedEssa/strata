@@ -1,4 +1,3 @@
-import errno
 import hashlib
 import json
 import os
@@ -89,6 +88,8 @@ class Journal:
             return []
         try:
             entries = json.loads(source.read_text(encoding="utf-8"))["entries"]
+            if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+                raise TypeError("entries is not a list of objects")
             for e in entries:
                 if not all(isinstance(e[name], str) for name in ("key", "read", "restore", "original")):
                     raise TypeError("an entry field is not text")
@@ -100,13 +101,17 @@ class Journal:
 
     @staticmethod
     def _exists(path: Path, own: bool = False) -> bool:
+        if not own:
+            try:  # an old raw serial is not always a valid file name (Windows): then there is no such file
+                return path.exists()
+            except (OSError, ValueError):
+                return False
         try:
-            return path.exists()
+            os.stat(path)  # not `Path.exists`: that swallows other errors on newer Pythons
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            return False
         except OSError as error:
-            if not own:  # an old raw serial is not always a valid file name (Windows): then there is no such file
-                return False
-            if error.errno in (errno.ENOENT, errno.ENOTDIR):
-                return False
             raise Refused("The journal file %s cannot be checked (%s: %s). It may hold changes still to be put back "
                           "on the device: make the folder readable, then try again."
                           % (path, type(error).__name__, error)) from error
@@ -178,7 +183,7 @@ class Journal:
 
     def restore(self) -> List[Problem]:
         self.device.shell(STOP_MONKEY)
-        problems = []
+        problems, failed = [], None
         for entry in reversed(list(self.entries)):
             self.device.shell(entry.restore.replace("{original}", entry.original))
             actual = self.device.shell(entry.read)
@@ -187,5 +192,15 @@ class Journal:
             else:
                 # Saved after each entry: a timeout later on leaves only the entries not yet put back.
                 self.entries = [e for e in self.entries if e is not entry]
+                try:
+                    self.save()
+                except OSError as error:  # the other entries still go back; the file is tried again below
+                    failed = error
+        if failed is not None:
+            try:
                 self.save()
+            except OSError as error:
+                raise Refused("The device was put back, but the journal file %s could not be updated (%s: %s). "
+                              "It may still list changes that are already undone; running `strata restore` again is "
+                              "harmless." % (self.file, type(error).__name__, error)) from error
         return problems

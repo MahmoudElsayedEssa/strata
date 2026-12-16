@@ -357,17 +357,77 @@ class JournalTest(unittest.TestCase):
 
     def test_a_journal_that_cannot_be_checked_is_refused_not_empty(self):
         path = self.folder / "phone-1.json"
-        real = Path.exists
+        real = os.stat
+
+        def stat(target, *args, **options):
+            if str(target) == str(path):
+                raise PermissionError(13, "Permission denied")
+            return real(target, *args, **options)
+
+        with mock.patch("os.stat", stat):
+            with self.assertRaises(Refused) as caught:
+                self.journal()
+        self.assertIn(str(path), str(caught.exception))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "folder modes are not enforced on Windows or for root")
+    def test_a_journal_folder_that_cannot_be_entered_is_refused_not_empty(self):
+        self.change(self.journal(), "font", FONT)
+        os.chmod(self.folder, 0)
+        self.addCleanup(os.chmod, self.folder, 0o700)
+        with self.assertRaises(Refused) as caught:
+            self.journal()
+        self.assertIn(str(self.folder / "phone-1.json"), str(caught.exception))
+
+    def test_an_old_raw_serial_file_that_cannot_be_checked_counts_as_no_file(self):
+        serial = "10.0.0.2:5555"
+        journal = self.journal(serial)
+        old, real = journal.old_file, Path.exists
 
         def exists(this, *args, **options):
-            if this == path:
+            if this == old:
                 raise PermissionError(13, "Permission denied")
             return real(this, *args, **options)
 
         with mock.patch.object(Path, "exists", exists):
-            with self.assertRaises(Refused) as caught:
-                self.journal()
-        self.assertIn(str(path), str(caught.exception))
+            self.assertEqual(self.journal(serial).pending(), [])
+
+    def test_entries_that_are_not_a_list_of_objects_are_refused_naming_the_file(self):
+        path = self.folder / "phone-1.json"
+        for text in ('{"entries": {}}', '{"entries": ""}', '{"entries": ["x"]}', '{"entries": [1]}'):
+            with self.subTest(text):
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(Refused) as caught:
+                    self.journal()
+                self.assertIn(str(path), str(caught.exception))
+
+    def test_a_save_that_fails_after_one_entry_does_not_stop_the_others_going_back(self):
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        real, calls = journal.save, []
+
+        def save():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            real()
+
+        journal.save = save
+        self.assertEqual(journal.restore(), [])
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual(self.device.settings["global wifi_on"], "1")
+        self.assertEqual(self.journal().pending(), [])
+
+    def test_a_save_that_keeps_failing_after_restore_is_refused_naming_the_file(self):
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        journal.save = mock.Mock(side_effect=OSError("disk full"))
+        with self.assertRaises(Refused) as caught:
+            journal.restore()
+        self.assertIn(str(journal.file), str(caught.exception))
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual([e.key for e in self.journal().pending()], ["font"])  # a later restore is harmless
 
     def test_a_timeout_on_the_second_restore_keeps_only_that_entry(self):
         from strata.adb import DeviceTimeout

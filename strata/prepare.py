@@ -240,7 +240,7 @@ def take_device(prepared: Prepared, run_id: str, lock_folder=LOCKS, alive=None) 
         lock.release()
         keys = ", ".join(problem.key for problem in problems)
         raise NotRestored(
-            "Changes from an earlier run are still on %s and could not be put back: %s. "
+            "Changes from an earlier run are still on %s and could not be put back; entries still in the journal: %s. "
             "Run `strata restore` (or put them back by hand) before the next run." % (prepared.serial, keys))
     return lock
 
