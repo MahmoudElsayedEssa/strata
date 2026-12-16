@@ -1500,7 +1500,6 @@ class LeakWaitTest(unittest.TestCase):
         self.assertEqual(r.observer.end_run(), [])
         self.assertEqual(r.time.now, before)
 
-
     def stop_pending(self, r):
         """A test that ended with a production line unanswered (the stop stays pending) while LeakCanary is analysing."""
         r.start()
@@ -1551,6 +1550,40 @@ class LeakWaitTest(unittest.TestCase):
         self.assertEqual(answers[0], stop)
         self.assertEqual([f["kind"] for f in r.observer.findings.all()], ["crash"])
         self.assertTrue(r.device.feeds[-1].stopped)
+
+    def two_crashes(self):
+        return crash("10:00:03.000", frame="com.etisalat.view.A.a(A.kt:1)") + crash("10:00:04.000", frame="com.etisalat.view.B.b(B.kt:2)")
+
+    def test_a_ctrl_c_while_the_findings_are_added_stops_the_adding_and_keeps_the_backend_dict(self):
+        r = Rig(self)
+        stop = self.stop_pending(r)
+        self.supply(r, self.two_crashes())
+        real = r.observer.findings.add
+        calls = []
+
+        def add(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real(*args, **kwargs)
+
+        with mock.patch.object(r.observer.findings, "add", add):
+            answers = r.observer.end_run()
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual(answers[0], stop)
+        self.assertEqual(len(r.events("finding")), 1)  # the first has its event; the loop stopped at the second
+        self.assertTrue(r.device.feeds[-1].stopped)
+
+    def test_a_ctrl_c_between_a_finding_and_its_event_still_gives_the_answer_and_the_event(self):
+        r = Rig(self)
+        stop = self.stop_pending(r)
+        self.supply(r, self.two_crashes())
+        with mock.patch.object(r.observer.findings, "is_new", side_effect=[KeyboardInterrupt, True]):
+            answers = r.observer.end_run()
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])  # the loop stopped after the first
+        self.assertEqual(answers[0], stop)
+        self.assertEqual([e["finding"] for e in r.events("finding")], [answers[1]["id"]])
+        self.assertEqual(len(r.observer.findings.all()), 1)
 
     def test_the_wait_ends_when_a_stop_is_requested(self):
         r = Rig(self)

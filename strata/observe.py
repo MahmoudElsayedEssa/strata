@@ -747,16 +747,37 @@ class Observer:
         except (Exception, KeyboardInterrupt) as error:
             self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         for detection in found:
+            finding, said, new = None, False, None
             try:
                 if detection.kind == "leak":
                     detection = dataclasses.replace(detection, approximate=True)
                 finding = self.findings.add(detection, t.id, t.burst, None, after=t.label)
+                new = self.findings.is_new(finding["id"])
                 answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
-                if self.findings.is_new(finding["id"]):
+                said = True
+                if new:
                     self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
                                signature=finding["signature"], frame=finding["frame"])
             except Exception as error:  # one detection that fails costs that detection
                 self._emit("strata-error", test=t.id, detail="leak finding: %s: %s" % (type(error).__name__, error))
+            except KeyboardInterrupt as error:  # a finding that was added is still answered and said; the loop ends
+                if finding is not None:
+                    self._finish_late(t, finding, answers, said, new)
+                self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+                break
+
+    def _finish_late(self, t, finding, answers, said, new):
+        """After a Ctrl-C between `findings.add` and its event: give the finding its answer and its event."""
+        try:
+            if new is None:
+                new = self.findings.is_new(finding["id"])
+            if not said:
+                answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
+            if new:
+                self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
+                           signature=finding["signature"], frame=finding["frame"])
+        except (Exception, KeyboardInterrupt):
+            pass
 
     def _emit(self, event, **fields):
         try:
