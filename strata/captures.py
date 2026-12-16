@@ -38,7 +38,7 @@ class CapturePolicy:
         """(b) Never take a capture while a listed screen is in front."""
         if self.captures_off:
             return False
-        if self.no_capture_screens and not activity:
+        if self.no_capture_screens and not (activity and activity.strip()):
             return False
         return not any(_matches(e, activity, screen_id) for e in self.no_capture_screens)
 
@@ -67,8 +67,22 @@ def notes_before_run(recipes, captures_off):
     return notes
 
 
-def make_private_folder(path):
-    """Create the folder readable by its owner only, where the system allows it."""
+def _tighten(folder):
+    """Make an existing folder owner-only, if the user owns it; never fail the run."""
+    try:
+        info = os.stat(folder)
+        if hasattr(os, "getuid") and info.st_uid != os.getuid():
+            return
+        os.chmod(folder, 0o700)
+    except OSError:
+        pass
+
+
+def make_private_folder(path, root=None):
+    """Create the folder readable by its owner only, where the system allows it.
+
+    With `root`, an existing folder from `root` down to `path` is tightened too;
+    folders above `root` are never touched."""
     missing = []
     folder = os.path.abspath(path)
     while not os.path.isdir(folder):
@@ -88,4 +102,20 @@ def make_private_folder(path):
             os.chmod(made, 0o700)
     except OSError:
         pass
+    if root is not None:
+        top = os.path.abspath(root)
+        walk = os.path.abspath(path)
+        inside = []
+        while walk != top:
+            parent = os.path.dirname(walk)
+            if parent == walk:
+                inside = []
+                break
+            inside.append(walk)
+            walk = parent
+        else:
+            inside.append(top)
+        for existing in inside:
+            if existing not in created:
+                _tighten(existing)
     return path

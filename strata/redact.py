@@ -14,25 +14,34 @@ SYSTEM_TAGS = ("ActivityTaskManager", "ActivityManager", "AndroidRuntime")
 _LINE = re.compile(
     r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(?P<pid>\d+)\s+\d+\s+[VDIWEF]\s+(?P<tag>\S+?)\s*:\s?(?P<msg>.*)$")
 
-_COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookie[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
+_COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
+_DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
 _REPLACED_WHOLE = [
     re.compile(r"Bearer\s+[\w\-.~+/=]{6,}", re.I),
-    re.compile(r"eyJ[\w\-]{5,}\.[\w\-]{5,}\.[\w\-]*"),
+    re.compile(r"(?<![\w\-])eyJ[\w\-]{5,}\.[\w\-]{5,}\.[\w\-]*"),
     re.compile(r"\+\d[\d \-]{8,14}\d"),
     re.compile(r"(?<!\d)00\d{10,13}(?!\d)"),
     re.compile(r"(?<!\d)0\d{2,3}[ -]\d{3,4}[ -]\d{4}(?!\d)"),
     re.compile(r"(?<!\d)0\d{9,10}(?!\d)"),
     re.compile(r"(?<!\d)(?:20)?1[0125]\d{8}(?!\d)"),
 ]
+_KEY_NAME = (r"(?:\b\w*(?:token|api[_-]?key|password|passwd|pwd|secret(?:[_-]?key)?|private[_-]?key|"
+             r"authorization|session[_-]?id|jsessionid)|\bsid|\bpass)")
+# the key, its (possibly escaped) closing quote, the separator
+_KEY_SEP = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=][ \t]*"
+# a value in quotes, escaped quotes included: everything up to the matching quote
+_QUOTED_VALUE = re.compile(
+    r"(?P<key>" + _KEY_SEP + r"(?P<q>\\?[\"']))(?P<val>[^\n]*?)(?=(?P=q))", re.I)
 _KEY_THEN_VALUE = re.compile(
-    r"(?P<key>(?:\b\w*(?:token|api[_-]?key|password|passwd|secret|authorization|"
-    r"session[_-]?id|jsessionid)|\bsid)"
-    r"[\"']?[ \t]*[:=][ \t]*[\[(]?[\"']?(?:(?:Bearer|Basic|Token)[ \t]+)?)[^\s\"'&,;})\]]+", re.I)
+    r"(?P<key>" + _KEY_SEP + r"[\[(]?[ \t]*(?:\\?[\"'])?(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)"
+    r"[^\s\"'&,;})\]\\]+", re.I)
 
 
 def redact(text, extra_patterns=()):
     """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
     out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
+    out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
+    out = _QUOTED_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
     out = _KEY_THEN_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
     for pattern in _REPLACED_WHOLE:
         out = pattern.sub(REDACTED, out)
@@ -64,8 +73,8 @@ def keep_line(line, app_pids, package):
     return m.group("tag") in SYSTEM_TAGS and _package_in(m.group("msg"), package)
 
 
-def _is_http_tag(tag):
-    return any(t in tag.lower() for t in HTTP_TAGS)
+def _is_http_tag(tag, http_tags=HTTP_TAGS):
+    return any(t.lower() in tag.lower() for t in http_tags)
 
 
 def reduce_http(line, patterns):
@@ -80,7 +89,7 @@ def reduce_http(line, patterns):
     if not found:
         return None
     groups = found.groupdict()
-    url = re.match(r"(?:\w+://)?(?:[^/?#@]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
+    url = re.match(r"(?:\w+://)?(?:[^/?#]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
                    groups["url"])
     if not url:
         return None
@@ -109,13 +118,13 @@ def format_http(reduced):
     return text
 
 
-def evidence_line(line, app_pids, package, patterns, extra_patterns=()):
+def evidence_line(line, app_pids, package, patterns, extra_patterns=(), http_tags=HTTP_TAGS):
     """What may be stored for one log line: reduced HTTP, redacted text, or None."""
     if not keep_line(line, app_pids, package):
         return None
     reduced = reduce_http(line, patterns)
     if reduced:
         return redact(format_http(reduced), extra_patterns)
-    if _is_http_tag(_parse(line).group("tag")):
+    if _is_http_tag(_parse(line).group("tag"), http_tags):
         return None
     return redact(line, extra_patterns)

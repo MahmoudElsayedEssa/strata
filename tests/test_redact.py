@@ -1,3 +1,4 @@
+import inspect
 import unittest
 from pathlib import Path
 
@@ -190,6 +191,85 @@ class RedactTest(unittest.TestCase):
             PATTERNS)
         self.assertEqual(got["host"], "h.example.com")
         self.assertEqual(got["path"], "/?next")
+
+
+    def test_escaped_json_keys_are_redacted(self):
+        value = "abc" + "123xyz"
+        for text in ('{\\"token\\":\\"' + value + '\\"}',
+                     'body={\\"access_token\\": \\"' + value + '\\", \\"n\\": 1}'):
+            out = redact.redact(text)
+            self.assertNotIn(value, out, text)
+            self.assertIn("<redacted>", out, text)
+
+    def test_more_secret_key_names_are_redacted(self):
+        value = "v4lue" + "9876"
+        for text in ("secret_key=" + value, "privateKey: " + value, "pwd=" + value, "pass=" + value,
+                     "SECRET-KEY=" + value, "private_key=" + value):
+            out = redact.redact(text)
+            self.assertNotIn(value, out, text)
+            self.assertIn("<redacted>", out, text)
+        for text in ("passenger=x", "compass=y"):
+            self.assertEqual(redact.redact(text), text)
+
+    def test_quoted_value_with_spaces_is_redacted_whole(self):
+        out = redact.redact('login password: "my long pass" done')
+        for word in ("my", "long", "pass\""):
+            self.assertNotIn(word, out.replace("password", ""), out)
+        self.assertIn("<redacted>", out)
+        self.assertIn("done", out)
+        out = redact.redact("secret='two words' ok")
+        self.assertNotIn("two", out)
+        self.assertNotIn("words", out)
+
+    def test_cookies_header_is_redacted(self):
+        out = redact.redact("cookies: a=1; b=2")
+        self.assertNotIn("a=1", out)
+        self.assertNotIn("b=2", out)
+        self.assertIn("<redacted>", out)
+
+    def test_digest_credentials_are_redacted(self):
+        text = 'Authorization: Digest username="u1", realm="r", nonce="n1", response="ab12"'
+        out = redact.redact(text)
+        for part in ("u1", "n1", "ab12"):
+            self.assertNotIn(part, out)
+
+    def test_bracketed_basic_with_a_space_is_redacted(self):
+        value = "dXNlcjpw" + "YXNz"
+        for text in ('Authorization: [ "Basic ' + value + '" ]',
+                     '{Authorization=[ Basic ' + value + ' ]}'):
+            out = redact.redact(text)
+            self.assertNotIn(value, out, text)
+            self.assertIn("<redacted>", out, text)
+
+    def test_user_info_with_at_sign_in_password_is_stripped(self):
+        got = redact.reduce_http(
+            line(23414, "okhttp.OkHttpClient", "--> GET https://user:p@ss@host.example.test/a http/1.1"),
+            PATTERNS)
+        self.assertEqual(got["host"], "host.example.test")
+        self.assertEqual(got["path"], "/a")
+        text = redact.format_http(got)
+        self.assertNotIn("user", text)
+        self.assertNotIn("ss@", text)
+
+    def test_jwt_is_replaced_whole_and_only_as_a_token(self):
+        sig = "c2ln-bat_ure9"
+        jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0In0" + "." + sig
+        for before in ("=", ": ", '"', "'"):
+            out = redact.redact("x" + before + jwt + " end")
+            self.assertNotIn("bat_ure9", out, before)
+            self.assertNotIn("c2ln", out, before)
+            self.assertIn("<redacted>", out, before)
+        middle = "word" + "eyJ" + "hbGci.abcdefg.hijklmn"
+        self.assertEqual(redact.redact("see " + middle + " ok"), "see " + middle + " ok")
+
+    def test_http_tags_come_from_the_caller(self):
+        header = line(23414, "MyHttp", "Content-Type: application/json; token=" + "q" * 10)
+        self.assertIsNone(redact.evidence_line(header, {23414}, PKG, PATTERNS, http_tags=("myhttp",)))
+        got = redact.evidence_line(header, {23414}, PKG, PATTERNS)
+        self.assertIsNotNone(got)
+        self.assertNotIn("q" * 10, got)
+        self.assertEqual(
+            inspect.signature(redact.evidence_line).parameters["http_tags"].default, redact.HTTP_TAGS)
 
 
 if __name__ == "__main__":
