@@ -1,0 +1,196 @@
+"""HTTP errors, loops and the app's own network figures (FR-DT7, FR-M5).
+
+The profile's patterns read the app's request, response and failed-call log lines. The
+tracker is fed the lines of one test (the caller gives them, or gives `start` and `end`
+device times and the tracker drops the others). Latency is the app's own figure from its
+response line; with no duration in the line it is "not available", never zero.
+"""
+import re
+from collections import deque
+from typing import Dict, List
+
+from . import detectors
+from .detectors import Detection
+
+DEFAULT_FAILED = r"^<-- HTTP FAILED: (?P<error>.+)$"
+LOOP_COUNT = 8
+LOOP_SECONDS = 10
+SLOWEST = 5
+MAX_PENDING = 200
+LATENCY_NOTE = "latency not available: the app's response lines carry no duration"
+
+_SCHEME_HOST = re.compile(r"^[A-Za-z][\w+.-]*://(?:[^/?#@]*@)?(?P<host>[^/:?#]*)(?::\d+)?")
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_LONG_HEX = re.compile(r"^(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}$")
+
+
+def _host(url):
+    found = _SCHEME_HOST.match(url or "")
+    return found.group("host") if found else ""
+
+
+def _path_and_query(url):
+    """Path with id-like parts replaced and the names (not the values) of the query."""
+    text = _SCHEME_HOST.sub("", url or "", count=1).split("#", 1)[0]
+    path, _, query = text.partition("?")
+    parts = []
+    for part in path.split("/"):
+        if part.isdigit() or _UUID.match(part) or _LONG_HEX.match(part):
+            part = "{id}"
+        parts.append(part)
+    path = "/".join(parts) or "/"
+    if not path.startswith("/"):
+        path = "/" + path
+    names = []
+    for item in query.split("&"):
+        name = item.split("=", 1)[0] if "=" in item else ""
+        if name and name not in names:
+            names.append(name)
+    return path + ("?" + "&".join(names) if names else "")
+
+
+def endpoint(method, path):
+    """`METHOD /path` with numbers, long hex and UUIDs as `{id}` and the query reduced to its names.
+
+    `path` may also be a whole address; the host is dropped."""
+    return "%s %s" % ((method or "?").upper(), _path_and_query(path))
+
+
+def _percentile(values, percent):
+    """Nearest rank: the smallest value with at least `percent` per cent of the figures at or below it."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = -(-len(ordered) * percent // 100)
+    return ordered[max(rank, 1) - 1]
+
+
+class HttpTracker:
+    def __init__(self, patterns, loop_count=LOOP_COUNT, loop_seconds=LOOP_SECONDS, start=None, end=None):
+        self._request = re.compile(patterns["request"])
+        self._response = re.compile(patterns["response"])
+        self._failed = re.compile(patterns.get("failed") or DEFAULT_FAILED)
+        self.loop_count = loop_count
+        self.loop_seconds = loop_seconds
+        self._start = detectors.seconds(start) if start else None
+        self._end = detectors.seconds(end) if end else None
+        self._pending = []  # unanswered requests, oldest first
+        self._windows = {}  # endpoint -> deque of (seconds, time text)
+        self._looping = set()
+        self._stats = {}
+        self._durations = {}
+        self._requests = self._errors = self._loops = 0
+
+    def feed(self, line) -> List[Detection]:
+        parsed = detectors.parse_line(line)
+        if not parsed or not self._in_test(parsed.time):
+            return []
+        msg = parsed.msg.strip()
+        found = self._failed.search(msg)
+        if found:
+            return self._on_failed(parsed, found.groupdict().get("error") or "")
+        found = self._request.search(msg)
+        if found:
+            return self._on_request(parsed, found.groupdict())
+        found = self._response.search(msg)
+        if found:
+            return self._on_response(parsed, found.groupdict())
+        return []
+
+    def _in_test(self, time):
+        now = detectors.seconds(time)
+        if self._start is not None and detectors.elapsed(self._start, now) < 0:
+            return False
+        return self._end is None or detectors.elapsed(self._end, now) <= 0
+
+    def _entry(self, name):
+        return self._stats.setdefault(name, {"requests": 0, "errors": 0, "loops": 0})
+
+    def _on_request(self, line, groups):
+        method = (groups.get("method") or "?").upper()
+        url = groups.get("url") or ""
+        name = endpoint(method, url)
+        self._requests += 1
+        self._entry(name)["requests"] += 1
+        self._pending.append({"tid": line.tid, "name": name, "key": _path_and_query(url), "host": _host(url)})
+        del self._pending[:-MAX_PENDING]
+        return self._loop_check(line, name)
+
+    def _loop_check(self, line, name):
+        window = self._windows.setdefault(name, deque())
+        now = detectors.seconds(line.time)
+        window.append((now, line.time))
+        while detectors.elapsed(window[0][0], now) > self.loop_seconds + 1e-6:
+            window.popleft()
+        if len(window) <= self.loop_count:
+            self._looping.discard(name)
+            return []
+        if name in self._looping:
+            return []
+        self._looping.add(name)
+        self._loops += 1
+        self._entry(name)["loops"] += 1
+        span = detectors.elapsed(window[0][0], now)
+        detail = "%d requests in %.1f s (more than %d in %d s)" % (len(window), span, self.loop_count, self.loop_seconds)
+        return [Detection("http-loop", name, name, [detail], window[0][1], line.pid, detail)]
+
+    def _take(self, tid, key=None):
+        """The unanswered request this line belongs to: same thread first, then (for an address) any thread."""
+        for index in range(len(self._pending) - 1, -1, -1):
+            item = self._pending[index]
+            if item["tid"] == tid and (key is None or item["key"] == key):
+                return self._pending.pop(index)
+        if key is not None:
+            for index, item in enumerate(self._pending):
+                if item["key"] == key:
+                    return self._pending.pop(index)
+        return None
+
+    def _on_response(self, line, groups):
+        try:
+            status = int(groups.get("status"))
+        except (TypeError, ValueError):
+            return []
+        url = groups.get("url") or ""
+        pending = self._take(line.tid, _path_and_query(url))
+        name = pending["name"] if pending else endpoint("?", url)
+        ms = groups.get("ms")
+        if ms is not None and str(ms).isdigit():
+            self._durations.setdefault(name, []).append(int(ms))
+        if status < 400:
+            return []
+        self._errors += 1
+        self._entry(name)["errors"] += 1
+        host = pending["host"] if pending else _host(url)
+        text = "%s -> %d" % (name, status) + (" (%sms)" % ms if ms else "")
+        detail = "HTTP %d" % status + (" from " + host if host else "")
+        return [Detection("http-error", "%s %d" % (name, status), name, [text], line.time, line.pid, detail)]
+
+    def _on_failed(self, line, error):
+        pending = self._take(line.tid)
+        self._errors += 1
+        if not pending:
+            detail = "request failed: " + error
+            return [Detection("http-error", "unknown failed", "", [detail], line.time, line.pid, detail)]
+        name = pending["name"]
+        self._entry(name)["errors"] += 1
+        detail = "request failed: " + error
+        return [Detection("http-error", name + " failed", name, ["%s -> failed: %s" % (name, error)],
+                          line.time, line.pid, detail)]
+
+    def stats(self) -> Dict:
+        """The `metrics.http` block of docs/schema.md, with `timed`, `loops` and `endpoints` (per endpoint)."""
+        every = [ms for values in self._durations.values() for ms in values]
+        slowest = sorted(({"endpoint": name, "p90Ms": _percentile(values, 90)} for name, values in self._durations.items()),
+                         key=lambda item: (-item["p90Ms"], item["endpoint"]))[:SLOWEST]
+        return {
+            "requests": self._requests,
+            "errors": self._errors,
+            "loops": self._loops,
+            "timed": len(every),
+            "latencyP50Ms": _percentile(every, 50),
+            "latencyP90Ms": _percentile(every, 90),
+            "slowest": slowest,
+            "latencyNote": None if every else LATENCY_NOTE,
+            "endpoints": {name: dict(values) for name, values in self._stats.items()},
+        }
