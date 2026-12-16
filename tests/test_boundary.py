@@ -161,15 +161,19 @@ class BoundaryTest(unittest.TestCase):
         self.assertNotIn(LOCK, self.device.log)
 
     def test_blocked_screen_is_left_with_back(self):
-        # FR-S9
+        # FR-S9, review R12: the blocked screen was the screen at this boundary, so a stay asks for a reopen
         self.front("pin")
-        self.device.on(BACK, lambda: self.front("usage"))
+        self.device.on(BACK, lambda: self.front("main"))
         result = self.boundary(stay=False).check(1)
         self.assertTrue(result["back"])
         self.assertEqual(result["blocked"], "com.etisalat.view.pin.PinEntryActivity")
         self.assertIn(BACK, self.device.log)
         self.assertFalse(result["reopen"])
-        self.assertTrue(self.boundary(stay=True).check(2)["reopen"])  # it is not the screen under test either
+        self.front("pin")
+        result = self.boundary(stay=True).check(2)
+        self.assertTrue(result["back"])
+        self.assertEqual(result["blocked"], "com.etisalat.view.pin.PinEntryActivity")
+        self.assertTrue(result["reopen"])
         self.front("usage")
         self.device.log.clear()
         result = self.boundary(stay=False).check(3)

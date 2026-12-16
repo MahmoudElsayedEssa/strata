@@ -21,6 +21,8 @@ def answer(*values):
 
 
 BEFORE = ["1", "1", "0", "0", "1", "128", "0"]
+AIRPLANE_BASELINE = ["1", "1", "0", "1", "1", "128", "0"]
+AIRPLANE_ON = ["0", "1", "1", "0", "1", "128", "0"]
 
 
 class GuardTest(unittest.TestCase):
@@ -139,8 +141,8 @@ class GuardTest(unittest.TestCase):
                 self.assertEqual(device.log[2], command)
                 self.assertEqual(escapes, [{"setting": "global zen_mode", "before": start, "after": other, "putBack": True}])
 
-    def test_a_put_back_that_does_not_take_is_reported_once_and_accepted(self):
-        # review R2: no second command, no second report; the value now seen is the new baseline, with a note
+    def test_a_put_back_that_does_not_take_is_reported_once_and_then_held(self):
+        # review R2, R10: no second command, no second report; the baseline is kept and the value seen is held
         self.guard.baseline()
         self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
         self.assertEqual(len(self.guard.check()), 1)
@@ -151,6 +153,148 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.guard.check(), [])
         self.assertEqual(self.device.log, [COMMAND])
         self.assertEqual(self.guard.take_notes(), [])
+        self.device.answers[COMMAND] = fixture("guard-before.txt")
+        self.device.log.clear()
+        self.assertEqual(self.guard.check(), [])
+        self.assertEqual(self.device.log, [COMMAND])
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        self.device.log.clear()
+        self.assertEqual(self.guard.check(), [{"setting": "global wifi_on", "before": "1", "after": "0", "putBack": False}])
+        self.assertIn("svc wifi enable", self.device.log)
+
+    def test_a_put_back_that_took_late_is_not_undone_at_the_next_check(self):
+        # review R10: the radio came up after the read-back; Strata must not turn it off again
+        self.guard.baseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        self.assertFalse(self.guard.check()[0]["putBack"])
+        self.device.answers[COMMAND] = fixture("guard-before.txt")
+        self.device.log.clear()
+        self.assertEqual(self.guard.check(), [])
+        self.assertEqual(self.device.log, [COMMAND])
+
+    def test_a_read_back_that_timed_out_keeps_the_baseline(self):
+        # review R10: after an unknown read-back the baseline stays the device's own value
+        for name, later in (("radio came up", "guard-before.txt"), ("still off", "guard-wifi-off.txt")):
+            with self.subTest(name):
+                device = FakeDevice(answers={COMMAND: fixture("guard-before.txt")})
+                guard = Guard(device, sleep=lambda seconds: None)
+                guard.baseline()
+                device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+                calls = []
+
+                def second_read_hangs():
+                    calls.append(1)
+                    if len(calls) == 2:
+                        raise DeviceTimeout("settings")
+                device.on(COMMAND, second_read_hangs)
+                escapes = guard.check()
+                self.assertEqual(escapes, [{"setting": "global wifi_on", "before": "1", "after": "0", "putBack": False}])
+                device.answers[COMMAND] = fixture(later)
+                device.log.clear()
+                self.assertEqual(guard.check(), [])
+                self.assertEqual(device.log, [COMMAND])
+
+    def test_a_held_setting_that_changes_to_a_third_value_is_a_new_escape(self):
+        # review R10
+        device = FakeDevice(answers={COMMAND: answer(*BEFORE)})
+        guard = Guard(device, sleep=lambda seconds: None)
+        guard.baseline()
+        device.answers[COMMAND] = answer(*BEFORE[:6], "2")
+        self.assertEqual(guard.check(), [{"setting": "global zen_mode", "before": "0", "after": "2", "putBack": False}])
+        device.log.clear()
+        self.assertEqual(guard.check(), [])
+        self.assertEqual(device.log, [COMMAND])
+        device.answers[COMMAND] = answer(*BEFORE[:6], "3")
+        device.log.clear()
+        self.assertEqual(guard.check(), [{"setting": "global zen_mode", "before": "0", "after": "3", "putBack": False}])
+        self.assertIn("cmd notification set_dnd off", device.log)
+
+    def test_rebaseline_drops_held_settings(self):
+        # review R10
+        self.guard.baseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        self.assertFalse(self.guard.check()[0]["putBack"])
+        self.device.answers[COMMAND] = fixture("guard-before.txt")
+        self.guard.rebaseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        self.device.log.clear()
+        self.assertEqual(len(self.guard.check()), 1)
+        self.assertIn("svc wifi enable", self.device.log)
+
+    def airplane_guard(self):
+        device = FakeDevice(answers={COMMAND: answer(*AIRPLANE_BASELINE)})
+        guard = Guard(device, sleep=lambda seconds: None)
+        guard.baseline()
+        device.answers[COMMAND] = answer(*AIRPLANE_ON)
+        return device, guard
+
+    def test_airplane_put_back_that_did_not_take_reports_only_airplane_mode(self):
+        # review R11: radios are off because airplane mode is on; they are not escapes and get no command
+        device, guard = self.airplane_guard()
+        device.log.clear()
+        self.assertEqual(guard.check(), [{"setting": "global airplane_mode_on", "before": "0", "after": "1", "putBack": False}])
+        self.assertEqual(device.log, [COMMAND, "cmd connectivity airplane-mode disable", COMMAND])
+        device.log.clear()
+        self.assertEqual(guard.check(), [])
+        self.assertEqual(device.log, [COMMAND])
+        device.answers[COMMAND] = answer(*AIRPLANE_BASELINE)
+        device.log.clear()
+        self.assertEqual(guard.check(), [])
+        self.assertEqual(device.log, [COMMAND])
+
+    def test_airplane_read_back_timeout_reports_only_airplane_mode(self):
+        # review R11
+        device, guard = self.airplane_guard()
+        calls = []
+
+        def second_read_hangs():
+            calls.append(1)
+            if len(calls) == 2:
+                raise DeviceTimeout("settings")
+        device.on(COMMAND, second_read_hangs)
+        escapes = guard.check()
+        self.assertEqual(escapes, [{"setting": "global airplane_mode_on", "before": "0", "after": "1", "putBack": False}])
+        self.assertFalse([line for line in device.log if line.startswith("svc")])
+        device.log.clear()
+        self.assertEqual(guard.check(), [])
+        self.assertEqual(device.log, [COMMAND])
+
+    def test_radios_are_judged_once_airplane_mode_is_back(self):
+        # review R11
+        device, guard = self.airplane_guard()
+        guard.check()
+        device.answers[COMMAND] = answer("0", "1", "0", "1", "1", "128", "0")
+        device.on("svc wifi enable", lambda: device.answers.update({COMMAND: answer(*AIRPLANE_BASELINE)}))
+        self.assertEqual(guard.check(), [{"setting": "global wifi_on", "before": "1", "after": "0", "putBack": True}])
+
+    def test_other_settings_are_put_back_while_airplane_mode_is_not_back(self):
+        # review R11
+        device, guard = self.airplane_guard()
+        device.answers[COMMAND] = answer("0", "0", "1", "0", "1", "200", "0")
+        device.on("settings put system screen_brightness 128",
+                  lambda: device.answers.update({COMMAND: answer("0", "0", "1", "0", "1", "128", "0")}))
+        device.log.clear()
+        escapes = guard.check()
+        self.assertEqual([(e["setting"], e["putBack"]) for e in escapes],
+                         [("global airplane_mode_on", False), ("system screen_brightness", True)])
+        self.assertEqual(device.log, [COMMAND, "cmd connectivity airplane-mode disable", COMMAND,
+                                      "settings put system screen_brightness 128", COMMAND])
+
+    def test_a_put_back_command_that_timed_out_but_took_counts_as_put_back(self):
+        # review R13: the read-back is the proof
+        self.guard.baseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+
+        def took_then_hangs():
+            self.device.answers[COMMAND] = fixture("guard-before.txt")
+            raise DeviceTimeout("svc wifi enable")
+        self.device.on("svc wifi enable", took_then_hangs)
+        escapes = self.guard.check()
+        self.assertEqual(escapes, [{"setting": "global wifi_on", "before": "1", "after": "0", "putBack": True}])
+        notes = self.guard.take_notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("did not answer", notes[0])
+        self.assertNotIn("could not be put back", notes[0])
 
     def test_the_read_back_waits_a_settle_time_after_the_put_back(self):
         # review R3: svc and airplane-mode answer before they have finished
