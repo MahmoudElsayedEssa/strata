@@ -110,12 +110,19 @@ def run_plan(session, tests, backend_class, acknowledged=False, skip_refused=Fal
     """Run the plan; always restore the device and end the log. `Refused` comes before any device call."""
     if run_test is None:
         from strata.bursts import run_test
+    if not tests:
+        raise Refused("The plan has no tests; give a screen and a recipe, a plan file or a replay with tests.")
     ids = [t["id"] for t in tests]
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
         raise Refused("Two tests in the plan have the same id (%s); every test needs its own." % ", ".join(map(str, repeated)))
     to_run, refused = rules.allowed(_items(tests), backend_class, acknowledged, skip_refused)
-    ready.refuse_if_locked(session.device)
+    try:
+        ready.refuse_if_locked(session.device)
+    except Refused:
+        raise
+    except (Exception, KeyboardInterrupt) as error:  # nothing has been sent yet: a refusal, exit code 2
+        raise Refused("Reading the lock state failed (%s: %s); nothing was started." % (type(error).__name__, error))
     return _Run(session, tests, [item["test"] for item in to_run], [(item["test"], why) for item, why in refused],
                 max_minutes, run_id, run_test).go()
 
@@ -133,16 +140,17 @@ class _Run:
         self.problems = []  # restore problems after single tests, each with its test id
         self.log_problem = None
         self.restore_raised = False
+        self.closing = self.quiet = False  # closing: `_finish` runs; quiet: the log is given up (a stop at once)
         self.began = session.clock()
 
     def go(self):
         session = self.session
         try:
             self._emit("run-started", runId=self.run_id, tests=len(self.tests))
+            for test, why in self.refused:  # their result is final: it comes before anything touches the device
+                self._not_run(test, why)
             self.boot_id = self._read_boot() or ""
             ready.keep_screen_on(session.journal)
-            for test, why in self.refused:
-                self._not_run(test, why)
             self._loop()
         except KeyboardInterrupt:  # a second stop request: the summary is still returned
             self.at_once = self.stopped = True
@@ -223,6 +231,7 @@ class _Run:
         except Exception as error:
             detail = f"{type(error).__name__}: {error}"
             result = blank_result(test, "error", f"Strata error: {detail}", confirmed=None)
+            self.results[test["id"]] = result  # before any emit: a log that fails cannot lose it
             self._strata_error(test["id"], detail)
             self._emit("test-ended", test=test["id"], state=result["state"], reason=result["reason"])
         self.results[test["id"]] = result
@@ -231,6 +240,7 @@ class _Run:
     def _stopped_at_once(self, test):
         result = blank_result(test, "aborted", "stopped at once", confirmed=None)
         result["signal"] = "stopped"
+        self.results[test["id"]] = result
         self._emit("test-ended", test=test["id"], state=result["state"], reason=result["reason"])
         return result
 
@@ -370,8 +380,14 @@ class _Run:
 
     def _emit(self, kind, **fields):
         """Write one event; a log that cannot be written (full disk) is noted once and never stops the run."""
+        if self.quiet:
+            return
         try:
             self.session.runlog.emit(kind, **fields)
+        except KeyboardInterrupt:
+            if not self.closing:
+                raise
+            self.quiet = True  # a stop at once while closing: no more log lines, the summary is still returned
         except Exception as error:
             if self.log_problem is None:
                 self.log_problem = {"key": "run log", "expected": "written", "actual": f"{type(error).__name__}: {error}"}
@@ -392,6 +408,7 @@ class _Run:
     def _finish(self):
         """Put the device back first, then write what is left to write; nothing here may raise."""
         session = self.session
+        self.closing = True
         try:
             final = self._restore()
             try:
@@ -407,7 +424,7 @@ class _Run:
             if test["id"] != self.last_test:
                 self._not_run(test, self.rest_reason or NOT_RUN_FAILED)
             elif self.at_once:  # the test running when the stop came; its own handler did not finish
-                self.results[test["id"]] = self._stopped_at_once(test)
+                self._stopped_at_once(test)
             else:
                 reason = "Strata error: " + (self.reason or "Strata failed")
                 self.results[test["id"]] = blank_result(test, "error", reason, confirmed=None)

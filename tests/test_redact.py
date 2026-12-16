@@ -315,6 +315,33 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(
             inspect.signature(redact.evidence_line).parameters["http_tags"].default, redact.HTTP_TAGS)
 
+    def test_device_paths_under_the_app_folder_are_masked(self):
+        roots = ["/data/user/0/com.etisalat/", "/data/data/com.etisalat/", "/data/user_de/10/com.etisalat/",
+                 "/storage/emulated/0/", "/sdcard/"]
+        for root in roots:
+            with self.subTest(root=root):
+                text = "open failed: %scache/user_201234.json (No such file)" % root
+                got = redact.redact(text)
+                self.assertIn(root + "<path>", got)
+                self.assertNotIn("user_201234", got)
+                self.assertNotIn("cache", got)
+                self.assertTrue(got.endswith(" (No such file)"))
+        got = redact.redact("path=/data/user/0/com.etisalat/files/Ahmed Salem/a.txt")
+        self.assertNotIn("files", got)
+
+    def test_system_and_install_paths_are_left_alone(self):
+        for text in ("#00 pc 0001 /system/lib64/libc.so (abort+168)",
+                     "#01 pc 0002 /data/app/~~x==/com.x-1/lib/arm64/libfoo.so"):
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), text)
+
+    def test_a_path_in_an_evidence_line_is_masked(self):
+        got = redact.evidence_line(
+            line(23414, "App", "read /data/user/0/%s/cache/a.json failed" % PKG), {23414}, PKG, PATTERNS)
+        self.assertIn("/data/user/0/%s/<path>" % PKG, got)
+        self.assertNotIn("a.json", got)
+        self.assertTrue(got.endswith(" failed"))
+
 
 if __name__ == "__main__":
     unittest.main()
