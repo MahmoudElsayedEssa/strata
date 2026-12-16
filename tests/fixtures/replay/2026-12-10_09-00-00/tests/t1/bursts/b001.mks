@@ -1,0 +1,8 @@
+type= raw events
+count= 1
+speed= 1.0
+start data >>
+RunCmd(log -t STRATA t1b1e1)
+Tap(540,1200)
+Drag(540,1600,540,800,20)
+DispatchPress(KEYCODE_BACK)

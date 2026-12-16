@@ -1,0 +1,7 @@
+type= raw events
+count= 1
+speed= 1.0
+start data >>
+RunCmd(log -t STRATA t1b2e1)
+Tap(300,900)
+Tap(300,900)

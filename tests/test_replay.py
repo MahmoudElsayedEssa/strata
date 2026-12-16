@@ -1,0 +1,608 @@
+"""Replay: find the test, check its files, build the test to run, class and count the result (FR-F3, F6, C7)."""
+import copy
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from strata import backend, device, events, replay, runfolder
+from strata.errors import Refused
+from strata.profile import load_catalogue, load_profile
+
+ROOT = Path(__file__).resolve().parent.parent
+SAMPLE = ROOT / "tests" / "fixtures" / "profiles" / "sample"
+FIXTURE = ROOT / "tests" / "fixtures" / "replay"
+RUN_ID = "run-20261210-090000"
+ENVIRONMENT = {"rotation": 0, "fontScale": 1.0, "darkMode": False, "language": "en", "navigation": "gesture"}
+HEADER = events.HEADER
+NO_TAP_MIX = {"scroll": 80, "back": 20}  # what a recipe with noTap true may weigh
+
+
+class ReplayCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.catalogue = load_catalogue(load_profile(str(SAMPLE)))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root = self.tmp / "strata-runs"
+        shutil.copytree(FIXTURE, self.root)
+        self.run_folder = self.root / "2026-12-10_09-00-00"
+
+    def load(self, target):
+        return replay.load(self.root, target, RUN_ID)
+
+    def edit_manifest(self, test_id, change):
+        path = self.run_folder / "tests" / test_id / "manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def results(self):
+        return json.loads((self.run_folder / "results.json").read_text(encoding="utf-8"))
+
+    def current(self, found, facts=None, environment=None, the_backend=None):
+        app = device.AppFacts(package="com.example.shop", version_name="5.1", version_code=510, debuggable=True,
+                              launcher="com.example.shop/.Main", last_update_time="2026-12-01 09:00:00")
+        shown = dict(serial="emulator-5554", model="Pixel 8", android="14", size="1080x2400", density=420)
+        shown.update(facts or {})
+        the_backend = the_backend or backend.Backend(cls="test", hosts_by_kind={},
+                                                     evidence=[("stg.shop.example.test", "test")])
+        return replay.current_manifest(app, device.DeviceFacts(**shown), {**ENVIRONMENT, **(environment or {})},
+                                       the_backend, found.manifest["start"])
+
+    def write_results(self, data):
+        (self.run_folder / "results.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def restore(self):
+        """Put every recorded file back as the fixture has it (between the subTests of one test)."""
+        for folder, _, names in os.walk(FIXTURE):
+            for name in names:
+                source = Path(folder) / name
+                target = self.root / source.relative_to(FIXTURE)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+
+    def write_burst(self, test_id, n, text):
+        path = self.run_folder / "tests" / test_id / "bursts" / ("b%03d.mks" % n)
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+
+    def marker_file(self, *lines, n=1, test_id="t1"):
+        self.write_burst(test_id, n, HEADER + "RunCmd(log -t STRATA %sb%de1)\n" % (test_id, n)
+                         + "".join(line + "\n" for line in lines))
+
+    def set_recipe(self, test_id, **changes):
+        self.edit_manifest(test_id, lambda data: data["recipe"].update(changes))
+
+    def stressor(self, **changes):
+        self.edit_manifest("t1", lambda data: data["stressors"][0].update(changes))
+
+    def write_results(self, data):
+        (self.run_folder / "results.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def burst_file(self, test_id, n):
+        return self.run_folder / "tests" / test_id / "bursts" / ("b%03d.mks" % n)
+
+    def write_burst(self, test_id, n, text):
+        with open(self.burst_file(test_id, n), "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+
+    def set_recipe(self, test_id, **changes):
+        self.edit_manifest(test_id, lambda data: data["recipe"].update(changes))
+
+    def stressor(self, **changes):
+        def change(data):
+            for key, value in changes.items():
+                if value is _GONE:
+                    data["stressors"][0].pop(key)
+                else:
+                    data["stressors"][0][key] = value
+        self.edit_manifest("t1", change)
+
+
+_GONE = object()
+
+
+class LoadTest(ReplayCase):
+    def test_a_finding_target_replays_the_test_that_first_showed_it(self):
+        found = self.load("F-0001")
+        self.assertEqual(found.test_id, "t2")
+        self.assertEqual(found.finding["id"], "F-0001")
+        self.assertEqual(found.run_folder, self.run_folder)
+        self.assertEqual(found.test_folder, self.run_folder / "tests" / "t2")
+        self.assertEqual(found.manifest["seed"], 7)
+        self.assertEqual(found.results["runId"], RUN_ID)
+
+    def test_a_test_target_replays_that_test(self):
+        found = self.load("t1")
+        self.assertEqual(found.test_id, "t1")
+        self.assertIsNone(found.finding)
+        self.assertEqual(found.manifest["seed"], 4242)
+        self.assertEqual(found.test_folder, self.run_folder / "tests" / "t1")
+
+    def test_bad_targets_are_refused(self):
+        for target, run in (("F-12", RUN_ID), ("t0x", RUN_ID), ("../t1", RUN_ID), ("F-0099", RUN_ID),
+                            ("t9", RUN_ID), ("t1", "run-20200101-000000")):
+            with self.subTest(target=target, run=run):
+                with self.assertRaises(Refused):
+                    replay.load(self.root, target, run)
+
+    def test_a_manifest_of_another_schema_is_refused(self):
+        self.edit_manifest("t2", lambda data: data.update(schema="strata/9"))
+        with self.assertRaises(Refused) as caught:
+            self.load("F-0001")
+        self.assertIn("strata/9", str(caught.exception))
+
+
+class FilesTest(ReplayCase):
+    def outside(self):
+        path = self.tmp / "outside.mks"
+        path.write_text("type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\nTap(1,1)\n", encoding="utf-8")
+        return path
+
+    def test_events_files_outside_the_test_folder_are_refused_before_they_are_read(self):
+        outside = self.outside()
+        link = self.run_folder / "tests" / "t2" / "bursts" / "link.mks"
+        cases = [("../t1/bursts/b001.mks", "dot-dot"), (str(outside), "absolute"), ("bursts/missing.mks", "missing"),
+                 ("C:\\x\\b.mks", "drive path"), ("C:b.mks", "drive-relative"),
+                 ("\\\\server\\share\\b.mks", "unc")]
+        if hasattr(os, "symlink"):
+            try:
+                os.symlink(outside, link)
+                cases.append(("bursts/link.mks", "symlink"))
+            except (OSError, NotImplementedError):
+                pass
+        for name, label in cases:
+            with self.subTest(label):
+                self.edit_manifest("t2", lambda data: data["bursts"][0].update(eventsFile=name))
+                found = self.load("F-0001")
+                with mock.patch.object(events, "count_events", side_effect=AssertionError("file was read")), \
+                        mock.patch("builtins.open", side_effect=AssertionError("file was opened")):
+                    with self.assertRaises(Refused) as caught:
+                        replay.check_files(found.manifest, found.test_folder)
+                    self.assertIn(name, str(caught.exception))
+                with mock.patch.object(events, "count_events", side_effect=AssertionError("file was read")):
+                    with self.assertRaises(Refused):
+                        replay.build_test(found, self.catalogue, False)
+
+    def test_a_burst_without_an_events_file_is_refused_not_a_key_error(self):
+        self.edit_manifest("t2", lambda data: data["bursts"][0].pop("eventsFile"))
+        found = self.load("F-0001")
+        with self.assertRaises(Refused):
+            replay.check_files(found.manifest, found.test_folder)
+
+    def test_a_manifest_without_a_seed_is_refused(self):
+        self.edit_manifest("t2", lambda data: data.update(seed=None))
+        with self.assertRaises(Refused) as caught:
+            replay.build_test(self.load("F-0001"), self.catalogue, False)
+        self.assertIn("seed", str(caught.exception))
+
+    def test_check_files_returns_the_resolved_path(self):
+        folder = self.run_folder / "tests" / "t1"
+        try:
+            os.symlink(folder / "bursts" / "b001.mks", folder / "bursts" / "link.mks")
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("no symlinks here")
+        self.edit_manifest("t1", lambda data: data["bursts"][0].update(eventsFile="bursts/link.mks"))
+        found = self.load("t1")
+        files = replay.check_files(found.manifest, found.test_folder)
+        self.assertEqual([n for n, _ in files], [1, 2])
+        self.assertEqual(files[0][1], Path(os.path.realpath(folder / "bursts" / "b001.mks")))
+        self.assertEqual(files[1][1], Path(os.path.realpath(folder / "bursts" / "b002.mks")))
+
+    def test_bad_or_repeated_burst_numbers_are_refused(self):
+        for number in (0, -1, "1", True, 2):
+            with self.subTest(number=number):
+                self.restore()
+                self.edit_manifest("t1", lambda data: data["bursts"][0].update(n=number))
+                found = self.load("t1")
+                with self.assertRaises(Refused) as caught:
+                    replay.check_files(found.manifest, found.test_folder)
+                self.assertIn(repr(number), str(caught.exception))
+                with self.assertRaises(Refused):
+                    replay.build_test(found, self.catalogue, False)
+
+
+class BuildTest(ReplayCase):
+    def test_the_replay_test_holds_the_recorded_files_and_stressors_unchanged(self):
+        found = self.load("t1")
+        test = replay.build_test(found, self.catalogue, False)
+        folder = self.run_folder / "tests" / "t1"
+        self.assertEqual((test["id"], test["n"], test["seed"]), ("t1", 1, 4242))
+        self.assertEqual(test["screen"], next(s for s in self.catalogue if s["id"] == "Home"))
+        self.assertEqual(test["recipe"], found.manifest["recipe"])
+        counted = sum(events.count_events((folder / "bursts" / name).read_text(encoding="utf-8"))
+                      for name in ("b001.mks", "b002.mks"))
+        self.assertEqual(test["events"], counted)
+        self.assertEqual(counted, 5)  # Tap, Drag, Back and two Taps
+        self.assertEqual(test["replay"]["bursts"], [
+            {"n": 1, "eventsFile": os.path.realpath(folder / "bursts" / "b001.mks"), "seed": 111},
+            {"n": 2, "eventsFile": os.path.realpath(folder / "bursts" / "b002.mks"), "seed": 222}])
+        self.assertTrue(all(os.path.isabs(b["eventsFile"]) for b in test["replay"]["bursts"]))
+        self.assertEqual(test["replay"]["stressors"], [{"burst": 2, "name": "rotation", "values": {"rotation": 90}}])
+        self.assertEqual(test["replay"]["folder"], str(folder))
+        self.assertEqual(test["replayOf"], {"run": RUN_ID, "target": "t1"})
+
+    def test_a_finding_target_names_the_finding_in_replay_of(self):
+        test = replay.build_test(self.load("F-0001"), self.catalogue, False)
+        self.assertEqual(test["replayOf"], {"run": RUN_ID, "target": "F-0001"})
+        self.assertEqual(test["screen"]["id"], "PayBill")
+
+    def test_until_first_is_carried(self):
+        for flag in (True, False):
+            with self.subTest(flag):
+                test = replay.build_test(self.load("t1"), self.catalogue, flag)
+                self.assertIs(test["replay"]["untilFirst"], flag)
+
+    def test_a_screen_missing_from_todays_catalogue_is_refused(self):
+        today = [s for s in self.catalogue if s["id"] != "PayBill"]
+        with self.assertRaises(Refused) as caught:
+            replay.build_test(self.load("F-0001"), today, False)
+        self.assertIn("PayBill", str(caught.exception))
+
+    def test_the_manifest_is_not_changed_by_building(self):
+        found = self.load("t1")
+        before = copy.deepcopy(found.manifest)
+        replay.build_test(found, self.catalogue, True)
+        self.assertEqual(found.manifest, before)
+
+    def test_a_tap_under_no_tap_is_refused_naming_the_file_and_line(self):
+        self.set_recipe("t1", noTap=True, mix=NO_TAP_MIX)
+        self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\nDrag(540,1600,540,800,20)\n")
+        for line in ("Tap(540,1200)", "PressAndHold(500,1000,800)", "PinchZoom(400,900,300,900,600,900,700,900,10)",
+                     "DispatchString(abc123)", "Drag(540,800,540,800,20)", "Drag(100,800,900,800,20)",
+                     "Drag(540,800,540,850,20)"):
+            with self.subTest(line):
+                self.marker_file(line)
+                with self.assertRaises(Refused) as caught:
+                    replay.build_test(self.load("t1"), self.catalogue, False)
+                for part in ("b001.mks", "line 6", "noTap"):
+                    self.assertIn(part, str(caught.exception))
+
+    def test_lines_strata_does_not_write_are_refused(self):
+        for line in ("RunCmd(settings put global always_finish_activities 1)", "RunCmd(pm clear com.example.shop)",
+                     "RunCmd(log -t STRATA t1b1e1; pm clear com.example.shop)",
+                     "RunCmd(log -t STRATA t1b1e1 && reboot)", "RunCmd(log -t OTHER t1b1e1)", "UserWait(1000)",
+                     "DispatchPress(KEYCODE_HOME)", "DispatchString(Hello World)", "DispatchString(abc;rm)",
+                     "DispatchString(abcdefghijklm)", "Tap(1,2,3)", "Tap(-1,5)",
+                     "LaunchActivity(com.example.shop,com.example.shop.Main)", "Tap(1,2)\r", "", " Tap(1,2)"):
+            with self.subTest(line):
+                self.marker_file(line)
+                with self.assertRaises(Refused) as caught:
+                    replay.build_test(self.load("t1"), self.catalogue, False)
+                self.assertIn("b001.mks", str(caught.exception))
+                self.assertIn("line 6", str(caught.exception))
+        with self.subTest("header"):
+            self.write_burst("t1", 1, events.HEADER.replace("speed= 1.0", "speed= 100.0") + "Tap(1,2)\n")
+            with self.assertRaises(Refused) as caught:
+                replay.build_test(self.load("t1"), self.catalogue, False)
+            self.assertIn("header", str(caught.exception))
+        with self.subTest("no last newline"):
+            self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\nTap(1,2)")
+            with self.assertRaises(Refused) as caught:
+                replay.build_test(self.load("t1"), self.catalogue, False)
+            self.assertIn("line 6", str(caught.exception))
+
+    def test_what_events_writes_is_accepted(self):
+        area = events.Area(0, 100, 1079, 2299)
+        for no_tap, recipe in ((False, {"mix": {k: 1 for k in events.KINDS}, "markerEvery": 3}),
+                               (True, {"noTap": True, "mix": {"scroll": 90, "back": 10}, "markerEvery": 3})):
+            self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
+            for seed in range(20):
+                with self.subTest(no_tap=no_tap, seed=seed):
+                    texts = [events.make_burst(seed + n, recipe, area, 50, "t1b%d" % n) for n in (1, 2)]
+                    for n, text in enumerate(texts, 1):
+                        self.write_burst("t1", n, text)
+                    test = replay.build_test(self.load("t1"), self.catalogue, False)
+                    self.assertEqual(test["events"], sum(events.count_events(text) for text in texts))
+
+    def test_a_file_with_only_markers_is_refused(self):
+        self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\n")
+        with self.assertRaises(Refused) as caught:
+            replay.build_test(self.load("t1"), self.catalogue, False)
+        self.assertIn("b002.mks", str(caught.exception))
+        self.assertIn("no input events", str(caught.exception))
+
+    def test_a_stressor_the_recipe_does_not_ask_for_is_refused(self):
+        cases = (("name", lambda: self.stressor(name="dont_keep_activities"), "dont_keep_activities"),
+                 ("chance 0", lambda: self.set_recipe("t1", stressors={"rotation": 0}), "rotation"),
+                 ("chance True", lambda: self.set_recipe("t1", stressors={"rotation": True}), "rotation"),
+                 ("no stressors", lambda: self.set_recipe("t1", stressors={}), "rotation"))
+        for label, change, name in cases:
+            with self.subTest(label):
+                self.restore()
+                change()
+                found = self.load("t1")
+                for call in (lambda: replay.build_test(found, self.catalogue, False),
+                             lambda: replay.classify(found.manifest, self.current(found))):
+                    with self.assertRaises(Refused) as caught:
+                        call()
+                    self.assertIn(name, str(caught.exception))
+                    self.assertIn("chance above 0", str(caught.exception))
+
+    def test_hand_edited_stressor_entries_are_refused_not_raised(self):
+        second = {"order": 2, "burst": 2, "name": "rotation", "values": {"rotation": 90}, "effect": "applied"}
+        edits = (("stressors removed", lambda d: d.pop("stressors")),
+                 ("a dict", lambda d: d.update(stressors={})),
+                 ("a str entry", lambda d: d.update(stressors=["rotation"])),
+                 ("order removed", lambda d: d["stressors"][0].pop("order")),
+                 ("order 0", lambda d: d["stressors"][0].update(order=0)),
+                 ("same order twice", lambda d: d["stressors"].append({**second, "order": 1})),
+                 ("two on burst 2", lambda d: d["stressors"].append(dict(second))),
+                 ("burst 7", lambda d: d["stressors"][0].update(burst=7)),
+                 ("burst removed", lambda d: d["stressors"][0].pop("burst")),
+                 ("name 5", lambda d: d["stressors"][0].update(name=5)),
+                 ("values a list", lambda d: d["stressors"][0].update(values=[90])),
+                 ("effect maybe", lambda d: d["stressors"][0].update(effect="maybe")),
+                 ("effect removed", lambda d: d["stressors"][0].pop("effect")))
+        for label, edit in edits:
+            with self.subTest(label):
+                self.restore()
+                self.edit_manifest("t1", edit)
+                found = self.load("t1")
+                with self.assertRaises(Refused):
+                    replay.build_test(found, self.catalogue, False)
+                with self.assertRaises(Refused):
+                    replay.classify(found.manifest, self.current(found))
+
+    def test_a_stressor_with_no_effect_when_recorded_is_not_sent_again(self):
+        self.stressor(effect="no-effect")
+        found = self.load("t1")
+        self.assertEqual(replay.build_test(found, self.catalogue, False)["replay"]["stressors"], [])
+        self.assertEqual(replay.classify(found.manifest, self.current(found)), ("same-input-env", []))
+
+    def test_a_failed_stressor_is_sent_again_and_the_replay_is_best_effort(self):
+        self.stressor(effect="failed")
+        found = self.load("t1")
+        self.assertEqual(replay.build_test(found, self.catalogue, False)["replay"]["stressors"],
+                         [{"burst": 2, "name": "rotation", "values": {"rotation": 90}}])
+        self.assertEqual(replay.classify(found.manifest, self.current(found)),
+                         ("best-effort", ["stressor rotation after burst 2 failed when recorded; sent again"]))
+
+
+ENVIRONMENT = {"rotation": 0, "fontScale": 1.0, "darkMode": False, "language": "en", "navigation": "gesture"}
+
+
+class HandEditedTest(ReplayCase):
+    """A manifest, results file or events file edited by hand never makes Strata do more than a normal run would."""
+
+    def refused(self, found=None, part=None):
+        found = found or self.load("t1")
+        with self.assertRaises(Refused) as caught:
+            replay.build_test(found, self.catalogue, False)
+        if part:
+            self.assertIn(part, str(caught.exception))
+        return str(caught.exception)
+
+    def test_a_start_or_screen_of_the_wrong_shape_is_refused_naming_the_manifest(self):
+        edits = (("start a str", lambda d: d.update(start="x")),
+                 ("start a list", lambda d: d.update(start=["a"])),
+                 ("start a number", lambda d: d.update(start=5)),
+                 ("start null", lambda d: d.update(start=None)),
+                 ("start removed", lambda d: d.pop("start")),
+                 ("screen a str", lambda d: d["start"].update(screen="home")),
+                 ("screen a list", lambda d: d["start"].update(screen=["Home"])),
+                 ("screen null", lambda d: d["start"].update(screen=None)),
+                 ("screen empty", lambda d: d["start"].update(screen={})),
+                 ("screen id a number", lambda d: d["start"]["screen"].update(id=5)),
+                 ("screen id empty", lambda d: d["start"]["screen"].update(id="")),
+                 ("screen id a list", lambda d: d["start"]["screen"].update(id=["Home"])))
+        for label, edit in edits:
+            with self.subTest(label):
+                self.restore()
+                now = self.current(self.load("t1"))
+                self.edit_manifest("t1", edit)
+                self.refused(part="manifest")
+                if label.startswith(("start a", "screen a")):  # classify reads the same two blocks
+                    found = self.load("t1")
+                    with self.assertRaises(Refused):
+                        replay.classify(found.manifest, now)
+
+    def test_steps_and_holds_are_the_ones_make_burst_writes(self):
+        long_drag = "Drag(540,800,540,1200,%d)"
+        pinch = "PinchZoom(400,900,300,900,600,900,700,900,%d)"
+        for no_tap, line in ((False, long_drag % 0), (False, long_drag % 999), (False, long_drag % 6),
+                             (False, "PressAndHold(1,1,99999)"), (False, "PressAndHold(1,1,%d)" % (events.HOLD_MS - 1)),
+                             (False, "PressAndHold(1,1,0)"), (False, pinch % 0), (False, pinch % 9), (False, pinch % 999),
+                             (True, long_drag % 0), (True, long_drag % 5), (True, long_drag % 999)):
+            with self.subTest(no_tap=no_tap, line=line):
+                self.restore()
+                self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
+                self.marker_file(line)
+                self.refused(part="b001.mks")
+        for no_tap, line in ((False, long_drag % 5), (False, long_drag % 20), (False, "PressAndHold(1,1,%d)" % events.HOLD_MS),
+                             (False, pinch % 10), (True, long_drag % 20)):
+            with self.subTest(accepted=line, no_tap=no_tap):
+                self.restore()
+                self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
+                if no_tap:
+                    self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\nDrag(540,1600,540,800,20)\n")
+                self.marker_file(line)
+                self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+
+    def test_the_recipe_is_checked_as_a_run_checks_it(self):
+        cases = (("throttle", dict(throttleMs=10 ** 9), "throttleMs"),
+                 ("minutes", dict(maxMinutes=-1), "maxMinutes"),
+                 ("chance 5", dict(stressors={"rotation": 5}), "rotation"),
+                 ("unknown stressor", dict(stressors={"rotation": 1, "nonsense": 1}), "nonsense"),
+                 ("noTap with taps", dict(noTap=True, mix={"tap": 50}), "mix"),
+                 ("events 0", dict(events=0), "events"),
+                 ("burst huge", dict(burst=10 ** 6), "burst"),
+                 ("unknown key", dict(launch="rm"), "launch"))
+        for label, changes, part in cases:
+            with self.subTest(label):
+                self.restore()
+                self.set_recipe("t1", **changes)
+                self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\nDrag(540,1600,540,800,20)\n")
+                self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\nDrag(540,1600,540,800,20)\n")
+                message = self.refused(part=part)
+                self.assertIn("manifest.json", message)
+        self.restore()
+        self.edit_manifest("t1", lambda d: d["recipe"].pop("throttleMs"))
+        test = replay.build_test(self.load("t1"), self.catalogue, False)
+        self.assertEqual(test["recipe"]["throttleMs"], 250)  # the default a run would fill
+
+    def test_a_background_wait_must_be_a_finite_number_from_0_to_60(self):
+        def background(wait):
+            def edit(data):
+                data["recipe"]["stressors"]["background"] = 1
+                data["stressors"][0].update(name="background", values={} if wait is None else {"waitS": wait})
+            return edit
+        for wait in (10 ** 9, -1, 61, 60.5, "5", True, float("nan"), float("inf"), 10 ** 400, [5], {"s": 5}):
+            with self.subTest(wait=wait):
+                self.restore()
+                self.edit_manifest("t1", background(wait))
+                found = self.load("t1")
+                self.refused(found, part="background")
+                with self.assertRaises(Refused):
+                    replay.classify(found.manifest, self.current(found))
+        for wait in (None, 0, 5, 2.5, 60):
+            with self.subTest(accepted=wait):
+                self.restore()
+                self.edit_manifest("t1", background(wait))
+                test = replay.build_test(self.load("t1"), self.catalogue, False)
+                self.assertEqual([s["name"] for s in test["replay"]["stressors"]], ["background"])
+
+    def test_replay_of_names_the_run_by_its_folder_not_by_what_results_say(self):
+        data = self.results()
+        data["runId"] = "run-19990101-000000"
+        self.write_results(data)
+        test = replay.build_test(self.load("t1"), self.catalogue, False)
+        self.assertEqual(test["replayOf"]["run"], RUN_ID)
+
+    def test_an_events_file_over_a_megabyte_is_refused_before_it_is_parsed(self):
+        self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\n" + "Tap(1,2)\n" * 150000)
+        message = self.refused(part="b001.mks")
+        self.assertIn("large", message)
+        self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\n" + "Tap(1,2)\n" * 1000)
+        self.assertEqual(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 1000 + 2)  # b002 holds two Taps
+
+    def test_results_of_the_wrong_shape_are_refused_not_raised(self):
+        for key, target in (("findings", "F-0001"), ("tests", "t1")):
+            for value in (5, "x", None, {"a": 1}, True):
+                with self.subTest(key=key, value=value):
+                    data = self.results()
+                    data[key] = value
+                    self.write_results(data)
+                    with self.assertRaises(Refused):
+                        self.load(target)
+        self.restore()
+        found = self.load("F-0001")
+        for shown in ([], "x", 5, None, {"findings": 5}, {"findings": "abc"}, {"findings": {"a": 1}}, {"findings": [5]}):
+            with self.subTest(shown=shown):
+                self.assertIs(replay.came_back(found, shown), False)
+
+
+class ClassTest(ReplayCase):
+    def test_the_same_environment_is_same_input_env(self):
+        found = self.load("t1")
+        self.assertEqual(replay.classify(found.manifest, self.current(found)), ("same-input-env", []))
+
+    def test_another_device_is_same_input_with_what_differs(self):
+        found = self.load("t1")
+        cls, differs = replay.classify(found.manifest, self.current(found, facts={"model": "Pixel 9"}))
+        self.assertEqual(cls, "same-input")
+        self.assertEqual(differs, ["device.model: Pixel 8 -> Pixel 9"])
+
+    def test_unknown_values_are_listed_as_not_compared(self):
+        found = self.load("t1")
+        cls, differs = replay.classify(found.manifest, self.current(found, environment={"fontScale": None}))
+        self.assertEqual(cls, "same-input")
+        self.assertEqual(differs, ["device.fontScale not compared"])
+
+    def test_the_current_manifest_has_the_sections_the_class_compares(self):
+        found = self.load("t1")
+        current = self.current(found)
+        for section in ("app", "backend", "device", "start"):
+            self.assertEqual(current[section], found.manifest[section])
+
+    def test_the_current_manifest_is_built_from_what_prepare_reads(self):
+        found = self.load("t1")
+        current = self.current(found)
+        for section in ("app", "backend", "device", "start"):
+            self.assertEqual(current[section], found.manifest[section])
+        shown = self.current(found, facts={"size": "1080x2400", "size_override": "1440x3200", "density_override": 560})
+        self.assertEqual((shown["device"]["widthPx"], shown["device"]["heightPx"], shown["device"]["density"]),
+                         (1440, 3200, 560))
+        as_dict = self.current(found, the_backend={"class": "test", "evidence": [
+            {"host": "stg.shop.example.test", "kind": "test"}]})
+        self.assertEqual(as_dict["backend"], found.manifest["backend"])
+
+    def test_the_current_manifest_refuses_blocks_of_the_wrong_shape(self):
+        found = self.load("t1")
+        facts = device.DeviceFacts(serial="emulator-5554", model="Pixel 8")
+        app = device.AppFacts(package="com.example.shop", version_name="5.1", version_code=510, debuggable=True,
+                              launcher="com.example.shop/.Main")
+        with self.assertRaises(TypeError):
+            replay.current_manifest(found.manifest["app"], facts, ENVIRONMENT, None, found.manifest["start"])
+        with self.assertRaises(TypeError):
+            replay.current_manifest(app, {"screen": {"widthPx": 1080}}, ENVIRONMENT, None, found.manifest["start"])
+
+
+class CountTest(ReplayCase):
+    def new_results(self, *findings):
+        return {"findings": [{"id": "F-0001", "kind": kind, "signature": signature} for kind, signature in findings]}
+
+    def test_a_finding_that_came_back_counts_in_the_original_run(self):
+        found = self.load("F-0001")
+        again = self.new_results(("crash", "java.lang.IllegalStateException: bill"))
+        self.assertTrue(replay.came_back(found, again))
+        replay.record(found, True, "same-input", ["device.model: Pixel 8 -> Pixel 9"])
+        shown = self.results()["findings"][0]["replay"]
+        self.assertEqual(shown["reproduced"], {"times": 1, "of": 1})
+        self.assertEqual((shown["class"], shown["differs"]), ("same-input", ["device.model: Pixel 8 -> Pixel 9"]))
+        self.assertIn("strata replay F-0001", shown["command"])
+
+    def test_a_replay_that_did_not_find_it_counts_one_more_try(self):
+        found = self.load("F-0001")
+        self.assertFalse(replay.came_back(found, self.new_results(("anr", "java.lang.IllegalStateException: bill"))))
+        self.assertFalse(replay.came_back(found, self.new_results(("crash", "another signature"))))
+        self.assertFalse(replay.came_back(found, {"findings": []}))
+        replay.record(found, True, "same-input-env", [])
+        replay.record(self.load("F-0001"), False, "same-input-env", [])
+        self.assertEqual(self.results()["findings"][0]["replay"]["reproduced"], {"times": 1, "of": 2})
+
+    def test_a_test_target_counts_any_finding_and_writes_nothing(self):
+        found = self.load("t1")
+        self.assertTrue(replay.came_back(found, self.new_results(("anr", "x"))))
+        self.assertFalse(replay.came_back(found, self.new_results()))
+        path = self.run_folder / "results.json"
+        before = path.read_bytes()
+        replay.record(found, True, "same-input-env", [])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(runfolder.read_json(path)["findings"][0]["replay"]["reproduced"], {"times": 0, "of": 0})
+
+    def test_recording_twice_on_one_load_counts_two_tries(self):
+        found = self.load("F-0001")
+        replay.record(found, True, "same-input-env", [])
+        replay.record(found, False, "same-input-env", [])
+        self.assertEqual(self.results()["findings"][0]["replay"]["reproduced"], {"times": 1, "of": 2})
+
+    def test_a_hand_edited_finding_or_results_is_refused_not_raised(self):
+        found = self.load("F-0001")
+        data = self.results()
+        data["findings"][0]["first"] = "t2"
+        self.write_results(data)
+        with self.assertRaises(Refused):
+            self.load("F-0001")
+        self.write_results({**data, "findings": [{**data["findings"][0], "first": {"test": "t2"}}]})
+        bad = [[], {"findings": "x"}]
+        for value in ("x", {"times": "1", "of": 0}, {"times": -1, "of": 0}):
+            data = self.results()
+            data["findings"][0]["replay"] = {"reproduced": value}
+            bad.append(data)
+        for data in bad:
+            with self.subTest(data=str(data)[:60]):
+                self.write_results(data)
+                with self.assertRaises(Refused):
+                    replay.record(found, True, "same-input-env", [])
+
+
+if __name__ == "__main__":
+    unittest.main()

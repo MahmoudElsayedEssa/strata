@@ -1,0 +1,89 @@
+{
+ "schema": "strata/1",
+ "strata": "0.1.0",
+ "app": {
+  "package": "com.example.shop",
+  "versionName": "5.1",
+  "versionCode": 510,
+  "buildType": "debug",
+  "installTime": "2026-12-01 09:00:00"
+ },
+ "backend": {
+  "class": "test",
+  "evidence": [
+   {
+    "host": "stg.shop.example.test",
+    "kind": "test"
+   }
+  ]
+ },
+ "device": {
+  "model": "Pixel 8",
+  "android": "14",
+  "widthPx": 1080,
+  "heightPx": 2400,
+  "density": 420,
+  "rotation": 0,
+  "fontScale": 1.0,
+  "darkMode": false,
+  "language": "en",
+  "navigation": "gesture"
+ },
+ "start": {
+  "cold": true,
+  "snapshot": null,
+  "loggedIn": true,
+  "screen": {
+   "id": "Home",
+   "confirmed": "confirmed"
+  }
+ },
+ "recipe": {
+  "name": "taps",
+  "noTap": false,
+  "events": 10,
+  "burst": 5,
+  "throttleMs": 250,
+  "mix": {
+   "tap": 50,
+   "scroll": 50
+  },
+  "stressors": {
+   "rotation": 1
+  },
+  "stressorOrder": "random",
+  "stay": "stay",
+  "markerEvery": 10
+ },
+ "seed": 4242,
+ "bursts": [
+  {
+   "n": 1,
+   "seed": 111,
+   "eventsFile": "bursts/b001.mks",
+   "injected": 26
+  },
+  {
+   "n": 2,
+   "seed": 222,
+   "eventsFile": "bursts/b002.mks",
+   "injected": 5
+  }
+ ],
+ "stressors": [
+  {
+   "order": 1,
+   "burst": 2,
+   "name": "rotation",
+   "values": {
+    "rotation": 90
+   },
+   "effect": "applied"
+  }
+ ],
+ "recoveries": [],
+ "ended": {
+  "state": "passed",
+  "reason": null
+ }
+}
