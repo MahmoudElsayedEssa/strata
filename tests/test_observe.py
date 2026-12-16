@@ -5,11 +5,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import engine, logstream, redact
+from strata import detectors, engine, logstream, redact
 from strata.backend import Backend
 from strata.captures import CapturePolicy
 from strata.device import AppFacts
-from strata.evidence import DATE_COMMAND, OFF_REASON, WHOLE_SECONDS
+from strata.evidence import DATE_COMMAND, OFF_REASON, WHOLE_SECONDS, Evidence
+from strata.http import HttpTracker
 from strata.journal import Journal
 from strata.observe import Observer
 from strata.runlog import RunLog
@@ -288,6 +289,18 @@ class WindowAndOwnerTest(unittest.TestCase):
         self.assertIn("tick-6", text)
         self.assertNotIn("tick-16", text)
 
+    def test_a_repeat_of_a_finding_takes_no_log_window(self):
+        r = Rig(self)
+        r.start()
+        with mock.patch.object(Evidence, "log_window", autospec=True, side_effect=Evidence.log_window) as taken:
+            r.burst(1, crash("10:00:03.000") + [line("10:00:09.000", "tick")], now="10:00:10.000")
+            first = taken.call_count
+            r.burst(2, crash("10:00:12.000") + [line("10:00:18.000", "tick")], now="10:00:19.000")
+            r.burst(3, crash("10:00:21.000") + [line("10:00:27.000", "tick")], now="10:00:28.000")
+        self.assertEqual(first, 1)
+        self.assertEqual(taken.call_count, 1)
+        self.assertEqual(r.observer.findings.get("F-0001")["count"], 3)
+
     def test_only_the_markers_of_the_last_two_bursts_are_kept(self):
         r = Rig(self)
         r.start()
@@ -414,6 +427,58 @@ class WatchTest(unittest.TestCase):
             self.assertEqual(r.burst(1, rows, now="10:00:05.000"),
                              [{"kind": "backend", "class": "production", "host": "prod.example.com"}])
 
+    def test_a_line_that_breaks_one_step_never_hides_the_production_line_after_it(self):
+        stop = [{"kind": "backend", "class": "production", "host": "prod.example.com"}]
+        rows = fixture("http.txt")[:1] + [line("10:00:02.050", "a second line")] + fixture("http.txt")[4:]
+
+        def first_only(real):
+            calls = []
+
+            def feed(self_or_row, *args):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise RuntimeError("malformed")
+                return real(self_or_row, *args)
+            return feed
+
+        for name, owner, method in (("tracker", HttpTracker, "feed"), ("scanner", detectors.LogScanner, "feed"),
+                                    ("evidence", Evidence, "add_log")):
+            with self.subTest(step=name):
+                r = Rig(self)
+                r.start()
+                with mock.patch.object(owner, method, first_only(getattr(owner, method))):
+                    self.assertEqual(r.burst(1, rows, now="10:00:05.000"), stop)
+                self.assertEqual(len(r.events("strata-error")), 1)  # one per step kind, not one per line
+                self.assertIn("malformed", r.events("strata-error")[0]["detail"])
+
+    def test_a_step_that_fails_on_every_line_is_one_strata_error_per_drain(self):
+        r = Rig(self)
+        r.start()
+        rows = [line("10:00:02.%03d" % i, "--> GET https://staging.example.test/x/%d" % i, "okhttp.OkHttpClient", level="D")
+                for i in range(5)] + fixture("http.txt")[4:]
+        with mock.patch.object(HttpTracker, "feed", side_effect=RuntimeError("always")):
+            self.assertEqual([a["kind"] for a in r.burst(1, rows, now="10:00:05.000")], ["backend"])
+        self.assertEqual(len(r.events("strata-error")), 1)
+
+    def test_a_stop_nobody_delivers_is_a_note_on_the_result_and_end_run_says_it(self):
+        r = Rig(self)
+        r.start()
+        self.assertEqual(r.observer.end_run(), [])
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.device.feeds[-1].pending.extend(fixture("http.txt")[4:])
+        r.jobs.run()
+        result = r.end("error", reason="Strata error: Monkey did not finish")
+        self.assertIn("backend changed: prod.example.com (seen after the test had ended)", result["notes"])
+        self.assertEqual(r.observer.end_run(), [{"kind": "backend", "class": "production", "host": "prod.example.com"}])
+
+    def test_a_delivered_stop_leaves_no_note_and_nothing_for_end_run(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, fixture("http.txt")[4:], now="10:00:03.000")
+        result = r.end("aborted", signal="backend")
+        self.assertNotIn("(seen after the test had ended)", " ".join(result.get("notes", [])))
+        self.assertEqual(r.observer.end_run(), [])
+
     def test_the_backend_is_watched_under_any_tag_for_production_but_not_for_test_hosts(self):
         stop = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
         for name, host, expected in (("production host, other tag", "mab.etisalat.com.eg", stop),
@@ -442,6 +507,29 @@ class UnwatchedTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 r.observer.test_started(r.test, r.runlog.test_folder("t1"))
         self.assertEqual(r.observer.burst_started("t1", 1), self.ABORT)
+
+    def test_a_log_that_dies_and_cannot_restart_aborts_the_next_burst(self):
+        r = Rig(self)
+        r.start()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+        real = r.device.stream
+
+        def refuse(command):
+            raise OSError("adb gone")
+
+        r.device.stream = refuse
+        r.device.feeds[-1].pending.append(line("10:00:01.000", "tick"))
+        r.jobs.run()  # the reader reads the line, then the feed ends: the next read restarts it
+        found = r.observer.boundary("t1", 1)
+        self.assertEqual(found, [])
+        self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)
+        self.assertEqual(r.observer.burst_started("t1", 3), self.ABORT)  # stays dead: later reads return nothing
+        self.assertIn("adb gone", " ".join(e["detail"] for e in r.events("strata-error")))
+        result = r.end("aborted")
+        self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
+        r.device.stream = real
+        r.start("t2")  # a new test has a new stream
+        self.assertIsNone(r.observer.burst_started("t2", 1))
 
     def test_a_watched_test_is_not_aborted(self):
         r = Rig(self)

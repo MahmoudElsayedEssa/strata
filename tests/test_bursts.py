@@ -7,9 +7,13 @@ from unittest import mock
 
 from strata import bursts, engine, events, measure, monkey, ready
 from strata.adb import DeviceTimeout
+from strata.backend import Backend
 from strata.captures import CapturePolicy
 from strata.device import AppFacts, DeviceFacts
+from strata.evidence import DATE_COMMAND
 from strata.journal import STOP_MONKEY, Journal
+from strata.observe import Observer
+from strata.recorder import Hooks
 from strata.runlog import RunLog
 from tests.fakes import FakeDevice
 
@@ -766,10 +770,22 @@ class NewHooksTest(unittest.TestCase):
         def broken(*args):
             raise RuntimeError("no")
 
-        r = rig(self, events_planned=100, hooks=types.SimpleNamespace(opened=broken, burst_started=broken, measured=broken))
+        r = rig(self, events_planned=100, hooks=types.SimpleNamespace(opened=broken, measured=broken))
         result = r.run()
         self.assertEqual((result["state"], result["events"]["sent"]), ("passed", 100))
         self.assertTrue(any("hook measured" in note for note in result["notes"]))
+
+    def test_a_burst_started_that_raises_sends_no_input(self):
+        """The watcher failed: nobody can say the backend is safe (fail closed), the note says which hook broke."""
+        def broken(*args):
+            raise RuntimeError("no")
+
+        r = rig(self, events_planned=100, hooks=types.SimpleNamespace(burst_started=broken))
+        result = r.run()
+        self.assertEqual((result["state"], result["reason"], result["signal"], result["events"]["sent"]),
+                         ("aborted", "hook failed: the backend cannot be watched", None, 0))
+        self.assertFalse([c for c in r.device.log if c.startswith("monkey ")])
+        self.assertTrue(any("hook burst_started" in note for note in result["notes"]))
 
     def test_notes_a_hook_adds_to_the_result_are_kept(self):
         hooks = types.SimpleNamespace(test_ended=lambda result: result.setdefault("notes", []).append("from the observer"))
@@ -777,6 +793,86 @@ class NewHooksTest(unittest.TestCase):
         result = r.run()
         self.assertIn("from the observer", result["notes"])
         self.assertIn("edge zones not readable; fixed margins used", result["notes"])
+
+
+class FakeFeed:
+    def lines(self):
+        return iter(())
+
+    def alive(self):
+        return False
+
+    def reason(self):
+        return "the feed ended"
+
+    def stop(self):
+        pass
+
+
+class Part:
+    """A hook part of the run that is not the observer (the manifest writer has no `burst_started`; this one can have it)."""
+
+    def __init__(self, burst_started=None):
+        self.calls = []
+        if burst_started is not None:
+            self.burst_started = burst_started
+
+    def test_started(self, test, folder):
+        self.calls.append("test_started")
+
+    def opened(self, test_id, opened):
+        self.calls.append("opened")
+
+    def test_ended(self, result):
+        self.calls.append("test_ended")
+
+
+class RealHooksTest(unittest.TestCase):
+    """The observer inside the recorder's `Hooks`, driven by `bursts.run_test`: a test that cannot be watched sends no input."""
+
+    def made(self, test, clock="12-16 10:00:00.500000000", other=None, observer_first=True):
+        r = rig(test, events_planned=200)
+        r.device.answers[DATE_COMMAND] = clock
+        r.device.stream = lambda command: FakeFeed()
+        observer = Observer(r.device, r.journal, {"hosts": {"production": ["prod.example.com"]}},
+                            AppFacts(PACKAGE, "1.0", 10, True, f"{PACKAGE}/{MAIN}"), CapturePolicy([], False), r.runlog,
+                            Backend("test", {"production": [], "test": [], "neutral": [], "unlisted": []}, [], ""),
+                            "run-20261216-100000", spawn=lambda target: None, clock=r.clock, sleep=r.clock.sleep)
+        manifest = Part()
+        parts = [observer, manifest] if other is None else [observer, other] if observer_first else [other, observer]
+        reports = []
+        r.session.hooks = Hooks(*parts, report=lambda test_id, detail: reports.append(detail))
+        return r, observer, reports
+
+    def no_input(self, r, result, reason, signal):
+        self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", reason, signal))
+        self.assertFalse([c for c in r.device.log if c.startswith("monkey ")])
+        self.assertEqual(result["events"]["sent"], 0)
+
+    def test_a_log_that_cannot_be_read_sends_no_input(self):
+        r, observer, _ = self.made(self, clock="")
+        self.no_input(r, r.run(), "log not readable: the backend cannot be watched", None)
+
+    def test_a_pending_stop_sends_no_input(self):
+        r, observer, _ = self.made(self)
+        observer._stop = {"kind": "backend", "class": "production", "host": "prod.example.com"}
+        self.no_input(r, r.run(), "backend changed: prod.example.com", "backend")
+
+    def test_another_part_that_answers_or_raises_never_overrules_the_abort(self):
+        def raises(test_id, n):
+            raise RuntimeError("second part broke")
+
+        failed = "hook failed: the backend cannot be watched"
+        stop = {"kind": "backend", "class": "production", "host": "prod.example.com"}
+        for name, other, first, reason, signal in (
+                ("answers, after the observer", Part(lambda test_id, n: {"seen": True}), True,
+                 "backend changed: prod.example.com", "backend"),
+                ("raises, after the observer", Part(raises), True, failed, None),
+                ("raises, before the observer", Part(raises), False, failed, None)):
+            with self.subTest(name=name):
+                r, observer, _ = self.made(self, other=other, observer_first=first)
+                observer._stop = dict(stop)
+                self.no_input(r, r.run(), reason, signal)
 
 
 class EngineTest(unittest.TestCase):

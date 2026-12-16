@@ -19,6 +19,7 @@ RECOVERY_KINDS = ("crash", "native-crash", "anr", "process-death")
 DEFAULT_EVENTS = 1000
 DEFAULT_BURST = 100
 DEFAULT_THROTTLE_MS = 250
+HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
 
 
 def _whole(value, default, low=1):
@@ -453,4 +454,6 @@ class _Test:
                 self.notes.append(detail)
                 if "notes" in self.result:
                     self.result["notes"] = list(self.notes)
+            if name == "burst_started":  # the watcher failed, perhaps with a stop it already knew: send no input
+                return {"abort": HOOK_FAILED, "signal": None}
             return None
