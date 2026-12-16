@@ -151,8 +151,10 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual([entry["id"] for entry in result["checks"]], ["adb", "device", "codesoul"])
         device = self.by_id(result)["device"]
         self.assertEqual(device["state"], "failure")
-        for wanted in (SERIAL, "emulator-5554", "25080RABDG", "--device"):
-            self.assertIn(wanted, device["detail"] + device["fix"])
+        for wanted in (SERIAL, "emulator-5554", "25080RABDG"):
+            self.assertIn(wanted, device["detail"])
+            self.assertNotIn(wanted, device["fix"])  # the list is shown once
+        self.assertEqual(device["fix"], "Choose one with --device <serial>.")
         for left_out in ("app", "logged-in", "pending"):
             self.assertIn(left_out, device["detail"])
         self.assertEqual(self.made, [])  # no device was opened
@@ -324,6 +326,48 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual([c for c in broken.log if c.startswith(("am ", "stream "))], [])
             self.assertEqual(self.states(again)["backend"], "warning")
 
+    def test_a_change_journaled_while_the_lock_is_taken_holds_the_launch_back(self):
+        device = self.device
+        device.answers.update({DATE_COMMAND: CLOCK_NOW})
+        device.streams.append([])
+        original = DeviceLock.acquire
+        other = FakeDevice(answers=self.answers())
+
+        def acquire_after_a_run_journaled(lock):
+            other.settings["system font_scale"] = "1.0"
+            Journal(other, SERIAL, self.journal_folder).change(
+                "font", read="settings get system font_scale", apply="settings put system font_scale 1.5",
+                restore="settings put system font_scale {original}")
+            return original(lock)
+
+        with mock.patch.object(DeviceLock, "acquire", acquire_after_a_run_journaled):
+            result = self.check(device=device, launch=True, spawn=inline)
+        self.assertEqual([c for c in device.log if c.startswith(("am ", "stream "))], [])
+        self.assertEqual(list(self.lock_folder.glob("*")) if self.lock_folder.exists() else [], [])  # the lock was let go
+        backend = self.by_id(result)["backend"]
+        self.assertEqual(backend["state"], "warning")
+        self.assertIn("not started", backend["detail"])
+        self.assertIn("font", backend["detail"])
+        self.assertIn("strata restore", backend["detail"] + backend["fix"])
+        self.assertEqual(result["backend"]["source"], "recent log lines")
+        self.assertIsNone(result["backend"]["decidedAt"])
+        with self.subTest("a journal that turns unreadable in that moment holds it back too"):
+            for name in self.journal_folder.glob("*.json"):
+                name.unlink()
+
+            def acquire_after_a_bad_write(lock):
+                self.journal_folder.mkdir(exist_ok=True)
+                (self.journal_folder / (SERIAL + ".json")).write_text("{not json", encoding="utf-8")
+                return original(lock)
+
+            broken = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+            with mock.patch.object(DeviceLock, "acquire", acquire_after_a_bad_write):
+                again = self.check(device=broken, launch=True, spawn=inline)
+            self.assertEqual([c for c in broken.log if c.startswith(("am ", "stream "))], [])
+            self.assertEqual(list(self.lock_folder.glob("*")), [])
+            self.assertEqual(self.states(again)["backend"], "warning")
+            self.assertIn("cannot be read", self.by_id(again)["backend"]["detail"])
+
     def test_the_backend_check_hands_prepare_a_real_prepared(self):
         seen = []
 
@@ -356,6 +400,9 @@ class DoctorTest(unittest.TestCase):
             broken = self.check()
             self.assertEqual(self.states(broken)["pending"], "failure")
             self.assertIn(SERIAL + ".json", self.by_id(broken)["pending"]["detail"])
+            self.assertIn("Strata does not delete it", self.by_id(broken)["pending"]["detail"])
+            self.assertIn("Fix the file or move it away; Strata does not delete it", self.by_id(broken)["pending"]["fix"])
+            self.assertNotIn("delete the file", self.by_id(broken)["pending"]["fix"])
 
     def test_a_journal_that_cannot_be_read_is_named_by_its_real_file_name(self):
         odd = "192.168.1.5:5555"
@@ -369,11 +416,19 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(self.states(broken)["pending"], "failure")
         self.assertIn(new_name, detail)
         self.assertNotIn(old_name, detail)
-        with self.subTest("a file under the old raw name is named too"):
+        with self.subTest("a file under the old raw name is named when it is the one that cannot be read"):
+            (self.journal_folder / new_name).unlink()
             (self.journal_folder / old_name).write_text("{not json", encoding="utf-8")
-            both = self.check(listing_text=text)
-            self.assertIn(new_name, self.by_id(both)["pending"]["detail"])
-            self.assertIn(old_name, self.by_id(both)["pending"]["detail"])
+            old_only = self.check(listing_text=text)
+            self.assertEqual(self.states(old_only)["pending"], "failure")
+            self.assertIn(old_name, self.by_id(old_only)["pending"]["detail"])
+        with self.subTest("a serial the journal refuses as a file name never raises"):
+            for odd_serial in ("a/b", "..\\x", "/abs"):
+                listing_odd = (ADB_LISTS / "devices-one.txt").read_text(encoding="utf-8").replace(SERIAL, odd_serial)
+                (self.journal_folder / journal_file_name(odd_serial)).write_text("{not json", encoding="utf-8")
+                result = self.check(listing_text=listing_odd)
+                self.assertEqual(self.states(result)["pending"], "failure", odd_serial)
+                self.assertIn(journal_file_name(odd_serial), self.by_id(result)["pending"]["detail"])
 
     def test_when_the_device_facts_fail_the_checks_that_need_no_device_still_run(self):
         self.leftover_journal()

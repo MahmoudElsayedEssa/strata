@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
-from strata import adb, journal as journal_module, measure, prepare, ready, screens
+from strata import adb, measure, prepare, ready, screens
 from strata import device as device_module
 from strata.adb import DeviceTimeout
 from strata.detectors import parse_line
@@ -75,7 +75,7 @@ def _choose(path, serial, run):
         ready_ones = ["%s (%s)" % (entry.serial, entry.model or "unknown model") for entry in entries if entry.state == "device"]
         detail = "%d devices are connected: %s." % (len(ready_ones), ", ".join(ready_ones))
         return None, _check("device", "failure", "Several devices are connected", detail,
-                            "Choose one with --device <serial>. %s" % error)
+                            "Choose one with --device <serial>.")
     except adb.NoDevice as error:
         return None, _check("device", "failure", "No device is ready", str(error),
                             "Connect a phone with USB debugging on (and accept the prompt on it), or start an emulator.")
@@ -183,8 +183,9 @@ def _logs(device, app, in_front) -> dict:
     return _check("logs", "ok", "Debug logs are visible", "%d of the last %d log lines are the app's own." % (len(seen), len(lines)))
 
 
-def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None):
-    """(check, backend dict). `hold_off` is (detail, fix) when something stops the launch before it is tried."""
+def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, recheck=None):
+    """(check, backend dict). `hold_off` is (detail, fix) when something stops the launch before it is tried;
+    `recheck()` gives the same once the lock is held (a run may have journaled a change since the first read)."""
     refusal, refusal_fix = "", ""
     source = "recent log lines"
     if launch and hold_off:
@@ -203,10 +204,15 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None):
             found = prepare.passive_backend(target)
         else:
             try:
-                found = prepare.cold_start(target, clock, sleep, spawn)
+                late = recheck() if recheck else None
+                if late:
+                    refusal, refusal_fix = late
+                    found = prepare.passive_backend(target)
+                else:
+                    found = prepare.cold_start(target, clock, sleep, spawn)
+                    source = "a cold start"
             finally:
                 held.release()
-            source = "a cold start"
     else:
         found = prepare.passive_backend(target)
     cls = found.backend.cls
@@ -234,26 +240,14 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None):
 
 # -- what is left on the device, who is using it, how much room there is --------------------------------
 
-def _journal_names(serial, folder) -> List[str]:
-    """The file that holds the journal of this serial, and the file under the raw name an older build wrote, if there is one."""
-    names = [journal_module.file_name(serial)]
-    raw = "%s.json" % serial
-    try:
-        if raw not in names and (Path(folder) if folder else journal_module.default_folder()).joinpath(raw).exists():
-            names.append(raw)
-    except (OSError, ValueError):
-        pass
-    return names
-
-
 def _pending(device, serial, journal_folder):
     """(check, [{key, original}]): changes an earlier run left; listed, never put back."""
     try:
         journal = Journal(device, serial, journal_folder)
         entries = journal.pending()
-    except (ValueError, TypeError, KeyError, OSError) as error:
-        return _check("pending", "failure", "The journal cannot be read", "%s: %s" % (", ".join(_journal_names(serial, journal_folder)), error),
-                      "Look at the journal file and put the device back by hand, or delete the file if nothing is left to restore."), []
+    except (Refused, OSError) as error:  # Refused names the file; OSError: the folder cannot be read
+        return _check("pending", "failure", "The journal cannot be read", str(error),
+                      "Fix the file or move it away; Strata does not delete it. Then put the device back by hand if changes are left, or run `strata restore`."), []
     if not entries:
         return _check("pending", "ok", "No changes are waiting to be put back"), []
     keys = ", ".join(entry.key for entry in entries)
@@ -375,23 +369,9 @@ def check(profile_ref, serial=None, package=None, launch=False, adb_path=None, r
         target = prepare.Prepared(adb_path=path, serial=chosen, device=device, journal=None, facts=facts, profile=profile,
                                   catalogue=[], app=app, policy=None, skipped=[], environment={}, started_at=None)
         entry, report["backend"] = _backend(target, launch, lock_folder, clock, sleep, spawn or _in_a_daemon_thread,
-                                            _hold_off(pending, report["pending"]))
+                                            _hold_off(pending, report["pending"]),
+                                            lambda: _hold_off(*_pending(device, chosen, journal_folder)))
         checks.append(entry)
     checks.extend((pending, busy))
-    checks.append(_storage(device))
-    return finish()
-    report["device"] = _device_dict(facts)
-    app, entry = _app(device, profile, package)
-    checks.append(entry)
-    if app is not None:
-        report["app"] = _app_dict(app)
-        checks.append(_logged_in(device, app, profile))
-        checks.append(_logs(device, app))
-        target = SimpleNamespace(serial=chosen, device=device, app=app, profile=profile)
-        entry, report["backend"] = _backend(target, launch, lock_folder, clock, sleep, spawn or _in_a_daemon_thread)
-        checks.append(entry)
-    entry, report["pending"] = _pending(device, chosen, journal_folder)
-    checks.append(entry)
-    checks.append(_busy(chosen, lock_folder))
     checks.append(_storage(device))
     return finish()
