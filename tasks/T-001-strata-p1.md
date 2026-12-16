@@ -1,5 +1,5 @@
 # T-001 Strata first release (P1)
-Status: building | Owner: lead | Branch: main | LastUpdated: 2026-12-16 | Next: step 3 (device, app, backend class, safety rules), test-first
+Status: building | Owner: lead | Branch: T-001 (local task branch; not merged into main) | LastUpdated: 2026-12-16 | Next: step 3d (review follow-ups), then steps 4 and 6 in parallel
 
 ## Goal (1 line)
 A developer connects an emulator or phone, picks screens and recipes, and gets a report of everything that broke, with statistics, after a plan that never stops early and leaves the device as it was.
@@ -194,12 +194,12 @@ Builder's own run: `python3 -m unittest tests.test_redact tests.test_captures -v
 - Jenkins.
 
 ## Current Step (ONE sentence)
-Step 3: write its contract tests, see them fail, then build device and app facts, the backend class and the safety rules.
+Step 3 is merged into the task branch `T-001` (3a, 3b, 3c; gate GREEN, 113 tests). Next: 3d (review follow-ups), 4 (screens), 6 (detectors and evidence); 5 needs 3 and 4.
 
 ## Plan (max 7)
 - [x] 1) Device check, round 1 (Xiaomi, Android 17: docs/device-check.md). Round 2 moved to T-003: a throwaway probe (not product code) tries every item in spec section 9 on an emulator and the Xiaomi phone, with all five debug variants for items 6 and 7, saves the real output into `tests/fixtures/`, and the spec is updated with the results — ready: after the Intent is confirmed; needs a connected device with a logged-in debug build
 - [x] 2) Skeleton and safety base (19 tests; gate GREEN @ dc05808): package, `python -m strata`, the single `adb` interface, a fake device built from the fixtures, the recovery journal (FR-S4, FR-S5, FR-S11) — files: `strata/`, `tests/`, `pyproject.toml` — ready: after step 1
-- [ ] 3) Device, app, backend class and rules, text and capture policy (FR-D, FR-S), split: 3a device and app facts (FR-D3, D4, D5, S1, S6), 3b backend class and rules (FR-S2, S3, S14, D7), 3c text and capture policy (FR-S7, S12, S13) — ready: after step 2; 3a and 3c in parallel, 3b after 3a
+- [x] 3) Device, app, backend class and rules, text and capture policy (FR-D, FR-S), split: 3a device and app facts (FR-D3, D4, D5, S1, S6), 3b backend class and rules (FR-S2, S3, S14, D7), 3c text and capture policy (FR-S7, S12, S13) — ready: after step 2; 3a and 3c in parallel, 3b after 3a
 - [ ] 4) Screens: profile builder (Codesoul when available, else source files), open, confirm by marker, flag-aware reasons, locked-screen and logged-out handling (FR-SC, FR-D9) — ready: after step 2
 - [ ] 5) Input (event lists through Monkey's script runner), stressors and the keep-going loop (FR-I, FR-ST, FR-K) — ready: after steps 3 and 4
 - [ ] 6) Detectors, measurements, evidence, findings, manifest and replay (FR-DT, FR-M, FR-E, FR-F) — ready: after step 2
@@ -233,14 +233,19 @@ Step 3: write its contract tests, see them fail, then build device and app facts
 
 - 2026-12-16 Step 3b fix round 1 (builder, Sonnet 5.5, review of d7a5af2): tests first, seen failing (TypeError on the new consent arguments, AttributeError on a `None` profile, ImportError for `windows_alive`; run against the old lock code the new lock tests failed 7 of 20, including the two-takers race). R1: taking over a dead lock now goes through a guard file `<serial>.lock.take` (O_EXCL; an existing guard is refused naming it); under it the lock is read again, must still be the same dead `{run_id, pid}` or the taker refuses naming the new holder, and is replaced by `os.replace` of a temp file; the guard is always removed; this closes the gap logged in the first 3b line. R3: the lock record is written to a temp file and put in place with `os.link` (atomic, fails if the lock exists), falling back to O_EXCL on file systems without hard links; a reader that still sees an empty file waits up to 10 x 50 ms, then refuses with "a run may be starting" (no delete advice). R2: `--yes` records no consent (it covers that run only); consent is recorded only after a person answers yes in a terminal. R4: the consent file stores the agreed setting keys; `consent_needed(serial, is_emulator, folder, setting_keys=())` is true when the requested keys are not a subset; an unreadable consent file means ask again. R5: `windows_alive(pid, kernel32, get_last_error)` treats OpenProcess failing with access denied (5) as alive; tested with a fake kernel32, the real ctypes call is two lines and not run here (no Windows). R6: the refusal for a live holder names the lock file and says to delete it if that run is gone (pid reuse). R7: `classify` and `BackendWatch` accept `None` as the profile (unknown). R8: Handoff base corrected to T-001. Run: `python3 -m unittest tests.test_backend tests.test_rules tests.test_lock tests.test_journal`: 63 tests OK; `tests.test_lock` 15 times in a row stable. Gate not run (verifier).
 
+- 2026-12-16 Step 3 merged (lead (Sonnet 5.5), autopilot): 3a reviewed once and merged (22be6df); 3c bounced twice (Bearer token leaks, unredacted HTTP line, fail-open capture, bracketed headers) and merged on the third review (b5fb820); 3b bounced once (lock takeover race, `--yes` stuck consent) and merged on the second (ef6bf23). Gate on `T-001` after each merge, no --reuse: GREEN; suite 113 tests OK. Planner split step 3 into 3a/3b/3c. Review follow-ups are listed in the Handoff for step 3d.
+
 ## Handoff (READ FIRST if resuming)
-- Current Step: product owner confirms the Intent and the choices in `docs/spec.md` section 11.
-- What's done: spec closed (draft 5); design done; device round 1 done; step 2 code and 19 tests green.
-- What's unfinished (exact): steps 3 (device, app, backend class, safety rules), 4 (screens), 5, 6, 7.
-- What was tried and failed: nothing yet.
+- Current Step: step 3 is done and merged into `T-001` (3a `22be6df`, 3c `b5fb820`, 3b `ef6bf23`; gate GREEN without --reuse, 113 tests). `T-001` is a local branch cut from `main`; merging it into `main` and pushing need the product owner's yes.
+- What's done: spec closed (draft 5); design done; device round 1 done; steps 2 and 3 built, reviewed (3c: 3 rounds, 3b: 2 rounds) and merged. Modules: `strata/{cli,adb,journal,errors,device,capabilities,backend,rules,lock,redact,captures}.py`.
+- What's unfinished (exact): 3d (the follow-up list below), 4 (screens), 5 (needs 3 and 4), 6, 7. 4 and 6 depend only on step 2 and share no files: they can run in parallel, one planner at a time writes their Contracts.
+- What was tried and failed: nothing open.
 - Next command: `python3 -m unittest discover -s tests -t .`
-- Step 3a (branch `T-001--s3a`): code and tests done and committed; waiting for the verifier's gate (`sh scripts/agent/gate.sh main`). 3b imports `strata/errors.py` (`Refused`) from here and can start after merge; 3c is independent.
+- API for later steps: `redact.evidence_line(line, app_pids, package, patterns, extra_patterns)` returns the storable text or None; `redact.DEFAULT_HTTP_PATTERNS` is the default for profile key `http_patterns`. `rules.ensure_consent(...)`: `--yes` covers one run and records nothing. `lock` takes a dead lock over under `<serial>.lock.take`.
+- Review follow-ups for step 3d (none blocks; each was found in review and deliberately not done in its step):
+  - 3a: emulator detection also by `ro.boot.qemu=1` and `ro.hardware` ranchu/goldfish (API 31+ emulators over TCP are classed as phones); `dark_mode` min API 29 is an unconfirmed assumption (T-003 must confirm it and replace `tests/fixtures/device/written/`); test for a missing `ro.build.version.sdk`; refuse a profile `launcher_activity` of another package or LeakCanary; `--package` outside the profile candidates; `min_api` default and a weak assertion in `tests/test_device.py:102`.
+  - 3c: HTTP tags from the profile, not hard-coded (R5); keep ANR `Reason:` and native-crash tombstone follow-up lines (R8, for step 6); compile profile patterns at profile load and refuse a bad one there (R9, step 4); escaped JSON keys, `secret_key`/`privateKey`/`pwd`/`pass`, quoted values with spaces, `cookies:`, `Digest` credentials, `[ "Basic x" ]` with a space, `user:p@ss@host`; tighten an existing `strata-runs/` to 0700; a whitespace-only activity counts as unknown; JWT pattern bound.
+  - 3b: when `os.link` is unsupported, the takeover falls back to `os.replace` (can overwrite a fresh lock; use the `O_EXCL` path); Windows `OpenProcess` needs `use_last_error=True`, `restype`/`argtypes` and `get_last_error`, plus a named manual check on Windows; an empty lock file left by a crash in the fallback needs a way out in the message; full paths in lock messages; `FileNotFoundError` in `_read` becomes a refusal; consent keys merge as a union; `strata`-user wording for `--yes`; `IndexError` on a profile pattern with no `url` group (check at profile load); tests' temp folders removed.
+- Next command: `python3 -m unittest discover -s tests -t .`
 
-- Step 3c (branch T-001--s3c): done, 14 tests green. API for later steps: `redact.evidence_line(line, app_pids, package, patterns, extra_patterns)` returns the storable text or None; `redact.DEFAULT_HTTP_PATTERNS` is the default for profile key `http_patterns`; `CapturePolicy(no_capture_screens, captures_off)`. Only reads text, never touches the device.
 
-- Step 3b (branch `T-001--s3b`): code and tests done and committed; waiting for the verifier's gate (`sh scripts/agent/gate.sh T-001`; the base is T-001). Review round 1 fixed (see the Log). Later steps: call `ensure_consent` before the first journal change on a phone, `DeviceLock(...).acquire()` at run start, `BackendWatch.see` on every log line, and `allowed(...)` before the plan starts. The profile `hosts` and `http_patterns` come as plain dicts (profile loader is step 4).

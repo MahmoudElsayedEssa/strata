@@ -6,7 +6,7 @@ Status: `todo` → `contract` (lead writes the Contract) → `building` → `rev
 
 | Task | What | Status | Next |
 |---|---|---|---|
-| T-001 ([T-001-strata-p1.md](T-001-strata-p1.md)) | Strata first release (P1) | building | Step 2: skeleton, adb interface, recovery journal (test-first) |
+| T-001 ([T-001-strata-p1.md](T-001-strata-p1.md)) | Strata first release (P1) | building | Steps 2 and 3 merged into branch `T-001`; next 3d (review follow-ups), then 4 and 6 |
 | T-002 ([T-002-ui-design.md](T-002-ui-design.md)) | UI and UX design | done | — |
 | T-003 ([T-003-device-check-round-2.md](T-003-device-check-round-2.md)) | Device check, round 2 | waiting-human | Emulator and a staging or mockup build |
 
