@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
+from strata import detectors
+
 TEST, PRODUCTION, UNKNOWN = "test", "production", "unknown"
 KINDS = ("production", "test", "neutral", "unlisted")
 
@@ -40,10 +42,7 @@ def host_kind(host: str, profile: dict) -> str:
     return "unlisted"
 
 
-def call_host(line: str, profile: dict) -> Optional[str]:
-    """The host a request or response line names, or None for any other line."""
-    patterns = profile.get("http_patterns") or {}
-    text = line.rstrip("\r\n")
+def _host_in(text: str, patterns: dict) -> Optional[str]:
     for key in ("request", "response"):
         pattern = patterns.get(key)
         match = re.search(pattern, text) if pattern else None
@@ -54,6 +53,24 @@ def call_host(line: str, profile: dict) -> Optional[str]:
         except ValueError:
             return None
         return host.lower().rstrip(".") if host else None
+    return None
+
+
+def call_host(line: str, profile: dict) -> Optional[str]:
+    """The host a request or response line names, or None for any other line.
+
+    The patterns are tried on the whole line first, then on the message part of a threadtime
+    line: loaded profiles anchor them with `^` and expect the message. A line that matches
+    neither gives None, never a guess.
+    """
+    patterns = profile.get("http_patterns") or {}
+    text = line.rstrip("\r\n")
+    host = _host_in(text, patterns)
+    if host is not None:
+        return host
+    parsed = detectors.parse_line(text)
+    if parsed is not None and parsed.msg != text:
+        return _host_in(parsed.msg, patterns)
     return None
 
 
