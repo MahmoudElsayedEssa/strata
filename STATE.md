@@ -4,15 +4,13 @@ Where agent work stands. The lead updates this at the end of each session so a f
 
 - **Updated:** 2026-12-16 (evening) by Claude Code (Sonnet 5.5), lead (autopilot).
 - **Phase:** building P1, test-first. Spec closed for P1 ([docs/spec.md](docs/spec.md) draft 5); design in `design/`; device findings in [docs/device-check.md](docs/device-check.md).
-- **Current task:** T-001. Local branch `T-001` has merged (each gated GREEN without --reuse): steps 2, 3, 3d, 3e, 4a to 4c, 6a, 6b, and from step 5: 5a, 5a-2, 5b, 5c, 5c-2, 5d, 5h (last merge: 6a at 38cc591). `T-001` is not merged into `main` and nothing is pushed: both need the owner's yes.
+- **Current task:** T-001. Local branch `T-001` has merged (each gated GREEN without --reuse): steps 2, 3, 3d, 3e, 4a to 4c, 6a, 6b, 6c, 6c-2 and from step 5: 5a, 5a-2, 5b, 5c, 5c-2, 5d, 5e, 5f, 5h. `T-001` is not merged into `main` and nothing is pushed: both need the owner's yes.
 - **In flight (branches cut from `T-001`; worktrees `.claude/worktrees/`; check the task Log and `git log` first):**
-  - 5e (`T-001--s5e` @ 25ba1d9): round 2 built and gated GREEN, in review.
-  - 5f (`T-001--s5f`): bounced (run-log write failure skipped the final restore, R1 to R7); a builder is fixing round 2. Merge it conflict-wise by hand (task file only).
-  - 6c (evidence, findings, manifest; `T-001--s6c`) and 6d (HTTP; `T-001--s6d`): builders started at f786b2a.
-  - 5g (one test, burst by burst) waits for 5e and 5f. Then 4d (waits for D1), 7.
-  - Each step: builder DONE -> `verifier` (gate base `T-001`) -> fresh `reviewer` -> merge into `T-001` only when GREEN, `merge-ready` and SHA = `REVIEWED_SHA`, then `sh scripts/agent/gate.sh T-001` (no --reuse). Merge conflicts are only the task file's Log and Handoff lines: keep both sides (helper: keep lines, one Handoff header). A bounced step goes to a fresh builder with the findings, max 2 rounds, then one rung up.
-  - Review leftovers for the 5e, 5f, 5g builders are in the task Handoff bullet "Step 5 review leftovers" (items a to n): read them before 5g and 6a-2. Small open items: 5h review (measure double count of `(pid, None)` ticks), 6a (docstring, `pids=`, redact phone pattern).
-- **Lead to do:** after 5g merges, T-003 checks T5-1 to T5-6 are already copied; docs/schema.md is updated for step 5 and 6b. 6c updates schema.md "Not settled yet".
+  - 5g (`T-001--s5g` @ 0f60cc1): gated GREEN, in review (tests were written after the code: reviewer told to read them critically).
+  - 6d (`T-001--s6d`): failed review 3 times (path redaction in `http.py`); planner round 4 Contract written, builder on round 4. Merge by hand (task file only).
+  - Next after those: step 7 (faces: CLI, event stream, reports, web; needs 5 and 6; the planner may split the web page), 4d (waits for D1). Small leftovers are listed in the task Handoff bullet "Step 5 review leftovers" (items a to p): worth one cleanup step before or with step 7.
+  - Each step: builder DONE -> `verifier` (gate base `T-001`) -> fresh `reviewer` -> merge into `T-001` only when GREEN, `merge-ready` and SHA = `REVIEWED_SHA`, then `sh scripts/agent/gate.sh T-001` (no --reuse). Merge conflicts are only the task file's Log and Handoff lines: keep both sides (helper in the lead's scratchpad: drop marker lines, keep one Handoff header; never `sed -i -e` on macOS). A step that failed review twice goes to the planner for a Contract, then a builder.
+- **Lead to do:** add `loops`, `timed`, `endpoints`, `endpointsNote` to the `metrics.http` line of docs/schema.md after 6d merges (round 3 added no new keys beyond those). T-003 checks T5-1 to T5-6 are copied; also add: Android `date '+%N'` (API 26 and 37), `cmd notification set_dnd` on API 26/27, `pm set-permission-flags` on API 26 to 28.
 - **Waiting on people:** T-003 (emulator and a staging or mockup build).
 - **Open decisions for the product owner:** D1 (Codesoul has no JSON for its query commands; blocks only step 4d; options in the task file, "Open"); MyEtisalat login and OTP/card screen names and a checkout path (data gap); spec section 11 (taps on a production backend; unknown backend; input mechanism). ADRs 0002 to 0005 are Proposed.
 

@@ -30,3 +30,6 @@ Copied from `tasks/T-001-strata-p1.md`, "Manual checks for T-003". Each one is d
 - T5-4 Each stressor's effect read on an emulator API 26, 29 and the Xiaomi (rotation on a portrait-locked screen is `no-effect`; large screen `applied`).
 - T5-5 The guard's put-back commands (`svc bluetooth`, `cmd connectivity airplane-mode`, `cmd notification set_dnd`) on API 26 and 37.
 - T5-6 Pull the cable mid-burst and plug it back within 60 s: the run goes on; reboot the emulator mid-run: the test ends "device restarted" and the journal is empty after the run.
+- T5-7 Does Android's toybox `date '+%m-%d %H:%M:%S.%N'` give nine digits on API 26 and 37? (6c-2 evidence clock; falls back to the last log line's time if not.)
+- T5-8 `cmd notification set_dnd` exists on API 26 and 27? `pm set-permission-flags` exists on API 26 to 28? Does `pm revoke`/`pm grant` change system flags so the journal's whole-line read-back (`grep -m1 '<perm>: granted'`) mismatches?
+- T5-9 `system screen_brightness` false escapes with adaptive brightness on (Xiaomi); async `svc wifi|data|bluetooth enable` settle time vs `SETTLE_S` 1.0 s; radios after airplane mode off.
