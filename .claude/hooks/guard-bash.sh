@@ -60,6 +60,16 @@ if [ "${1:-}" = "--check" ]; then
   expect 2 planner 'cd x && pytest'
   expect 0 scout 'grep -rn pytest docs'
   expect 0 reviewer 'ls' 'Check whether pytest passes'
+  # Regression: bash 3.2 (macOS sh) fails to parse an unparenthesised case pattern inside $( ), and the fallback then
+  # denied every command of a reviewer, scout or planner. A harmless command must pass for each of these roles.
+  for r in reviewer scout planner implementer; do
+    expect 0 "$r" 'echo hi'
+    expect 0 "$r" 'git rev-parse HEAD'
+    expect 0 "$r" 'git diff main...HEAD -- strata'
+  done
+  # The guard itself must not print a shell error on a harmless command (a parse error can still exit 0 elsewhere).
+  err=$(printf '{"agent_type":"reviewer","tool_input":{"command":"echo hi"}}' | CLAUDE_PROJECT_DIR=$d1 sh "$0" 2>&1 >/dev/null)
+  [ -z "$err" ] || { echo "guard self-check FAILED: harmless command as reviewer printed: $err"; bad=1; }
   DIR=$d2 expect 0 implementer 'pytest'
   DIR=$d2 expect 2 reviewer 'pytest'
   [ "$bad" = 0 ] && echo "guard self-check passed"
@@ -116,11 +126,11 @@ esac
 case "$agent" in
   implementer)
     # TEST_SOME_CMD with names is the builder's; the whole suite only when there is no TEST_SOME_CMD.
-    if [ -n "${TEST_SOME_CMD:-}" ] && [ -n "$(segs | while IFS= read -r s; do case "$s" in "$ts "?*) ;; "$tc"*|"$ts"*) echo x ;; esac; done)" ]; then
+    if [ -n "${TEST_SOME_CMD:-}" ] && [ -n "$(segs | while IFS= read -r s; do case "$s" in ("$ts "?*) ;; ("$tc"*|"$ts"*) echo x ;; esac; done)" ]; then
       deny "a builder runs only its own tests: $TEST_SOME_CMD <names>; the gate runs the suite"
     fi ;;
   reviewer|scout|planner)
-    [ -z "$(segs | while IFS= read -r s; do case "$s" in "$tc"*|"$ts"*) echo x ;; esac; done)" ] \
+    [ -z "$(segs | while IFS= read -r s; do case "$s" in ("$tc"*|"$ts"*) echo x ;; esac; done)" ] \
       || deny "a $agent runs no tests: read build/agent-receipt.md" ;;
 esac
 exit 0
