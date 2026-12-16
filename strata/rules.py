@@ -56,7 +56,11 @@ def record_consent(serial: str, folder, setting_keys=()) -> None:
     path = _consent_file(serial, folder)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps({"serial": serial, "settings": sorted(setting_keys)}), encoding="utf-8")
+    try:
+        before = set(json.loads(path.read_text(encoding="utf-8"))["settings"])
+    except (OSError, ValueError, KeyError, TypeError):
+        before = set()
+    temp.write_text(json.dumps({"serial": serial, "settings": sorted(before | set(setting_keys))}), encoding="utf-8")
     os.replace(str(temp), str(path))
 
 
@@ -78,7 +82,7 @@ def ensure_consent(serial: str, is_emulator: bool, folder, setting_keys: List[st
     if json_mode or not interactive:
         raise Refused(
             "This is a real phone and Strata has not asked you about it yet. "
-            "Run it from a terminal to be asked, or pass --yes if the product owner agreed. "
+            "Run it from a terminal to be asked, or pass --yes if you agree to these changes for this run. "
             "Settings it will change: %s." % ", ".join(setting_keys)
         )
     answer = (ask or input)(consent_question(setting_keys))

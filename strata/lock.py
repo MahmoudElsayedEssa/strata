@@ -21,11 +21,20 @@ def windows_alive(pid: int, kernel32, get_last_error) -> bool:
     return True
 
 
+def windows_pid_alive(pid: int, ctypes_module) -> bool:
+    """Set kernel32 up so the error code is the one OpenProcess just set, and the handle is a full pointer."""
+    kernel32 = ctypes_module.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes_module.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes_module.c_ulong, ctypes_module.c_int, ctypes_module.c_ulong]
+    kernel32.CloseHandle.argtypes = [ctypes_module.c_void_p]
+    return windows_alive(pid, kernel32, ctypes_module.get_last_error)
+
+
 def pid_alive(pid: int) -> bool:
     if os.name == "nt":
         import ctypes
 
-        return windows_alive(pid, ctypes.windll.kernel32, ctypes.GetLastError)
+        return windows_pid_alive(pid, ctypes)
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
@@ -43,7 +52,7 @@ class DeviceLock:
     def __init__(self, serial: str, run_id: str, folder, alive=None):
         self.serial, self.run_id = serial, run_id
         self.alive = alive or pid_alive
-        self.path = Path(folder) / ("%s.lock" % _clean(serial))
+        self.path = Path(os.path.abspath(str(folder))) / ("%s.lock" % _clean(serial))
         self.guard = self.path.with_name(self.path.name + ".take")
         self.held = False
 
@@ -71,7 +80,7 @@ class DeviceLock:
         if not text.strip():
             raise Refused(
                 "The lock file %s for device %s is empty: a run may be starting. "
-                "Try again in a moment." % (self.path.name, self.serial)
+                "Try again in a moment. If no run is starting, delete that file." % (self.path, self.serial)
             )
         try:
             data = json.loads(text)
@@ -79,7 +88,7 @@ class DeviceLock:
         except (ValueError, KeyError, TypeError):
             raise Refused(
                 "The lock file %s for device %s cannot be read. If no run is going, delete that file."
-                % (self.path.name, self.serial)
+                % (self.path, self.serial)
             )
 
     def _create(self) -> bool:
@@ -117,7 +126,7 @@ class DeviceLock:
             "Device %s is already in use by run %s (process %s). Wait for it to finish. "
             "If that run is gone (its process number may have been reused by another program), "
             "delete the file %s and start again."
-            % (self.serial, other["run_id"], other["pid"], self.path.name)
+            % (self.serial, other["run_id"], other["pid"], self.path)
         )
 
     def _take_over(self, dead: dict) -> None:
@@ -127,7 +136,7 @@ class DeviceLock:
         except FileExistsError:
             raise Refused(
                 "Another run is taking over the lock for device %s (guard file %s). "
-                "Try again in a moment; if no run is starting, delete that file." % (self.serial, self.guard.name)
+                "Try again in a moment; if no run is starting, delete that file." % (self.serial, self.guard)
             )
         os.close(fd)
         temp = None
@@ -145,7 +154,9 @@ class DeviceLock:
                 except FileExistsError:
                     self._refuse(self._read())
                 except OSError:
-                    os.replace(str(temp), str(self.path))
+                    # No hard links here: never replace, a fresh lock may have appeared since the read.
+                    if not self._create_in_place():
+                        self._refuse(self._read())
             else:
                 os.replace(str(temp), str(self.path))
             self.held = True
@@ -168,7 +179,13 @@ class DeviceLock:
         except FileNotFoundError:
             if self._create():
                 return self
-            other = self._read()
+            try:
+                other = self._read()
+            except FileNotFoundError:
+                raise Refused(
+                    "The lock file %s for device %s appeared and vanished while it was being read. "
+                    "Try again." % (self.path, self.serial)
+                )
         if self.alive(other["pid"]):
             self._refuse(other)
         self._take_over(other)

@@ -74,7 +74,9 @@ class AllowedTest(unittest.TestCase):
 
 class ConsentTest(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
         self.settings = ["animator_duration_scale", "accelerometer_rotation"]
 
     def test_real_phone_asks_once_and_lists_the_settings(self):
@@ -101,6 +103,18 @@ class ConsentTest(unittest.TestCase):
             self.assertIn("--yes", str(caught.exception))
             self.assertEqual(caught.exception.exit_code, 2)
         self.assertTrue(consent_needed("R5CT1234", False, self.folder))
+
+    def test_consent_keys_are_merged_not_replaced(self):
+        record_consent("R5CT1234", self.folder, ["a"])
+        record_consent("R5CT1234", self.folder, ["b"])
+        self.assertFalse(consent_needed("R5CT1234", False, self.folder, ["a", "b"]))
+
+    def test_yes_refusal_speaks_to_the_person_running_strata(self):
+        with self.assertRaises(Refused) as caught:
+            ensure_consent("R5CT1234", False, self.folder, self.settings, yes=False, interactive=False, json_mode=False)
+        message = str(caught.exception)
+        self.assertIn("--yes", message)
+        self.assertNotIn("product owner", message.lower())
 
     def test_yes_flag_covers_this_run_only_and_records_nothing(self):
         def ask(_question):

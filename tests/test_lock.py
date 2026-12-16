@@ -2,13 +2,15 @@ import json
 import os
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
 import time
 from unittest import mock
 
 from strata.errors import Refused
-from strata.lock import DeviceLock, windows_alive
+from strata import lock as lock_module
+from strata.lock import DeviceLock, windows_alive, windows_pid_alive
 
 
 def alive(_pid):
@@ -17,7 +19,9 @@ def alive(_pid):
 
 class DeviceLockTest(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
 
     def lock(self, serial="R5CT1234", run_id="run-1", is_alive=alive):
         return DeviceLock(serial, run_id, self.folder, alive=is_alive)
@@ -203,7 +207,7 @@ class DeviceLockTest(unittest.TestCase):
         worker.join()
         self.assertIn("run-1", str(caught.exception))
 
-    def test_an_empty_lock_file_that_stays_empty_is_refused_without_delete_advice(self):
+    def test_an_empty_lock_file_that_stays_empty_is_refused(self):
         (self.folder / "R5CT1234.lock").write_text("", encoding="utf-8")
         with mock.patch("strata.lock.time.sleep"):
             with self.assertRaises(Refused) as caught:
@@ -243,6 +247,90 @@ class DeviceLockTest(unittest.TestCase):
         found = Kernel32(77, 0)
         self.assertTrue(windows_alive(42, found, lambda: 0))
         self.assertEqual(found.closed, [77])
+
+    def test_takeover_without_hard_links_never_overwrites_a_fresh_lock(self):
+        path = self.write_dead_lock()
+        fresh = json.dumps({"run_id": "run-9", "pid": os.getpid()})
+
+        def link_fails(src, dst, *args, **kwargs):
+            if not Path(dst).exists():  # the dead lock is gone: another run puts its own in place now
+                Path(dst).write_text(fresh, encoding="utf-8")
+            raise OSError("no links here")
+
+        def gone_when_judged(pid):
+            path.unlink()
+            return False
+
+        with mock.patch("strata.lock.os.link", link_fails):
+            with self.assertRaises(Refused) as caught:
+                self.lock(run_id="run-2", is_alive=gone_when_judged).acquire()
+        self.assertIn("run-9", str(caught.exception))
+        self.assertEqual(path.read_text(encoding="utf-8"), fresh)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["R5CT1234.lock"])
+
+    def test_windows_kernel32_is_set_up_for_last_error(self):
+        class Function:
+            def __init__(self, result):
+                self.result, self.restype, self.argtypes = result, None, None
+
+            def __call__(self, *args):
+                return self.result
+
+        class Kernel32:
+            def __init__(self):
+                self.OpenProcess, self.CloseHandle = Function(0), Function(1)
+
+        class FakeCtypes:
+            c_void_p, c_ulong, c_int = "void*", "ulong", "int"
+
+            def __init__(self):
+                self.loaded, self.kernel32, self.error_reads = [], Kernel32(), 0
+
+            def WinDLL(self, name, use_last_error=False):
+                self.loaded.append((name, use_last_error))
+                return self.kernel32
+
+            def get_last_error(self):
+                self.error_reads += 1
+                return 5
+
+        fake = FakeCtypes()
+        self.assertTrue(windows_pid_alive(42, fake))
+        self.assertEqual(fake.loaded, [("kernel32", True)])
+        self.assertIsNotNone(fake.kernel32.OpenProcess.restype)
+        self.assertTrue(fake.kernel32.OpenProcess.argtypes)
+        self.assertTrue(fake.kernel32.CloseHandle.argtypes)
+        self.assertEqual(fake.error_reads, 1)
+        calls = []
+        with mock.patch.object(lock_module, "os", types.SimpleNamespace(name="nt")):
+            with mock.patch.object(lock_module, "windows_pid_alive", lambda pid, module: calls.append(pid) or True):
+                self.assertTrue(lock_module.pid_alive(7))
+        self.assertEqual(calls, [7])
+
+    def test_empty_lock_file_message_says_how_to_get_out(self):
+        lock = self.lock(run_id="run-2")
+        lock.path.write_text("", encoding="utf-8")
+        with mock.patch("strata.lock.time.sleep"):
+            with self.assertRaises(Refused) as caught:
+                lock.acquire()
+        message = str(caught.exception)
+        self.assertIn(str(lock.path), message)
+        self.assertIn("delete", message)
+
+    def test_lock_messages_name_the_full_path(self):
+        self.lock(run_id="run-1").acquire()
+        second = self.lock(run_id="run-2")
+        with self.assertRaises(Refused) as caught:
+            second.acquire()
+        self.assertTrue(os.path.isabs(str(second.path)))
+        self.assertIn(str(second.path), str(caught.exception))
+
+    def test_lock_that_vanishes_while_being_read_is_refused(self):
+        lock = self.lock(run_id="run-1")
+        with mock.patch.object(DeviceLock, "_create", return_value=False):
+            with self.assertRaises(Refused) as caught:
+                lock.acquire()
+        self.assertIn("try again", str(caught.exception).lower())
 
     def test_default_alive_check_knows_this_process_and_a_gone_one(self):
         self.lock(run_id="run-1", is_alive=None).acquire()

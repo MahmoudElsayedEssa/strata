@@ -12,7 +12,9 @@ WIFI = ("settings get global wifi_on", "settings put global wifi_on 0", "setting
 
 class JournalTest(unittest.TestCase):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
         self.device = FakeDevice({"system font_scale": "1.0", "global wifi_on": "1"})
 
     def journal(self, serial="phone-1", device=None):

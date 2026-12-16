@@ -1,7 +1,9 @@
 """What the device can do: which stressors to skip and why (FR-D5, FR-S6)."""
 from typing import List, Optional, Tuple
 
-# name, min_api (default 26), emulator_only (default False).
+from strata.device import MIN_API
+
+# name, min_api (default MIN_API, 26), emulator_only (default False).
 STRESSORS = [
     {"name": "rotation", "min_api": 26},
     {"name": "large_screen", "min_api": 26},
@@ -30,8 +32,8 @@ def skipped(stressors: List[dict], facts) -> List[Tuple[str, str]]:
         name = stressor["name"]
         if stressor.get("emulator_only") and not facts.emulator:
             result.append((name, "works only on an emulator; this device is a real phone"))
-        elif stressor.get("min_api", 0) > facts.api:
-            result.append((name, f"needs Android API {stressor['min_api']}; this device runs API {facts.api}"))
+        elif stressor.get("min_api", MIN_API) > facts.api:
+            result.append((name, f"needs Android API {stressor.get('min_api', MIN_API)}; this device runs API {facts.api}"))
         elif name == "offline" and offline_method(facts) is None:
             result.append((name, "connected over network adb with no mobile data: turning Wi-Fi off would cut Strata off"))
     return result
