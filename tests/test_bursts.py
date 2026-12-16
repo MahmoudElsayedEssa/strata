@@ -1,0 +1,630 @@
+import json
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from strata import bursts, engine, events, measure, ready
+from strata.adb import DeviceTimeout
+from strata.captures import CapturePolicy
+from strata.device import AppFacts, DeviceFacts
+from strata.journal import STOP_MONKEY, Journal
+from strata.runlog import RunLog
+from tests.fakes import FakeDevice
+
+WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written"
+SCREENS = WRITTEN / "screens"
+PACKAGE = "com.etisalat"
+MAIN = "com.etisalat.view.MainActivity"
+FILE = "/data/local/tmp/strata-burst.mks"
+LS = f"ls {FILE} 2>/dev/null"
+HEREDOC = f"cat > {FILE} <<'STRATA_EOF'\n"
+MONKEY = f"monkey -p {PACKAGE} -f {FILE} --throttle 250 -v 1"
+FRONT = "dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:'"
+OPEN = f"am start -W -n {PACKAGE}/{MAIN}"
+FORCE_STOP = f"am force-stop {PACKAGE}"
+LOCK = ready.LOCK_COMMAND
+GUARD = ("cmd statusbar collapse; echo ---strata---; settings get global wifi_on; settings get global mobile_data; "
+         "settings get global airplane_mode_on; settings get global bluetooth_on; "
+         "settings get system accelerometer_rotation; settings get system screen_brightness; "
+         "settings get global zen_mode")
+RAISE = "settings put system screen_off_timeout 1800000"
+PUT_BACK = "settings put system screen_off_timeout 60000"
+PS = "ps -A -o PID,RSS,NAME"
+CRASH = "// CRASH: com.etisalat (pid 9)\n// Short Msg: java.lang.IllegalStateException\nEvents injected: 7\n"
+
+
+def read(name):
+    return (SCREENS / name).read_text(encoding="utf-8")
+
+
+def activity(package, name):
+    return (f"  topResumedActivity=ActivityRecord{{1a2b3c4 u0 {package}/{name} t312}}\n"
+            f"    ResumedActivity: ActivityRecord{{1a2b3c4 u0 {package}/{name} t312}}\n")
+
+
+HOME = read("activities-home.txt")
+MAIN_FRONT = read("activities-main.txt")
+LAUNCHER = activity("com.miui.home", "com.miui.home.launcher.Launcher")
+LOGIN = activity(PACKAGE, "com.etisalat.view.login.LoginActivity")
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Device(FakeDevice):
+    """A FakeDevice that keeps the event list sent to it and answers Monkey from that list."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.scripts = []
+        self.runs = 0
+        self.monkey_output = None  # (run number, script) -> Monkey's output
+        self.on_script = None      # called with the text when the heredoc runs
+        self.writes = True
+
+    def shell(self, command, timeout=30):
+        if command.startswith(HEREDOC):
+            text = command[len(HEREDOC):-len("STRATA_EOF")]
+            self.scripts.append(text)
+            if self.on_script:
+                self.on_script(text)
+            if self.writes:
+                self.answers[LS] = FILE
+        elif command == f"rm -f {FILE}":
+            self.answers.pop(LS, None)
+        elif command == MONKEY:
+            self.runs += 1
+            script = self.scripts[-1]
+            cost = sum(events._cost(line) for line in events._script_lines(script))
+            output = self.monkey_output(self.runs, script) if self.monkey_output else None
+            self.answers[MONKEY] = output if output is not None else f"Events injected: {cost}\n// Monkey finished\n"
+        return super().shell(command, timeout)
+
+
+def main_entry(**extra):
+    entry = {"id": "Main", "name": "Main", "open": {"kind": "activity", "activity": MAIN},
+             "expectedActivity": MAIN, "confirm": "activity"}
+    entry.update(extra)
+    return entry
+
+
+def stressor(apply=None, undo=None, display=False, kills=False, reopen=False):
+    calls = []
+
+    def run(session, values):
+        calls.append(dict(values))
+        if apply:
+            apply(session, values)
+        return {"name": "fake", "label": "fake thing", "values": dict(values), "effect": "applied",
+                "detail": "it worked", "reopen": reopen, "killed": kills}
+
+    table = {"pick": lambda rng, facts: {"n": rng.randrange(1000)}, "apply": run, "undo": undo, "display": display,
+             "kills": kills}
+    table["calls"] = calls
+    return table
+
+
+class Rig:
+    def __init__(self, recipe=None, events_planned=250, stressors=None, hooks=None, profile=None, skipped=(), seed=7,
+                 test_extra=None):
+        tmp = tempfile.TemporaryDirectory()
+        self._tmp = tmp
+        self.tmp = Path(tmp.name)
+        self.clock = Clock()
+        self.device = Device(settings={"system screen_off_timeout": "60000"}, answers={
+            FRONT: MAIN_FRONT, LOCK: read("window-unlocked.txt"), OPEN: read("am-start-ok.txt"),
+            GUARD: (WRITTEN / "guard" / "guard-before.txt").read_text(encoding="utf-8"),
+            PS: "  PID   RSS NAME\n 4321 150000 com.etisalat\n",
+            events.AREA_COMMAND: "Physical size: 1080x2400\n---strata---\n"})
+        self.journal = Journal(self.device, "S1", folder=self.tmp / "journal")
+        self.runlog = RunLog(self.tmp / "strata-runs" / "run-1", self.clock)
+        self.stop_value = 0
+        self.session = engine.Session(
+            device=self.device, journal=self.journal,
+            profile=profile if profile is not None else {"login_activities": ["com.etisalat.view.login.LoginActivity"]},
+            app=AppFacts(PACKAGE, "1.0", 10, True, f"{PACKAGE}/{MAIN}"), facts=DeviceFacts(serial="S1", emulator=True),
+            policy=CapturePolicy([], False), runlog=self.runlog, hooks=hooks, stressors=stressors or {},
+            skipped=set(skipped), clock=self.clock, sleep=self.clock.sleep, stop=lambda: self.stop_value)
+        base = {"name": "mix", "burst": 100, "mix": {"tap": 40, "scroll": 40, "back": 20}}
+        base.update(recipe or {})
+        self.test = {"id": "t1", "n": 1, "screen": main_entry(), "recipe": base, "seed": seed, "events": events_planned}
+        self.test.update(test_extra or {})
+        self.folder = self.runlog.folder / "tests" / "t1"
+
+    def close(self):
+        self.runlog.close()
+        self._tmp.cleanup()
+
+    def run(self):
+        return bursts.run_test(self.session, self.test)
+
+    def events(self, kind=None):
+        text = (self.runlog.folder / "events.ndjson").read_text(encoding="utf-8")
+        found = [json.loads(line) for line in text.splitlines()]
+        return [e for e in found if kind is None or e["type"] == kind]
+
+    def index(self, command, start=0):
+        return self.device.log.index(command, start)
+
+    def indexes(self, command):
+        return [i for i, line in enumerate(self.device.log) if line == command]
+
+
+def rig(testcase, **kwargs):
+    made = Rig(**kwargs)
+    testcase.addCleanup(made.close)
+    return made
+
+
+def boundary_commands(device):
+    return [i for i, line in enumerate(device.log) if line.startswith(f"dumpsys gfxinfo {PACKAGE}; echo")]
+
+
+class BurstTest(unittest.TestCase):
+    def test_event_list_is_saved_in_the_test_folder_before_it_is_sent(self):
+        r = rig(self, events_planned=100)
+        seen = []
+
+        def check(text):
+            saved = r.folder / "bursts" / "b001.mks"
+            seen.append(saved.exists() and saved.read_text(encoding="utf-8") == text)
+
+        r.device.on_script = check
+        result = r.run()
+        self.assertEqual(seen, [True])
+        self.assertEqual(result["bursts"][0]["eventsFile"], "bursts/b001.mks")
+        self.assertEqual((r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8"), r.device.scripts[0])
+
+    def test_bursts_spend_the_event_budget(self):
+        r = rig(self, events_planned=250)
+        result = r.run()
+        self.assertEqual([b["events"] for b in result["bursts"]], [100, 100, 50])
+        self.assertEqual(result["events"], {"planned": 250, "sent": 250})
+        self.assertEqual([events.count_events(text) for text in r.device.scripts], [100, 100, 50])
+        self.assertEqual((result["state"], result["reason"]), ("passed", None))
+        self.assertEqual([b["injected"] for b in result["bursts"]],
+                         [sum(events._cost(line) for line in events._script_lines(text)) for text in r.device.scripts])
+
+    def test_same_seed_gives_the_same_lists(self):
+        first, second, other = (rig(self, seed=seed) for seed in (7, 7, 8))
+        for made in (first, second, other):
+            made.run()
+        self.assertEqual(first.device.scripts, second.device.scripts)
+        self.assertNotEqual(first.device.scripts, other.device.scripts)
+        self.assertEqual(first.device.scripts[1].count("\n") > 4, True)
+        self.assertNotEqual(first.device.scripts[0], first.device.scripts[1])
+
+    def test_no_tap_recipe_sends_only_scrolls_and_back(self):
+        r = rig(self, recipe={"noTap": True, "mix": {"tap": 100, "pinch": 50, "scroll": 50, "back": 10}})
+        result = r.run()
+        self.assertEqual(result["recipe"]["noTap"], True)
+        kinds = set()
+        for path in sorted((r.folder / "bursts").glob("*.mks")):
+            kinds |= {events._kind(line) for line in events._script_lines(path.read_text(encoding="utf-8"))}
+        self.assertEqual(kinds - {"RunCmd"}, {"Drag", "DispatchPress"})
+
+    def test_measurements_are_read_once_per_boundary_and_never_during_a_burst(self):
+        r = rig(self, events_planned=300)
+        r.run()
+        monkeys, reads = r.indexes(MONKEY), boundary_commands(r.device)
+        heredocs = [i for i, line in enumerate(r.device.log) if line.startswith(HEREDOC)]
+        self.assertEqual(len(monkeys), 3)
+        for before, after in zip(monkeys, monkeys[1:] + [len(r.device.log)]):
+            self.assertEqual(len([i for i in reads if before < i < after]), 1)
+        for written, run in zip(heredocs, monkeys):
+            self.assertEqual([i for i in reads if written < i < run], [])
+
+    def test_meter_starts_with_the_apps_pids(self):
+        r = rig(self, events_planned=100)
+        r.run()
+        self.assertIn(measure.start_command(PACKAGE, [4321]), r.device.log)
+        self.assertLess(r.index(PS), r.index(measure.start_command(PACKAGE, [4321])))
+        self.assertIn(f"/proc/4321/stat", r.device.log[r.index(measure.boundary_command(PACKAGE, [4321]))])
+
+
+class StressorTest(unittest.TestCase):
+    def recipe(self):
+        return {"stressors": {"fake": 1.0}}
+
+    def test_stressor_runs_after_monkey_exits_and_is_recorded_with_its_effect(self):
+        marks = []
+        table = stressor(apply=lambda session, values: marks.append(len(r.device.log)))
+        r = rig(self, events_planned=300, recipe=self.recipe(), stressors={"fake": table})
+        result = r.run()
+        monkeys = r.indexes(MONKEY)
+        self.assertEqual(len(marks), 2)  # after bursts 1 and 2, never before burst 1 or after the last
+        self.assertLess(monkeys[0], marks[0])
+        self.assertLess(marks[0], monkeys[1])
+        self.assertLess(monkeys[1], marks[1])
+        self.assertLess(marks[1], monkeys[2])
+        first = result["stressors"][0]
+        self.assertEqual((first["order"], first["burst"], first["name"], first["effect"]), (1, 1, "fake", "applied"))
+        self.assertEqual(result["stressors"][1]["order"], 2)
+        self.assertEqual(result["bursts"][0]["stressor"]["effect"], "applied")
+        self.assertIsNone(result["bursts"][2]["stressor"])
+        self.assertGreaterEqual(r.device.log.count(GUARD), 4)  # a baseline again after each stressor
+
+    def test_measurements_are_read_before_a_stressor_that_kills_the_process(self):
+        table = stressor(apply=lambda session, values: r.device.shell("KILL THE APP"), kills=True)
+        r = rig(self, events_planned=200, recipe=self.recipe(), stressors={"fake": table})
+        r.run()
+        self.assertLess(boundary_commands(r.device)[0], r.index("KILL THE APP"))
+        self.assertLess(r.index("KILL THE APP"), r.indexes(MONKEY)[1])
+
+    def test_stressor_the_device_cannot_do_is_never_applied(self):
+        table = stressor()
+        r = rig(self, events_planned=300, recipe=self.recipe(), stressors={"fake": table}, skipped=["fake"])
+        result = r.run()
+        self.assertEqual(table["calls"], [])
+        self.assertEqual(result["stressors"], [])
+
+    def test_a_display_stressor_makes_the_safe_area_be_read_again(self):
+        r = rig(self, events_planned=200, recipe=self.recipe(), stressors={"fake": stressor(display=True)})
+        r.run()
+        self.assertEqual(r.device.log.count(events.AREA_COMMAND), 2)
+        other = rig(self, events_planned=200, recipe=self.recipe(), stressors={"fake": stressor()})
+        other.run()
+        self.assertEqual(other.device.log.count(events.AREA_COMMAND), 1)
+
+    def test_an_undo_is_followed_by_a_new_guard_baseline_and_its_note_is_logged(self):
+        undone = []
+
+        def undo(session, values):
+            undone.append(len(r.device.log))
+            return "svc wifi enable failed"
+
+        r = rig(self, events_planned=200, recipe=self.recipe(), stressors={"fake": stressor(undo=undo)})
+        result = r.run()
+        self.assertEqual(len(undone), 1)  # after burst 2's boundary; none is left after the last burst's stressor
+        self.assertGreater(undone[0], r.indexes(MONKEY)[1])
+        self.assertIn(GUARD, r.device.log[undone[0]:])
+        notes = [e for e in r.events("stressor") if e["detail"].startswith("undo:")]
+        self.assertEqual([e["detail"] for e in notes], ["undo: svc wifi enable failed"])
+        self.assertIn("undo: svc wifi enable failed", result["stressors"][0]["detail"])
+
+    def test_a_stressor_that_wants_the_app_back_reopens_it(self):
+        r = rig(self, events_planned=200, recipe=self.recipe(), stressors={"fake": stressor(reopen=True)})
+        result = r.run()
+        self.assertEqual(result["reopens"], 1)
+        self.assertEqual(r.device.log.count(OPEN), 2)  # the start and the reopen
+
+
+class RecoveryTest(unittest.TestCase):
+    def crash_once(self, run, script):
+        return CRASH if run == 1 else None
+
+    def test_crash_reported_by_monkey_recovers_and_spends_the_rest_of_the_budget(self):
+        r = rig(self, events_planned=300)
+        ready.keep_screen_on(r.journal)  # what the engine does before the first test
+        r.device.monkey_output = self.crash_once
+        result = r.run()
+        stop = r.index(FORCE_STOP)
+        self.assertLess(r.indexes(MONKEY)[0], stop)
+        later = r.device.log[stop:]
+        self.assertLess(later.index(STOP_MONKEY), later.index(PUT_BACK))  # restore stops Monkey, then puts back
+        self.assertLess(later.index(PUT_BACK), later.index(RAISE))        # the screen timeout is raised again
+        self.assertLess(later.index(RAISE), later.index(OPEN))            # then the screen is opened again
+        self.assertEqual(result["reopens"], 1)
+        self.assertEqual(result["events"]["sent"], 300)
+        self.assertEqual(result["state"], "found")
+        self.assertEqual(result["bursts"][0]["stoppedBy"]["process"], PACKAGE)
+        self.assertTrue(result["bursts"][0]["recovery"])
+        self.assertEqual([(x["burst"], "IllegalState" in x["detail"]) for x in result["recoveries"]], [(1, True)])
+        self.assertEqual(len(r.events("recovery")), 1)
+        self.assertEqual(result["bursts"][0]["injected"], 7)
+        reached = events.position(r.device.scripts[0], 7)  # Monkey stopped early: only what it began counts as sent
+        self.assertTrue(0 < reached < 100)
+        self.assertEqual([b["events"] for b in result["bursts"]], [100, 100, 100, 100 - reached])
+
+    def test_a_detector_finding_of_a_crash_starts_the_same_recovery(self):
+        hooks = types.SimpleNamespace(boundary=lambda test_id, n: [{"kind": "native-crash", "signature": "sig"}] if n == 1 else [])
+        r = rig(self, events_planned=200, hooks=hooks)
+        result = r.run()
+        self.assertIn(FORCE_STOP, r.device.log)
+        self.assertEqual(len(result["recoveries"]), 1)
+        self.assertEqual(result["state"], "found")
+        self.assertEqual(result["findings"][0]["kind"], "native-crash")
+        self.assertEqual(result["bursts"][0]["findings"], result["findings"])
+
+    def test_a_backend_change_from_the_hook_ends_the_input(self):
+        hooks = types.SimpleNamespace(boundary=lambda test_id, n: [{"kind": "backend", "class": "production", "host": "api.example.com"}])
+        r = rig(self, events_planned=300, hooks=hooks)
+        result = r.run()
+        self.assertEqual((result["state"], result["reason"], result["signal"]),
+                         ("aborted", "backend changed: api.example.com", "backend"))
+        self.assertEqual(r.device.runs, 1)
+        self.assertEqual(result["findings"], [])
+
+    def test_three_failed_reopens_abort_the_test(self):
+        r = rig(self, events_planned=1000, recipe={"stay": "stay"})
+        r.device.monkey_output = lambda run, script: r.device.answers.update({FRONT: HOME})
+        result = r.run()
+        self.assertEqual(result["state"], "aborted")
+        self.assertIn("did not reopen 3 times in a row", result["reason"])
+        self.assertEqual((result["reopens"], len(result["bursts"])), (3, 3))
+
+    def test_a_reopen_that_works_resets_the_count(self):
+        r = rig(self, events_planned=800, recipe={"stay": "stay"})
+
+        def output(run, script):
+            r.device.answers[FRONT] = HOME if run % 3 != 0 else MAIN_FRONT  # runs 1, 2 leave; run 3 is back by itself
+            return None
+
+        r.device.monkey_output = output
+        result = r.run()
+        self.assertEqual(result["state"], "passed")
+        self.assertEqual(result["events"]["sent"], 800)
+        self.assertGreaterEqual(result["reopens"], 4)
+
+    def test_a_device_timeout_during_a_reopen_counts_as_a_failed_reopen(self):
+        r = rig(self, events_planned=1000, recipe={"stay": "stay"})
+        opened = []
+
+        def output(run, script):
+            r.device.answers[FRONT] = HOME
+            opened.append(run)
+            if run == 1:  # from now on the open command times out
+                def hang():
+                    raise DeviceTimeout("slow")
+                r.device.on(OPEN, hang)
+
+        r.device.monkey_output = lambda run, script: output(run, script)
+        result = r.run()
+        self.assertEqual(result["state"], "aborted")  # not "error": a timeout is the device's, and it counted as a failed reopen
+        self.assertIn("3 times in a row", result["reason"])
+        self.assertEqual(result["reopens"], 3)
+
+    def test_more_than_ten_recoveries_abort_the_test(self):
+        r = rig(self, events_planned=5000)
+        r.device.monkey_output = lambda run, script: CRASH
+        result = r.run()
+        self.assertEqual((result["state"], len(result["recoveries"]), len(result["bursts"])), ("aborted", 10, 11))
+        self.assertIn("10 recoveries", result["reason"])
+        self.assertEqual(r.device.log.count(FORCE_STOP), 10)
+
+
+class ErrorTest(unittest.TestCase):
+    def test_monkey_error_is_a_strata_error_not_a_finding(self):
+        r = rig(self, events_planned=300)
+        r.device.monkey_output = lambda run, script: "garbage"
+        result = r.run()
+        self.assertEqual(result["state"], "error")
+        self.assertTrue(result["reason"].startswith("Strata error: Monkey printed something unexpected"))
+        self.assertEqual(result["findings"], [])
+        self.assertEqual(r.device.runs, 1)
+        errors = r.events("strata-error")
+        self.assertEqual([e["test"] for e in errors], ["t1"])
+        self.assertIn("unexpected", errors[0]["detail"])
+
+    def test_an_empty_read_back_of_the_event_list_ends_the_test_as_error(self):
+        r = rig(self, events_planned=300)
+        r.device.writes = False
+        result = r.run()
+        self.assertEqual(result["state"], "error")
+        self.assertIn("the event list was not written to the device", result["reason"])
+        self.assertEqual(r.device.runs, 0)
+        self.assertNotIn(MONKEY, r.device.log)
+        self.assertEqual(result["events"]["sent"], 0)
+
+    def test_an_exception_inside_strata_ends_only_this_test_as_error(self):
+        r = rig(self, events_planned=100)
+        with mock.patch.object(events, "make_burst", side_effect=RuntimeError("boom")):
+            result = r.run()
+        self.assertEqual((result["state"], result["reason"]), ("error", "Strata error: RuntimeError: boom"))
+        self.assertEqual([e["type"] for e in r.events()][-1], "test-ended")
+        self.assertEqual(r.events("test-ended")[0]["state"], "error")
+
+    def test_a_failing_hook_costs_the_hook_not_the_test(self):
+        def broken(*args):
+            raise ValueError("detector failed")
+
+        r = rig(self, events_planned=100, hooks=types.SimpleNamespace(boundary=broken, test_ended=broken))
+        result = r.run()
+        self.assertEqual(result["state"], "passed")
+        self.assertEqual(len(r.events("strata-error")), 2)
+
+    def test_screen_that_does_not_open_ends_aborted_with_its_reason(self):
+        r = rig(self, events_planned=100)
+        r.device.answers[OPEN] = read("am-start-error.txt")
+        result = r.run()
+        self.assertEqual(result["state"], "aborted")
+        self.assertEqual(result["screen"]["confirmed"], "not-opened")
+        self.assertIn("The app could not start it", result["reason"])
+        self.assertEqual(r.device.runs, 0)
+        self.assertIsNone(result["metrics"])
+        self.assertEqual(r.events("test-ended")[0]["state"], "aborted")
+
+    def test_a_screen_that_never_comes_to_the_front_ends_aborted(self):
+        r = rig(self, events_planned=100)
+        r.device.answers[FRONT] = HOME
+        result = r.run()
+        self.assertEqual(result["state"], "aborted")
+        self.assertIn(f"Expected {MAIN} in front", result["reason"])
+
+    def test_login_screen_at_start_ends_the_test_at_once(self):
+        r = rig(self, events_planned=100)
+        r.device.answers[FRONT] = LOGIN
+        result = r.run()
+        self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", "logged out", "logged-out"))
+        self.assertEqual(r.device.runs, 0)
+
+
+class BoundaryTest(unittest.TestCase):
+    def test_boundary_reopen_is_counted(self):
+        r = rig(self, events_planned=200, recipe={"stay": "stay"})
+
+        def leave(run, script):
+            if run == 1:
+                r.device.answers[FRONT] = HOME
+                r.device.on(OPEN, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+
+        r.device.monkey_output = lambda run, script: leave(run, script)
+        result = r.run()
+        self.assertEqual((result["state"], result["reopens"]), ("passed", 1))
+        self.assertEqual([b["reopened"] for b in result["bursts"]], [True, False])
+
+    def test_a_lock_or_a_logged_out_screen_at_a_boundary_ends_input(self):
+        for name, front, reason, signal in (("locked", LAUNCHER, "screen locked", "locked"),
+                                            ("logged out", LOGIN, "logged out", "logged-out")):
+            with self.subTest(name):
+                r = rig(self, events_planned=300)
+
+                def gone(run, script, r=r, front=front, name=name):
+                    r.device.answers[FRONT] = front
+                    if name == "locked":
+                        r.device.answers[LOCK] = read("window-locked.txt")
+
+                r.device.monkey_output = lambda run, script: gone(run, script)
+                result = r.run()
+                self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", reason, signal))
+                self.assertEqual(r.device.runs, 1)
+
+    def test_an_escaped_setting_is_a_finding_of_its_burst(self):
+        r = rig(self, events_planned=200)
+
+        def wifi_off(run, script):
+            if run == 1:
+                r.device.answers[GUARD] = (WRITTEN / "guard" / "guard-wifi-off.txt").read_text(encoding="utf-8")
+                r.device.on("svc wifi enable", lambda: r.device.answers.update(
+                    {GUARD: (WRITTEN / "guard" / "guard-before.txt").read_text(encoding="utf-8")}))
+
+        r.device.monkey_output = lambda run, script: wifi_off(run, script)
+        result = r.run()
+        self.assertEqual(result["bursts"][0]["escaped"][0]["setting"], "global wifi_on")
+        self.assertEqual(result["bursts"][1]["escaped"], [])
+        self.assertEqual((result["state"], result["findings"][0]["kind"]), ("found", "input-escaped"))
+
+
+class LimitTest(unittest.TestCase):
+    def test_test_time_limit_ends_the_test(self):
+        r = rig(self, events_planned=1000, test_extra={"maxSeconds": 50})
+        r.device.monkey_output = lambda run, script: r.clock.sleep(30)
+        result = r.run()
+        self.assertEqual(len(result["bursts"]), 2)
+        self.assertEqual(result["state"], "passed")
+        self.assertEqual(result["reason"], "time limit reached")
+        self.assertEqual(result["events"], {"planned": 1000, "sent": 200})
+
+    def test_the_recipes_own_limit_counts_when_the_engine_gave_none(self):
+        r = rig(self, events_planned=1000, recipe={"maxMinutes": 1})
+        r.device.monkey_output = lambda run, script: r.clock.sleep(40)
+        self.assertEqual(len(r.run()["bursts"]), 2)
+
+    def test_stop_request_finishes_the_burst_and_signals_stopped(self):
+        r = rig(self, events_planned=1000)
+        r.device.monkey_output = lambda run, script: setattr(r, "stop_value", 1)
+        result = r.run()
+        self.assertEqual(len(result["bursts"]), 1)
+        self.assertEqual(result["bursts"][0]["injected"] > 0, True)
+        self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", "stopped on request", "stopped"))
+        self.assertEqual(len(r.events("burst")), 1)
+
+
+class ReplayTest(unittest.TestCase):
+    def first_run(self, test):
+        table = stressor()
+        made = rig(self, events_planned=300, recipe={"stressors": {"fake": 1.0}}, stressors={"fake": table})
+        made.run_result = made.run()
+        return made, table
+
+    def replay_of(self, made, folder_name="t1"):
+        result = made.run_result
+        return {"folder": str(made.folder),
+                "bursts": [{"n": b["n"], "eventsFile": b["eventsFile"]} for b in result["bursts"]],
+                "stressors": [{"burst": s["burst"], "name": s["name"], "values": s["values"]} for s in result["stressors"]]}
+
+    def test_replay_resends_the_saved_lists_and_stressors_unchanged(self):
+        first, table = self.first_run(None)
+        replay = self.replay_of(first)
+        again_table = stressor()
+        second = rig(self, events_planned=300, recipe={"stressors": {"fake": 0.0}}, seed=99, stressors={"fake": again_table},
+                     test_extra={"replay": replay})
+        with mock.patch.object(events, "make_burst", side_effect=AssertionError("nothing is generated")):
+            result = second.run()
+        self.assertEqual(second.device.scripts, first.device.scripts)
+        self.assertEqual(again_table["calls"], table["calls"])  # the recorded values, not drawn again
+        self.assertEqual([s["values"] for s in result["stressors"]], [s["values"] for s in first.run_result["stressors"]])
+        self.assertEqual(result["events"]["sent"], 300)
+        self.assertEqual([b["eventsFile"] for b in result["bursts"]], ["bursts/b001.mks", "bursts/b002.mks", "bursts/b003.mks"])
+        self.assertEqual((second.folder / "bursts" / "b002.mks").read_bytes(), (first.folder / "bursts" / "b002.mks").read_bytes())
+        self.assertEqual(second.device.log.count(events.AREA_COMMAND), 0)
+
+    def test_until_first_stops_after_the_first_burst_with_a_finding(self):
+        first, table = self.first_run(None)
+        replay = self.replay_of(first)
+        replay["untilFirst"] = True
+        second = rig(self, events_planned=300, test_extra={"replay": replay},
+                     hooks=types.SimpleNamespace(boundary=lambda test_id, n: [{"kind": "leak"}] if n == 2 else []),
+                     stressors={"fake": stressor()})
+        result = second.run()
+        self.assertEqual(len(result["bursts"]), 2)
+        self.assertEqual(result["state"], "found")
+        self.assertEqual(result["events"]["sent"], 200)
+        self.assertEqual(len(result["stressors"]), 1)  # the one after burst 1; none after the burst that found it
+
+    def test_a_recorded_stressor_this_device_cannot_do_is_not_applied(self):
+        first, table = self.first_run(None)
+        second = rig(self, events_planned=300, test_extra={"replay": self.replay_of(first)}, stressors={})
+        result = second.run()
+        self.assertEqual([s["effect"] for s in result["stressors"]], ["no-effect", "no-effect"])
+
+
+class EventsTest(unittest.TestCase):
+    def test_burst_and_stressor_events_hold_seed_file_injected_and_values(self):
+        table = stressor()
+        r = rig(self, events_planned=200, recipe={"stressors": {"fake": 1.0}}, stressors={"fake": table})
+        result = r.run()
+        self.assertEqual(r.events("test-started")[0]["test"], "t1")
+        burst_events = r.events("burst")
+        self.assertEqual([e["burst"] for e in burst_events], [1, 2])
+        for event, burst in zip(burst_events, result["bursts"]):
+            self.assertEqual((event["seed"], event["eventsFile"], event["injected"], event["events"]),
+                             (events.burst_seed(7, event["burst"]), burst["eventsFile"], burst["injected"], 100))
+            self.assertEqual(event["seed"], burst["seed"])
+        (stress,) = r.events("stressor")
+        self.assertEqual((stress["burst"], stress["name"], stress["label"], stress["effect"]), (1, "fake", "fake thing", "applied"))
+        self.assertEqual(stress["values"], table["calls"][0])
+        self.assertEqual(stress["values"], result["stressors"][0]["values"])
+        kinds = [e["type"] for e in r.events()]
+        self.assertEqual(kinds, ["test-started", "burst", "stressor", "burst", "test-ended"])
+        self.assertEqual(r.events("test-ended")[0]["state"], "passed")
+
+    def test_the_hooks_are_called_and_the_result_is_complete(self):
+        calls = []
+        hooks = types.SimpleNamespace(test_started=lambda test, folder: calls.append(("started", test["id"], Path(folder).name)),
+                                      test_ended=lambda result: calls.append(("ended", result["state"])))
+        r = rig(self, events_planned=100, hooks=hooks)
+        result = r.run()
+        self.assertEqual(calls, [("started", "t1", "t1"), ("ended", "passed")])
+        for key in ("id", "n", "screen", "recipe", "seed", "events", "state", "reason", "findingIds", "findings", "metrics",
+                    "bursts", "stressors", "recoveries", "reopens", "signal"):
+            self.assertIn(key, result)
+        self.assertEqual(result["screen"], {"id": "Main", "confirmed": "confirmed"})
+        self.assertIsNotNone(result["metrics"])
+        self.assertEqual(result["metrics"]["launchMs"], [812])
+        self.assertIn("edge zones not readable; fixed margins used", result["notes"])
+
+
+class EngineTest(unittest.TestCase):
+    def test_the_engine_runs_this_module_by_default_and_restores_afterwards(self):
+        r = rig(self, events_planned=200, recipe={"stressors": {"fake": 1.0}}, stressors={"fake": stressor()})
+        run = engine.run_plan(r.session, [r.test], "test")
+        self.assertEqual((run["status"], run["exitCode"], run["restored"]), ("completed", 0, True))
+        self.assertEqual([t["state"] for t in run["tests"]], ["passed"])
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+        self.assertEqual(r.device.log.count(FORCE_STOP), 0)
+        self.assertEqual(r.journal.pending(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
