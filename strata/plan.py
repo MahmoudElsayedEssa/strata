@@ -112,7 +112,7 @@ def _read_plan(path: Path):
     except FileNotFoundError:
         raise Refused("%s: no plan file there." % path)
     except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
-        raise Refused("%s: cannot read the plan (%s)." % (path, err))
+        raise Refused("%s: cannot read the plan (%s)." % (recipes._shown(path), err))
     try:
         return json.loads(text)
     except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
@@ -253,7 +253,7 @@ def dry_run(tests, backend_class, acknowledged, skipped, captures_off=False) -> 
     """What a run would do, without a device change. A refusal (FR-S3) is raised as in a run."""
     to_run, refused = rules.allowed([_item(t) for t in tests], backend_class, acknowledged, True)
     running = [item["test"] for item in to_run]
-    usable = {name for t in running for name, chance in t["recipe"]["stressors"].items() if chance > 0}
+    usable = {name for t in running for name, chance in t["recipe"]["stressors"].items() if recipes.chance_above_zero(chance)}
     needs, seen = [], set()
     for t in running:
         name = t["recipe"].get("name", INLINE_NAME)

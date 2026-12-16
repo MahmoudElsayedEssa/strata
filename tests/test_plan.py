@@ -228,6 +228,12 @@ class PlanFileTest(PlanCase):
         self.assertEqual(tests[0]["recipe"]["maxMinutes"], 5)
         self.assertNotIn("maxMinutes", tests[1]["recipe"])
 
+    def test_a_plan_path_with_a_nul_is_shown_escaped(self):
+        with self.assertRaises(Refused) as caught:
+            plan.load_plan("a\0b/p.json", self.profile, self.catalogue)
+        self.assertIn("\\x00", str(caught.exception))
+        self.assertNotIn("\0", str(caught.exception))
+
     def test_a_relative_recipe_path_in_a_plan_is_read_from_the_plan_folder(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

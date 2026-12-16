@@ -72,13 +72,18 @@ def _compile(pattern, where, key, groups=()):
     return pattern
 
 
+def _shown(path):
+    """The path for a message: escaped when it holds a NUL (so no raw NUL reaches a terminal or a log)."""
+    return repr(str(path)) if "\0" in str(path) else path
+
+
 def _read_json(path, what):
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
-        raise Refused(f"{path}: cannot read the {what} ({err}).")
+        raise Refused(f"{_shown(path)}: cannot read the {what} ({err}).")
     try:
         return json.loads(text)
     except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
@@ -115,7 +120,7 @@ def _locate(name_or_path):
     path = Path(text)
     file = path / PROFILE_FILE if path.is_dir() else path
     if not file.is_file():
-        raise Refused(f"{file}: no profile file there. Give a profile folder or a profile.json.")
+        raise Refused(f"{_shown(file)}: no profile file there. Give a profile folder or a profile.json.")
     return file
 
 

@@ -24,7 +24,7 @@ SCROLL_STEPS, FLING_STEPS, PINCH_STEPS = 20, 5, 10  # as written by `events._scr
 MAX_EVENTS_FILE_BYTES = 1024 * 1024  # a burst is at most `recipes.MAX_BURST` lines of under 200 bytes
 MAX_BACKGROUND_S = 60                # `background` waits at most this long (a run waits 5 s)
 # The grammar of `events.make_burst`, nothing wider: a line Strata does not write is never sent (full match each).
-MARKER = re.compile(r"RunCmd\(log -t STRATA t[0-9]{1,6}b[0-9]{1,6}e[0-9]{1,9}\)")
+MARKER = re.compile(r"RunCmd\(log -t STRATA t[1-9][0-9]{0,5}b[1-9][0-9]{0,5}e[1-9][0-9]{0,8}\)")
 TAP = re.compile(r"Tap\(%s,%s\)" % (_N, _N))
 HOLD = re.compile(r"PressAndHold\(%s,%s,%s\)" % (_N, _N, _N))
 DRAG = re.compile(r"Drag\(%s,%s,%s,%s,%s\)" % (_N, _N, _N, _N, _S))
@@ -121,7 +121,7 @@ def _chance_above_zero(manifest, name):
     recipe = manifest.get("recipe")
     chances = recipe.get("stressors") if isinstance(recipe, dict) else None
     chance = chances.get(name) if isinstance(chances, dict) else None
-    return isinstance(chance, (int, float)) and not isinstance(chance, bool) and chance > 0
+    return recipes.chance_above_zero(chance)
 
 
 def check_stressors(manifest, where="this test"):
@@ -262,8 +262,9 @@ def build_test(replay, catalogue, until_first):
     A replay file may never do more than a normal run: each file must be what `events.make_burst` writes for this
     recipe (grammar, kinds of the mix, at most `burst` input events) with every coordinate on the recorded screen.
     Accepted gaps: the system-bar edges are not refused (the drawing area is not in the manifest; a later step after
-    7n adds it), and a file swapped between this check and `bursts._script` (that takes a process already running as
-    the user).
+    7n adds it), a replay of a replay recorded on a bigger device is refused ("off the screen"; the replay's manifest
+    has the replaying device's size, and the drawing-area step compares against the current device), and a file
+    swapped between this check and `bursts._script` (that takes a process already running as the user).
     """
     recorded = replay.manifest
     files = check_files(recorded, replay.test_folder)

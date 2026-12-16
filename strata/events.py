@@ -9,6 +9,8 @@ import string
 from collections import namedtuple
 from typing import Iterable, List, Optional, Tuple
 
+from strata import recipes
+
 Area = namedtuple("Area", "left top right bottom")
 
 AREA_COMMAND = (
@@ -240,8 +242,7 @@ def stressor_for(test_seed: int, n: int, recipe: dict, available: Iterable[str])
         return None
     chances, available = recipe.get("stressors") or {}, set(available)
     if recipe.get("stressorOrder") == "each":
-        turns = [name for name, chance in chances.items() if name in available
-                 and isinstance(chance, (int, float)) and not isinstance(chance, bool) and chance > 0]
+        turns = [name for name, chance in chances.items() if name in available and recipes.chance_above_zero(chance)]
         return turns[n - 2] if n - 2 < len(turns) else None
     rng = random.Random(f"{test_seed}:stress:{n}")
     for name in sorted(chances):

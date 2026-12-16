@@ -42,6 +42,11 @@ def is_number(value):
         return False
 
 
+def chance_above_zero(value):
+    """True for a number above 0: the one rule for which stressors count (consent, dry run, replay and the draw)."""
+    return is_number(value) and value > 0
+
+
 MAX_MINUTES = 10080  # one week
 MAX_WEIGHT = 1000000  # 8 kinds of at most 1e6 each cannot add up to more than a float holds, so no sum check
 MINUTES_PROBLEM = "must be a number above 0, up to %d (one week)." % MAX_MINUTES
@@ -120,13 +125,18 @@ def check_recipe(data, where) -> dict:
     return recipe
 
 
+def _shown(path):
+    """The path for a message: escaped when it holds a NUL (so no raw NUL reaches a terminal or a log)."""
+    return repr(str(path)) if "\0" in str(path) else path
+
+
 def _read(path: Path) -> dict:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise Refused("%s: no recipe file there. Built-in recipes: %s." % (path, ", ".join(BUILT_IN)))
     except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
-        raise Refused("%s: cannot read the recipe (%s)." % (path, err))
+        raise Refused("%s: cannot read the recipe (%s)." % (_shown(path), err))
     try:
         data = json.loads(text)
     except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
