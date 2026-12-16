@@ -4,8 +4,8 @@ The page is built from `results.json` alone, holds its own CSS, loads nothing, a
 (FR-S13) leaves out captures, UI dumps and raw log lines.
 """
 
-import copy
 import html
+import ipaddress
 import json
 import os
 import re
@@ -23,7 +23,9 @@ ACCOUNT_NOTE = "This report holds captures; each one shows a logged-in account."
 # CAPTURE_NOTE (or import it): any other wording stays in the shareable copy.
 CAPTURE_NOTE = "Captures show a logged-in account."
 HOST_LEFT_OUT = "a host not on the test list"
-SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps, raw log lines, the device serial and backend hosts. "
+HOST_MARK = "[host]"
+SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps, raw log lines, the device serial and the backend hosts the run saw; "
+                  "other host names are left out where Strata recognises them. "
                   "It keeps redacted stacks, signatures, statistics and replay commands. "
                   "Redaction is best effort: stacks, signatures and notes may still hold personal data; "
                   "read it before you send it.")
@@ -133,42 +135,109 @@ def _write_private(path, text):
 # untouched, NFR-4).
 _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 
-# Shareable copy (FR-S13): the device serial and backend hosts are left out of every text, best effort.
+# Shareable copy (FR-S13): the device serial and the backend hosts are left out of every text, best effort.
+# Known gaps, named on purpose: (1) only hosts the run saw are known (results.json does not carry the profile's hosts, FR-R7),
+# so a 2-label host the run never saw (foo.eg) is not guessed and can leak; (2) dict keys are never scrubbed, only values;
+# (3) a serial under 4 characters is not scrubbed: too likely to hit ordinary words.
 _SERIAL_FORMS = re.compile(r"emulator-[0-9]+|[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+")
 _IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?(?![0-9])")
-_HOST_NAME = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+(?:com|net|org|io|dev|app|co|biz|info|eu|local|internal|lan|corp|home|test|example|localhost)"
-                        r"(?::[0-9]+)?(?![\w-])", re.IGNORECASE)
+_IPV6 = re.compile(r"\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?|(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+_NAME_TOKEN = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::[0-9]{1,5})?(?![\w-])")
 _BACKEND_CHANGED = re.compile(r"(backend changed: ).*")
+_BACKEND_CHANGED_HOST = re.compile(r"backend changed: ([^\s,;]+)")
 SERIAL_LEFT_OUT = "[serial]"
+_PACKAGE_ROOTS = frozenset({"com", "org", "net", "io", "java", "javax", "android", "androidx", "kotlin", "kotlinx", "dalvik",
+                            "libcore", "sun", "okhttp3", "retrofit2", "dagger"})
+_GENERIC_TLDS = frozenset({"com", "net", "org", "info", "biz", "dev", "app", "local", "internal", "test", "example"})
+# Parts of results.json that are never hosts: a versionName such as 37.6.0.1 is not an address.
+_NO_GUESS_KEYS = frozenset({"schema", "runId", "folder", "startedAt", "endedAt", "app"})
 
 
-def _without_private_names(results):
-    """A copy of the results for the shareable page: the device serial and hosts replaced in the texts that can name them."""
-    copied = copy.deepcopy(results)
-    serial = _text(_dict(copied.get("device")).get("serial"))
-    serial = serial if len(serial) >= 4 else ""
-    copied = _scrub_serial(copied, serial)
-    for test in _dicts(copied.get("tests")):
+def _looks_like_host(token):
+    labels = token.split(":")[0].lower().split(".")
+    if labels[0] in _PACKAGE_ROOTS:
+        return False
+    if labels[-1] in _GENERIC_TLDS:
+        return True
+    return len(labels) >= 3 and len(labels[-1]) == 2 and labels[-1].isalpha()
+
+
+def _known_hosts(results):
+    """The hosts this run saw: backend evidence, hosts named in the backend reason and notSeen, and a backend change."""
+    backend = _dict(results.get("backend"))
+    found = []
+    for entry in _dicts(backend.get("evidence")):
+        if isinstance(entry.get("host"), str) and entry["host"].strip():
+            found.append(entry["host"].strip().lower().rstrip("."))
+    for text in (backend.get("reason"), backend.get("notSeen")):
+        if not isinstance(text, str):
+            continue
+        found += [match.group(0).split(":")[0] for match in _IPV4.finditer(text)]
+        for match in _NAME_TOKEN.finditer(text):
+            labels = match.group(0).split(":")[0].lower().split(".")
+            if len(labels) >= 2 and len(labels[-1]) >= 2 and labels[0] not in _PACKAGE_ROOTS:
+                found.append(".".join(labels))
+    for test in _dicts(results.get("tests")):
         if isinstance(test.get("reason"), str):
-            test["reason"] = _scrub_hosts(test["reason"])
-    return copied
+            for match in _BACKEND_CHANGED_HOST.finditer(test["reason"]):
+                host = match.group(1).rstrip(".)").lower()
+                if "." in host or ":" in host:
+                    found.append(host)
+    return list(dict.fromkeys(found))
 
 
-def _scrub_serial(value, serial):
+def _known_pattern(hosts):
+    if not hosts:
+        return None
+    names = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
+    return re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)*(?:%s)(?::[0-9]{1,5})?(?![\w-])" % names, re.IGNORECASE)
+
+
+def _ipv6_part(match):
+    text = match.group(0)
+    core = text[1:text.index("]")] if text.startswith("[") else text
+    try:
+        ipaddress.IPv6Address(core)
+    except ValueError:
+        return text
+    return HOST_MARK
+
+
+def _name_part(match):
+    return HOST_MARK if _looks_like_host(match.group(0)) else match.group(0)
+
+
+def _scrub_text(text, serial_pattern, known, guess):
+    if serial_pattern:
+        text = serial_pattern.sub(SERIAL_LEFT_OUT, text)
+    text = _SERIAL_FORMS.sub(SERIAL_LEFT_OUT, text)
+    text = _BACKEND_CHANGED.sub(lambda match: match.group(1) + HOST_LEFT_OUT, text)
+    if guess:
+        text = _IPV4.sub(HOST_MARK, _IPV6.sub(_ipv6_part, text))
+    if known:
+        text = known.sub(HOST_MARK, text)
+    if guess:
+        text = _NAME_TOKEN.sub(_name_part, text)
+    return text
+
+
+def _scrub(value, serial_pattern, known, guess):
+    """New containers with every string scrubbed; dict keys stay as they are; numbers, bools and None pass through."""
     if isinstance(value, str):
-        if serial:
-            value = value.replace(serial, SERIAL_LEFT_OUT)
-        return _SERIAL_FORMS.sub(SERIAL_LEFT_OUT, value)
+        return _scrub_text(value, serial_pattern, known, guess)
     if isinstance(value, list):
-        return [_scrub_serial(item, serial) for item in value]
+        return [_scrub(item, serial_pattern, known, guess) for item in value]
     if isinstance(value, dict):
-        return {key: _scrub_serial(item, serial) for key, item in value.items()}
+        return {key: _scrub(item, serial_pattern, known, guess) for key, item in value.items()}
     return value
 
 
-def _scrub_hosts(reason):
-    reason = _BACKEND_CHANGED.sub(lambda match: match.group(1) + HOST_LEFT_OUT, reason)
-    return _HOST_NAME.sub(HOST_LEFT_OUT, _IPV4.sub(HOST_LEFT_OUT, reason))
+def _without_private_names(results):
+    """A copy of the results for the shareable page: the serial and the hosts replaced in every text."""
+    serial = _text(_dict(results.get("device")).get("serial"))
+    serial_pattern = re.compile(re.escape(serial), re.IGNORECASE) if len(serial) >= 4 else None
+    known = _known_pattern(_known_hosts(results))
+    return {key: _scrub(value, serial_pattern, known, key not in _NO_GUESS_KEYS) for key, value in results.items()}
 
 
 def _e(value):

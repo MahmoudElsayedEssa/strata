@@ -385,6 +385,83 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("emulator-5554", page)
         self.assertNotIn("192.168.1.5:5555", page)
 
+    def test_a_backend_host_the_run_saw_is_left_out_of_every_text_of_the_shareable_copy(self):
+        stack = ["java.net.UnknownHostException: Unable to resolve host \"MAB.etisalat.com.eg\": No address associated with hostname",
+                 "at com.example.A.b(A.kt:9)"]
+        stressors = [{"burst": 1, "name": "offline", "effect": "no effect", "detail": "no route to api.stg.etisalat.eg:8443"}]
+        results = small(
+            backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "production", "calls": 3},
+                                                   {"host": "stg.etisalat.eg", "kind": "test", "calls": 9}]},
+            findings=[finding(stack=stack, signature="UnknownHostException: mab.etisalat.com.eg")],
+            tests=[one_test(stressors=stressors, notes=["slow answer from Stg.Etisalat.eg"])],
+            reason="stopped after calling mab.etisalat.com.eg", notes=["the app called mab.etisalat.com.eg:443 first"],
+            stratErrors=[{"test": "t1", "detail": "probe of stg.etisalat.eg failed"}],
+            skipped=[{"stressor": "offline", "reason": "cannot resolve MAB.ETISALAT.COM.EG"}])
+        shareable = report.render(results, shareable=True)
+        page = shareable.lower()
+        self.assertNotIn("etisalat.com.eg", page)
+        self.assertNotIn("stg.etisalat.eg", page)
+        words = text_of(shareable)
+        self.assertIn("[host]", words)
+        self.assertIn("java.net.UnknownHostException", words)
+        private = report.render(results).lower()
+        self.assertIn("mab.etisalat.com.eg", private)
+        self.assertIn("stg.etisalat.eg", private)
+
+    def test_hosts_named_in_the_backend_reason_or_a_backend_change_are_left_out_everywhere(self):
+        results = small(
+            backend={"class": "unknown", "reason": "Host not in the profile: eand.eg.", "notSeen": "no call to 10.20.30.40 seen"},
+            tests=[one_test(state="aborted", reason="backend changed: pay.eg")],
+            notes=["retry to pay.eg and eand.eg failed"],
+            findings=[finding(stack=["java.net.ConnectException: connect to 10.20.30.40 failed", "at com.example.A.b(A.kt:9)"])])
+        shareable = report.render(results, shareable=True)
+        for hidden in ("pay.eg", "eand.eg", "10.20.30.40"):
+            self.assertNotIn(hidden, shareable)
+        self.assertIn("backend changed: a host not on the test list", text_of(shareable))
+
+    def test_unknown_host_names_are_guessed_but_package_and_class_names_stay(self):
+        kept = ["front not in the package com.etisalat.app", "java.net.UnknownHostException", "Strata error: OSError: disk full",
+                "at com.etisalat.view.Foo.bar(Foo.kt:42)", "androidx.compose.ui.Foo", "MainActivity.kt line 4", "R.id.home", "v1.20.300"]
+        results = small(backend={"class": "test", "evidence": []},
+                        notes=["calls to stg.etisalat.eg, app.eand.com.eg, api.shop.example.com and stg.internal"],
+                        tests=[one_test(state="error", reason=kept[0]), one_test(id="t2", n=2, state="error", reason=kept[2])],
+                        findings=[finding(stack=[kept[1], kept[3], kept[4], kept[5], kept[6], kept[7]])])
+        shareable = report.render(results, shareable=True)
+        for hidden in ("stg.etisalat.eg", "app.eand.com.eg", "api.shop.example.com", "stg.internal"):
+            self.assertNotIn(hidden, shareable)
+        words = text_of(shareable)
+        for word in kept:
+            self.assertIn(word, words)
+            self.assertNotIn("[host]", word)
+        self.assertIn("[host]", words)
+
+    def test_ip_addresses_v4_and_v6_are_left_out_but_times_and_code_stay(self):
+        results = small(notes=["tried 2001:db8::1, [fe80::1]:443, fe80::1%wlan0 and 10.0.2.2 at 12-16 10:00:00.123 then a 12:30:45 b in Foo::bar"])
+        shareable = report.render(results, shareable=True)
+        for hidden in ("2001:db8::1", "[fe80::1]:443", "fe80::1%wlan0", "10.0.2.2"):
+            self.assertNotIn(hidden, shareable)
+        words = text_of(shareable)
+        for kept in ("12-16 10:00:00.123", "a 12:30:45 b", "Foo::bar"):
+            self.assertIn(kept, words)
+
+    def test_the_serial_is_left_out_in_any_letter_case_and_a_short_one_is_kept(self):
+        results = small(device={"model": "Pixel 8", "serial": "R58N20ABCD"},
+                        notes=["lost r58n20abcd twice", "then R58N20ABCD once"])
+        shareable = report.render(results, shareable=True)
+        self.assertNotIn("r58n20abcd", shareable.lower())
+        self.assertIn("[serial]", text_of(shareable))
+        short = small(device={"model": "Pixel 8", "serial": "ab1"}, notes=["lab1 ready"])
+        self.assertIn("lab1 ready", text_of(report.render(short, shareable=True)))
+
+    def test_the_app_block_and_run_names_are_not_taken_for_hosts(self):
+        results = small(app={"package": "com.etisalat.app", "versionName": "37.6.0.1", "versionCode": 1, "buildType": "debug"})
+        shareable = report.render(results, shareable=True)
+        words = text_of(shareable)
+        self.assertIn("37.6.0.1", words)
+        self.assertIn("com.etisalat.app", words)
+        self.assertIn(escaped(results["runId"]), shareable)
+        self.assertNotIn("[host]", words.replace("a host not on the test list", ""))
+
     def test_a_long_stack_is_cut_at_200_lines(self):
         lines = ["at com.example.A.f%d(A.kt:%d)" % (n, n) for n in range(1000)]
         page = report.render(small(findings=[finding(stack=lines)]))
