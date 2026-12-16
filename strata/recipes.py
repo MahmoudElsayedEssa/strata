@@ -2,6 +2,7 @@
 import difflib
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Optional
@@ -13,10 +14,11 @@ RECIPES = Path(__file__).resolve().parent.parent / "recipes"
 BUILT_IN = ("taps", "fast", "restore", "offline", "rotate", "largescreen", "bigtext", "chaos", "sweep")
 MIX_KEYS = ("tap", "doubleTap", "longPress", "scroll", "fling", "pinch", "back", "text")
 MAX_BURST = 500
+MAX_EVENTS = 1000000
 KEYS = ("name", "description", "noTap", "events", "burst", "throttleMs", "mix", "stressors", "stressorOrder",
         "stay", "markerEvery", "maxMinutes", "capturesEveryBurst")
 NO_TAP_MIX = ("scroll", "back")
-NAME = re.compile(r"^[a-z0-9_-]+$")
+NAME = re.compile(r"[a-z0-9_-]+")
 DEFAULTS = {"noTap": False, "events": 1000, "burst": 100, "throttleMs": 250, "markerEvery": 10,
             "stressorOrder": "random"}
 
@@ -30,8 +32,23 @@ def closest(key, known):
     return ' Did you mean "%s"?' % near[0] if near else " Known: %s." % ", ".join(known)
 
 
-def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+def is_number(value):
+    """An int or float that is not a bool, not NaN or infinite, and fits a float (`json.loads` accepts all of those)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:  # a whole number too large for a float
+        return False
+
+
+MAX_MINUTES = 10080  # one week
+MAX_WEIGHT = 1000000  # so that no sum of weights can overflow a float
+MINUTES_PROBLEM = "must be a number above 0, up to %d (one week)." % MAX_MINUTES
+
+
+def minutes_ok(value):
+    return is_number(value) and 0 < value <= MAX_MINUTES
 
 
 def _whole(data, where, key, low, high):
@@ -47,8 +64,10 @@ def _mix(value, where):
     for key, weight in value.items():
         if key not in MIX_KEYS:
             _fail(where, "mix." + str(key), "unknown kind of event." + closest(str(key), MIX_KEYS))
-        if not _number(weight) or weight < 0:
-            _fail(where, "mix." + key, "must be a weight of 0 or more.")
+        if not is_number(weight) or not 0 <= weight <= MAX_WEIGHT:
+            _fail(where, "mix." + key, "must be a weight from 0 to %d." % MAX_WEIGHT)
+    if not math.isfinite(sum(float(weight) for weight in value.values())):
+        _fail(where, "mix", "the weights add up to more than a number can hold.")
     return dict(value)
 
 
@@ -60,7 +79,7 @@ def _stressors(value, where):
         if name not in known:
             _fail(where, "stressors." + str(name),
                   "Strata cannot apply this stressor." + closest(str(name), known))
-        if not _number(chance) or not 0 <= chance <= 1:
+        if not is_number(chance) or not 0 <= chance <= 1:
             _fail(where, "stressors." + name, "a chance must be a number from 0 to 1.")
     return dict(value)
 
@@ -85,7 +104,7 @@ def check_recipe(data, where) -> dict:
     for key in ("noTap", "capturesEveryBurst"):
         if key in recipe and not isinstance(recipe[key], bool):
             _fail(where, key, "must be true or false.")
-    _whole(recipe, where, "events", 1, 1000000)
+    _whole(recipe, where, "events", 1, MAX_EVENTS)
     _whole(recipe, where, "burst", 1, MAX_BURST)
     _whole(recipe, where, "throttleMs", 0, 10000)
     _whole(recipe, where, "markerEvery", 1, 1000000)
@@ -94,8 +113,8 @@ def check_recipe(data, where) -> dict:
     _choice(recipe, where, "stressorOrder", ("random", "each"))
     if "stay" in recipe:
         _choice(recipe, where, "stay", ("stay", "roam"))
-    if "maxMinutes" in recipe and (not _number(recipe["maxMinutes"]) or recipe["maxMinutes"] <= 0):
-        _fail(where, "maxMinutes", "must be a number above 0.")
+    if "maxMinutes" in recipe and not minutes_ok(recipe["maxMinutes"]):
+        _fail(where, "maxMinutes", MINUTES_PROBLEM)
     taps = sorted(k for k, weight in recipe["mix"].items() if weight and k not in NO_TAP_MIX)
     if recipe["noTap"] and taps:
         _fail(where, "mix", "a recipe with noTap true may only weigh %s; remove %s."
@@ -108,11 +127,11 @@ def _read(path: Path) -> dict:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise Refused("%s: no recipe file there. Built-in recipes: %s." % (path, ", ".join(BUILT_IN)))
-    except (OSError, UnicodeDecodeError) as err:
+    except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
         raise Refused("%s: cannot read the recipe (%s)." % (path, err))
     try:
         data = json.loads(text)
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
         raise Refused("%s: the recipe is not valid JSON (%s)." % (path, err))
     return check_recipe(data, str(path))
 
@@ -120,7 +139,7 @@ def _read(path: Path) -> dict:
 def load_recipe(name_or_path, folder=RECIPES) -> dict:
     """A name like `taps` is `<folder>/taps.json`; anything else is a path."""
     text = str(name_or_path)
-    if folder is not None and NAME.match(text):
+    if folder is not None and NAME.fullmatch(text):
         path = Path(folder) / (text + ".json")
     else:
         path = Path(text)

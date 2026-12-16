@@ -1,4 +1,5 @@
 """Plans: the grid of screens and recipes, plan files, checks, the estimate and the dry run (FR-C2, C3, C8, R8, U6)."""
+import copy
 import difflib
 import json
 import math
@@ -15,8 +16,10 @@ OPEN_S = 6.0
 BOUNDARY_S = 2.5
 FORMULA = "events × pace + bursts × boundary + open"
 SEED_LIMIT = 2 ** 31
+MAX_SEED = 2 ** 53 - 1  # the page reads results.json with JavaScript numbers
 PLAN_KEYS = ("schema", "name", "seed", "maxMinutes", "tests")
 TEST_KEYS = ("screen", "recipe", "events", "seed", "maxMinutes")
+MAX_EVENTS = recipes.MAX_EVENTS
 SCHEMA = "strata/1"
 INLINE_NAME = "custom"
 
@@ -25,15 +28,23 @@ def _whole(value, low=0):
     return isinstance(value, int) and not isinstance(value, bool) and value >= low
 
 
+def _seed_ok(value):
+    return _whole(value) and value <= MAX_SEED
+
+
 def _seed(value, where):
-    if not _whole(value):
-        raise Refused("%s: the seed must be a whole number of 0 or more." % where)
+    if not _seed_ok(value):
+        raise Refused("%s: the seed must be a whole number from 0 to %d." % (where, MAX_SEED))
     return value
 
 
+def _events_ok(value):
+    return _whole(value, 1) and value <= MAX_EVENTS
+
+
 def _events(value, where):
-    if not _whole(value, 1):
-        raise Refused("%s: events must be a whole number of 1 or more." % where)
+    if not _events_ok(value):
+        raise Refused("%s: events must be a whole number from 1 to %d." % (where, MAX_EVENTS))
     return value
 
 
@@ -86,12 +97,13 @@ def check_tests(tests) -> None:
         if name in seen:
             raise Refused("Two tests in the plan have the same id (%s); every test needs its own." % name)
         seen.add(name)
-        if not _whole(test.get("seed")):
-            raise Refused("Test %s has no seed (a whole number of 0 or more); Strata always keeps one." % name)
+        if not _seed_ok(test.get("seed")):
+            raise Refused("Test %s has no seed (a whole number from 0 to %d); Strata always keeps one."
+                          % (name, MAX_SEED))
         if not isinstance(test.get("screen"), dict) or not isinstance(test.get("recipe"), dict):
             raise Refused("Test %s needs a screen entry and a recipe." % name)
-        if not _whole(test.get("events"), 1):
-            raise Refused("Test %s: events must be a whole number of 1 or more." % name)
+        if not _events_ok(test.get("events")):
+            raise Refused("Test %s: events must be a whole number from 1 to %d." % (name, MAX_EVENTS))
 
 
 def _read_plan(path: Path):
@@ -99,17 +111,17 @@ def _read_plan(path: Path):
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise Refused("%s: no plan file there." % path)
-    except (OSError, UnicodeDecodeError) as err:
+    except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
         raise Refused("%s: cannot read the plan (%s)." % (path, err))
     try:
         return json.loads(text)
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
         raise Refused("%s: the plan is not valid JSON (%s)." % (path, err))
 
 
 def _plan_path(name_or_path, profile) -> Path:
     text = str(name_or_path)
-    if recipes.NAME.match(text):
+    if recipes.NAME.fullmatch(text):
         return Path(profile["_folder"]) / "plans" / (text + ".json")
     return Path(text)
 
@@ -120,9 +132,14 @@ def _check_keys(data, known, where):
             raise Refused("%s: %s: unknown key.%s" % (where, key, recipes.closest(str(key), known)))
 
 
-def _plan_recipe(raw, where, recipe_folder):
+def _plan_recipe(raw, where, recipe_folder, plan_folder, cache):
     if isinstance(raw, str):
-        return recipes.load_recipe(raw, recipe_folder)
+        if raw not in cache:  # a plan of many tests reads each recipe file once
+            if recipes.NAME.fullmatch(raw):
+                cache[raw] = recipes.load_recipe(raw, recipe_folder)
+            else:
+                cache[raw] = recipes.load_recipe(str(plan_folder / raw), None)
+        return copy.deepcopy(cache[raw])
     if isinstance(raw, dict):
         recipe = recipes.check_recipe(raw, where)
         recipe.setdefault("name", INLINE_NAME)
@@ -130,7 +147,7 @@ def _plan_recipe(raw, where, recipe_folder):
     raise Refused("%s: recipe must be a recipe name or a recipe object." % where)
 
 
-def _plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder):
+def _plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder, plan_folder, cache):
     here = "%s: tests[%d]" % (where, n - 1)
     if not isinstance(raw, dict):
         raise Refused("%s: must be an object." % here)
@@ -139,7 +156,7 @@ def _plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder):
         if key not in raw:
             raise Refused("%s: %s: is missing and needed." % (here, key))
     entry = _screen(catalogue, raw["screen"], here)
-    recipe = _plan_recipe(raw["recipe"], here + ": recipe", recipe_folder)
+    recipe = _plan_recipe(raw["recipe"], here + ": recipe", recipe_folder, plan_folder, cache)
     if "maxMinutes" in raw:
         recipe = recipes.check_recipe({**recipe, "maxMinutes": raw["maxMinutes"]}, here)
     events = _events(raw["events"], here) if "events" in raw else recipe["events"]
@@ -158,19 +175,20 @@ def load_plan(name_or_path, profile, catalogue, rng=None, recipe_folder=recipes.
     if not isinstance(data, dict):
         raise Refused("%s: the plan must be a JSON object." % where)
     _check_keys(data, PLAN_KEYS, where)
-    if data.get("schema", SCHEMA) != SCHEMA:
+    if data.get("schema") != SCHEMA:
         raise Refused('%s: schema: must be "%s".' % (where, SCHEMA))
     name = data.get("name", path.stem)
     if not (isinstance(name, str) and name):
         raise Refused("%s: name: must be a text." % where)
     plan_seed = _seed(data["seed"], where) if "seed" in data else None
     minutes = data.get("maxMinutes")
-    if "maxMinutes" in data and (isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0):
-        raise Refused("%s: maxMinutes: must be a number above 0." % where)
+    if "maxMinutes" in data and not recipes.minutes_ok(minutes):
+        raise Refused("%s: maxMinutes: %s" % (where, recipes.MINUTES_PROBLEM))
     raw_tests = data.get("tests")
     if not isinstance(raw_tests, list) or not raw_tests:
         raise Refused("%s: tests: the plan has no tests." % where)
-    tests = [_plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder)
+    cache = {}
+    tests = [_plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder, path.parent, cache)
              for n, raw in enumerate(raw_tests, 1)]
     check_tests(tests)
     return {"name": name, "maxMinutes": minutes}, tests
@@ -179,7 +197,7 @@ def load_plan(name_or_path, profile, catalogue, rng=None, recipe_folder=recipes.
 def _by_name(recipe):
     """The recipe's name when the built-in file of that name has the same content, else None."""
     name = recipe.get("name")
-    if not (isinstance(name, str) and recipes.NAME.match(name)):
+    if not (isinstance(name, str) and recipes.NAME.fullmatch(name)):
         return None
     try:
         same = recipes.digest(recipes.load_recipe(name)) == recipes.digest(recipe)
@@ -228,25 +246,26 @@ def estimate(tests) -> dict:
 
 def _item(test):
     recipe = test["recipe"]
-    return {"name": recipe.get("name"), "no_tap": recipe.get("noTap") is True, "test": test}
+    return {"name": recipe.get("name", INLINE_NAME), "no_tap": recipe.get("noTap") is True, "test": test}
 
 
-def dry_run(tests, backend_class, acknowledged, skipped) -> dict:
+def dry_run(tests, backend_class, acknowledged, skipped, captures_off=False) -> dict:
     """What a run would do, without a device change. A refusal (FR-S3) is raised as in a run."""
     to_run, refused = rules.allowed([_item(t) for t in tests], backend_class, acknowledged, True)
     running = [item["test"] for item in to_run]
     usable = {name for t in running for name, chance in t["recipe"]["stressors"].items() if chance > 0}
     needs, seen = [], set()
     for t in running:
-        if t["recipe"]["name"] not in seen:
-            seen.add(t["recipe"]["name"])
-            needs.append({"name": t["recipe"]["name"], "needs_captures": t["recipe"].get("capturesEveryBurst") is True})
+        name = t["recipe"].get("name", INLINE_NAME)
+        if name not in seen:
+            seen.add(name)
+            needs.append({"name": name, "needs_captures": t["recipe"].get("capturesEveryBurst") is True})
     return {
-        "tests": [{"id": t["id"], "screen": t["screen"]["id"], "recipe": t["recipe"]["name"],
+        "tests": [{"id": t["id"], "screen": t["screen"]["id"], "recipe": t["recipe"].get("name", INLINE_NAME),
                    "events": t["events"], "seed": t["seed"]} for t in running],
         "refused": [{"test": item["test"]["id"], "recipe": item["name"], "reason": reason}
                     for item, reason in refused],
         "skipped": [{"stressor": name, "reason": reason} for name, reason in skipped if name in usable],
         "estimate": estimate(running),
-        "captureNotes": captures.notes_before_run(needs, False),
+        "captureNotes": captures.notes_before_run(needs, captures_off),
     }

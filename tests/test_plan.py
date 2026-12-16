@@ -3,6 +3,7 @@ import copy
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from strata import plan, recipes
@@ -58,6 +59,13 @@ class GridTest(PlanCase):
         self.assertIsNot(tests[0]["recipe"], tests[2]["recipe"])
         plan.check_tests(tests)
 
+    def test_a_huge_events_is_refused_not_an_overflow(self):
+        for events in (10 ** 400, plan.MAX_EVENTS + 1):
+            with self.subTest(events):
+                with self.assertRaises(Refused) as caught:
+                    plan.grid(self.catalogue, ["Home"], ["taps"], events=events, seed=1)
+                self.assertIn("--events", str(caught.exception))
+
     def test_events_given_overrides_every_recipe(self):
         tests = plan.grid(self.catalogue, ["Home"], ["taps", "fast"], events=40, seed=1)
         self.assertEqual([t["events"] for t in tests], [40, 40])
@@ -69,9 +77,11 @@ class GridTest(PlanCase):
         same = plan.grid(self.catalogue, ["Home", "MyUsage"], ["taps"], seed=0, rng=given)
         self.assertEqual([t["seed"] for t in same], [0, 0])
         self.assertEqual(given.calls, 0)
-        for seed in (-1, True, "3"):
+        for seed in (-1, True, "3", 2 ** 53):
             with self.subTest(seed), self.assertRaises(Refused):
                 plan.grid(self.catalogue, ["Home"], ["taps"], seed=seed)
+        top = plan.grid(self.catalogue, ["Home"], ["taps"], seed=2 ** 53 - 1)
+        self.assertEqual(top[0]["seed"], plan.MAX_SEED)
 
     def test_unknown_screen_or_recipe_is_refused_naming_it(self):
         with self.assertRaises(Refused) as caught:
@@ -141,12 +151,33 @@ class PlanFileTest(PlanCase):
             "bad inline recipe": dict(base, tests=[dict(good, recipe={"burst": 0})]),
             "maxMinutes": dict(base, maxMinutes=0),
             "not an object": [1],
+            "no schema": {"tests": [good]},
+            "maxMinutes NaN": dict(base, maxMinutes=float("nan")),
+            "maxMinutes Infinity": dict(base, maxMinutes=float("inf")),
+            "test maxMinutes Infinity": dict(base, tests=[dict(good, maxMinutes=float("inf"))]),
+            "maxMinutes huge int": dict(base, maxMinutes=10 ** 400),
+            "test maxMinutes huge int": dict(base, tests=[dict(good, maxMinutes=10 ** 400)]),
+            "recipe maxMinutes huge int": dict(base, tests=[dict(good, recipe={"maxMinutes": 10 ** 400})]),
+            "events huge int": dict(base, tests=[dict(good, events=10 ** 400)]),
+            "events over the limit": dict(base, tests=[dict(good, events=plan.MAX_EVENTS + 1)]),
+            "maxMinutes over a week": dict(base, maxMinutes=recipes.MAX_MINUTES + 1),
+            "test maxMinutes over a week": dict(base, tests=[dict(good, maxMinutes=recipes.MAX_MINUTES + 1)]),
+            "seed too big": dict(base, seed=2 ** 53),
+            "test seed too big": dict(base, tests=[dict(good, seed=2 ** 53)]),
         }
         for label, data in bad.items():
             with self.subTest(label):
                 self.refused(self.write(data))
         with self.subTest("bad JSON"):
             self.refused(self.write("{nope"))
+        with self.subTest("nested too deep"):
+            self.assertIn("not valid JSON", self.refused(self.write("[" * 100000)))
+        with self.subTest("a NUL in the path"):
+            with self.assertRaises(Refused) as caught:
+                plan.load_plan("a\0b/p.json", self.profile, self.catalogue)
+            self.assertIn("p.json", str(caught.exception))
+        with self.subTest("maxMinutes message states the limit"):
+            self.assertIn("10080", self.refused(self.write(dict(base, maxMinutes=10 ** 400))))
         with self.subTest("missing file"):
             self.assertIn("nothing.json", self.refused(Path(tempfile.gettempdir()) / "strata-no-such" / "nothing.json"))
         with self.subTest("missing plan by name"):
@@ -161,9 +192,11 @@ class PlanFileTest(PlanCase):
             "seed text": lambda t: t.update(seed="1"),
             "seed bool": lambda t: t.update(seed=True),
             "seed negative": lambda t: t.update(seed=-1),
+            "seed too big": lambda t: t.update(seed=2 ** 53),
             "screen text": lambda t: t.update(screen="Home"),
             "recipe text": lambda t: t.update(recipe="taps"),
             "events 0": lambda t: t.update(events=0),
+            "events huge int": lambda t: t.update(events=10 ** 400),
         }
         for label, change in broken.items():
             with self.subTest(label):
@@ -176,6 +209,30 @@ class PlanFileTest(PlanCase):
         with self.assertRaises(Refused) as caught:
             plan.check_tests(tests + copy.deepcopy(tests))
         self.assertIn("t1", str(caught.exception))
+
+    def test_a_recipe_file_is_read_once_per_plan(self):
+        tests = [{"screen": "Home", "recipe": "taps", "seed": n} for n in range(50)]
+        path = self.write({"schema": "strata/1", "tests": tests})
+        with mock.patch.object(recipes, "_read", wraps=recipes._read) as read:
+            _, loaded = self.load(path)
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(len(loaded), 50)
+        loaded[0]["recipe"]["mix"]["tap"] = -5  # a change in one test must not leak into another
+        self.assertNotEqual(loaded[1]["recipe"]["mix"].get("tap"), -5)
+
+    def test_a_relative_recipe_path_in_a_plan_is_read_from_the_plan_folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        (folder / "mine").mkdir()
+        slow = folder / "mine" / "slow.json"
+        slow.write_text(json.dumps({"throttleMs": 900}), encoding="utf-8")
+        for label, reference in (("relative", "mine/slow.json"), ("absolute", str(slow))):
+            with self.subTest(label):
+                (folder / "plan.json").write_text(json.dumps({"schema": "strata/1", "tests": [
+                    {"screen": "Home", "recipe": reference, "seed": 1}]}), encoding="utf-8")
+                _, tests = self.load(folder / "plan.json")
+                self.assertEqual((tests[0]["recipe"]["name"], tests[0]["recipe"]["throttleMs"]), ("slow", 900))
 
     def test_a_saved_plan_loads_back_to_the_same_tests(self):
         header, tests = self.load(PLANS / "two-tests.json")
@@ -246,6 +303,23 @@ class DryRunTest(PlanCase):
         self.assertIn("bigtext", report["captureNotes"][0])
         self.assertEqual(report["refused"], [])
         self.assertEqual(report["skipped"], [])
+
+    def test_dry_run_with_captures_off_says_reduced_evidence(self):
+        tests = plan.grid(self.catalogue, ["Home"], ["bigtext"], seed=1)
+        report = plan.dry_run(tests, "test", False, [], captures_off=True)
+        self.assertEqual(len(report["captureNotes"]), 1)
+        self.assertIn("--no-captures", report["captureNotes"][0])
+        self.assertNotIn("takes a capture at every burst", report["captureNotes"][0])
+        default = plan.dry_run(tests, "test", False, [])
+        self.assertIn("takes a capture at every burst", default["captureNotes"][0])
+
+    def test_dry_run_takes_a_recipe_without_a_name(self):
+        tests = plan.grid(self.catalogue, ["Home"], ["sweep", "taps"], seed=1)
+        for t in tests:
+            del t["recipe"]["name"]
+        report = plan.dry_run(tests, "production", True, [])
+        self.assertEqual(report["tests"][0]["recipe"], "custom")
+        self.assertEqual(report["refused"][0]["recipe"], "custom")
 
     def test_a_production_backend_without_the_flag_is_refused_like_a_run(self):
         tests = plan.grid(self.catalogue, ["Home"], ["sweep"], seed=1)
