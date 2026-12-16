@@ -59,7 +59,7 @@ class BoundaryTest(unittest.TestCase):
         })
         self.device.on(DUMP_APPLY, lambda: self.device.answers.update({f"ls {DUMP_FILE} 2>/dev/null": DUMP_FILE}))
         self.journal = Journal(self.device, "phone-1", Path(tmp.name))
-        self.guard = Guard(self.device)
+        self.guard = Guard(self.device, sleep=lambda seconds: None)
         self.guard.baseline()
         self.profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"],
                         "blocked_screens": ["com.etisalat.view.pin.PinEntryActivity"]}
@@ -163,6 +163,7 @@ class BoundaryTest(unittest.TestCase):
     def test_blocked_screen_is_left_with_back(self):
         # FR-S9
         self.front("pin")
+        self.device.on(BACK, lambda: self.front("usage"))
         result = self.boundary(stay=False).check(1)
         self.assertTrue(result["back"])
         self.assertEqual(result["blocked"], "com.etisalat.view.pin.PinEntryActivity")
@@ -174,6 +175,60 @@ class BoundaryTest(unittest.TestCase):
         result = self.boundary(stay=False).check(3)
         self.assertEqual((result["back"], result["blocked"]), (False, None))
         self.assertNotIn(BACK, self.device.log)
+
+    def test_back_that_did_not_leave_the_blocked_screen_asks_for_a_reopen_in_both_modes(self):
+        # review R6: the front is read once more after Back
+        self.front("pin")
+        for stay in (False, True):
+            with self.subTest(stay=stay):
+                self.device.log.clear()
+                result = self.boundary(stay=stay).check(1)
+                self.assertTrue(result["back"])
+                self.assertTrue(result["reopen"])
+                self.assertEqual(self.device.log.count(FRONT), 2)
+
+    def test_back_that_left_the_app_asks_for_a_reopen_in_roam_mode(self):
+        # review R6: Back on the first screen leaves the app
+        self.front("pin")
+        self.device.on(BACK, lambda: self.device.answers.update({FRONT: LAUNCHER}))
+        self.assertTrue(self.boundary(stay=False).check(1)["reopen"])
+
+    def test_a_back_that_times_out_is_noted_and_asks_for_a_reopen(self):
+        # review R7
+        self.front("pin")
+
+        def hang():
+            raise DeviceTimeout("input")
+        self.device.on(BACK, hang)
+        result = self.boundary(stay=False).check(1)
+        self.assertTrue(result["reopen"])
+        self.assertTrue(any("Back" in note for note in result["notes"]))
+
+    def test_a_front_read_after_back_that_times_out_asks_for_a_reopen(self):
+        # review R6, fail closed
+        self.front("pin")
+        reads = []
+
+        def second_read_hangs():
+            reads.append(1)
+            if len(reads) == 2:
+                raise DeviceTimeout("dumpsys")
+        self.device.on(FRONT, second_read_hangs)
+        result = self.boundary(stay=False).check(1)
+        self.assertTrue(result["reopen"])
+        self.assertTrue(result["notes"])
+
+    def test_a_lock_read_that_times_out_counts_as_locked_and_is_noted(self):
+        # review R5: fail closed like ready.screen_locked; 5g waits for the unlock
+        self.device.answers[FRONT] = LAUNCHER
+
+        def hang():
+            raise DeviceTimeout("dumpsys")
+        self.device.on(LOCK, hang)
+        result = self.boundary(stay=False).check(1)
+        self.assertEqual(result["signal"], "locked")
+        self.assertFalse(result["reopen"])
+        self.assertTrue(any("lock" in note for note in result["notes"]))
 
     def test_unreadable_front_counts_as_not_the_screen(self):
         # fail closed

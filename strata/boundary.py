@@ -44,6 +44,24 @@ class Boundary:
         if seen is False:
             result["reopen"] = True
 
+    def _leave(self, result):
+        """Back, then the front once more: still blocked, unreadable or no longer the app asks for a reopen."""
+        try:
+            self.device.shell(BACK_COMMAND)
+        except DeviceTimeout as error:
+            result["notes"].append(f"Back could not be sent ({error}).")
+            result["reopen"] = True
+            return
+        result["back"] = True
+        try:
+            package, front = screens._front(self.device)
+        except DeviceTimeout as error:
+            result["notes"].append(f"The front activity after Back could not be read ({error}).")
+            result["reopen"] = True
+            return
+        if package != self.package or _listed(self.profile.get("blocked_screens"), front):
+            result["reopen"] = True
+
     def check(self, n):
         result = {"front": None, "reopen": False, "signal": None, "back": False, "blocked": None,
                   "escapes": [], "markerChecked": False, "notes": []}
@@ -66,17 +84,16 @@ class Boundary:
             try:
                 locked = ready.screen_locked(self.device)
             except DeviceTimeout as error:
-                locked = False
-                result["notes"].append(f"The lock state could not be read ({error}).")
+                locked = True  # fail closed, like ready.screen_locked; 5g waits for the unlock
+                result["notes"].append(f"The lock state could not be read ({error}), so the screen counts as locked.")
             if locked:
                 result["signal"] = "locked"
             else:
                 result["reopen"] = True
             return result
         if _listed(self.profile.get("blocked_screens"), front):
-            self.device.shell(BACK_COMMAND)
-            result["back"] = True
             result["blocked"] = front
+            self._leave(result)
         if self.stay and self.entry.get("expectedActivity"):
             if not self._expected(front):
                 result["reopen"] = True

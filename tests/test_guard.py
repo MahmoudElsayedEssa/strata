@@ -1,7 +1,8 @@
 import unittest
 from pathlib import Path
 
-from strata.guard import GUARD_SETTINGS, Guard, guard_command
+from strata.adb import DeviceTimeout
+from strata.guard import GUARD_SETTINGS, SETTLE_S, Guard, guard_command
 from tests.fakes import FakeDevice
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written" / "guard"
@@ -25,7 +26,13 @@ BEFORE = ["1", "1", "0", "0", "1", "128", "0"]
 class GuardTest(unittest.TestCase):
     def setUp(self):
         self.device = FakeDevice(answers={COMMAND: fixture("guard-before.txt")})
-        self.guard = Guard(self.device)
+        self.slept = []
+        self.guard = Guard(self.device, sleep=self.slept.append)
+
+    def timeout(self, command):
+        def hang():
+            raise DeviceTimeout(command)
+        self.device.on(command, hang)
 
     def test_shade_is_collapsed_and_seven_settings_read_in_one_call(self):
         # FR-S8 c, NFR-3
@@ -95,7 +102,6 @@ class GuardTest(unittest.TestCase):
             (3, "1", "svc bluetooth enable", "0", "svc bluetooth disable"),
             (4, "0", "settings put system accelerometer_rotation 0", "1", "settings put system accelerometer_rotation 1"),
             (5, "200", "settings put system screen_brightness 200", "50", "settings put system screen_brightness 50"),
-            (6, "0", "cmd notification set_dnd off", "1", "cmd notification set_dnd on"),
         ]
         for index, baseline, command, other, other_command in cases:
             for base, expected, changed in ((baseline, command, other), (other, other_command, baseline)):
@@ -104,7 +110,7 @@ class GuardTest(unittest.TestCase):
                     values = list(BEFORE)
                     values[index] = base
                     device.answers[COMMAND] = answer(*values)
-                    guard = Guard(device)
+                    guard = Guard(device, sleep=lambda seconds: None)
                     guard.baseline()
                     values[index] = changed
                     device.answers[COMMAND] = answer(*values)
@@ -112,6 +118,104 @@ class GuardTest(unittest.TestCase):
                     self.assertEqual(device.log[2], expected)
                     self.assertEqual(escapes[0]["setting"], GUARD_SETTINGS[index])
                     self.assertEqual((escapes[0]["before"], escapes[0]["after"]), (base, changed))
+
+    def test_do_not_disturb_is_put_back_to_its_own_mode(self):
+        # review R1: zen 0 off, 1 priority, 2 total silence, 3 alarms only; "on" would be total silence
+        commands = {"0": "cmd notification set_dnd off", "1": "cmd notification set_dnd priority",
+                    "2": "cmd notification set_dnd none", "3": "cmd notification set_dnd alarms"}
+        for start, command in commands.items():
+            other = "2" if start != "2" else "1"
+            with self.subTest(start=start):
+                device = FakeDevice()
+                values = list(BEFORE)
+                values[6] = start
+                device.answers[COMMAND] = answer(*values)
+                guard = Guard(device, sleep=lambda seconds: None)
+                guard.baseline()
+                values[6] = other
+                device.answers[COMMAND] = answer(*values)
+                device.on(command, lambda: device.answers.update({COMMAND: answer(*BEFORE[:6], start)}))
+                escapes = guard.check()
+                self.assertEqual(device.log[2], command)
+                self.assertEqual(escapes, [{"setting": "global zen_mode", "before": start, "after": other, "putBack": True}])
+
+    def test_a_put_back_that_does_not_take_is_reported_once_and_accepted(self):
+        # review R2: no second command, no second report; the value now seen is the new baseline, with a note
+        self.guard.baseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        self.assertEqual(len(self.guard.check()), 1)
+        notes = self.guard.take_notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("global wifi_on", notes[0])
+        self.device.log.clear()
+        self.assertEqual(self.guard.check(), [])
+        self.assertEqual(self.device.log, [COMMAND])
+        self.assertEqual(self.guard.take_notes(), [])
+
+    def test_the_read_back_waits_a_settle_time_after_the_put_back(self):
+        # review R3: svc and airplane-mode answer before they have finished
+        guard = Guard(self.device, sleep=lambda seconds: self.device.log.append(f"sleep {seconds}"))
+        guard.baseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        self.device.log.clear()
+        guard.check()
+        self.assertEqual(self.device.log, [COMMAND, "svc wifi enable", f"sleep {SETTLE_S}", COMMAND])
+        self.assertGreater(SETTLE_S, 0)
+
+    def test_airplane_mode_is_put_back_first_and_its_side_effects_are_not_escapes(self):
+        # review R3: airplane mode on also turns Wi-Fi and Bluetooth off; one escape, one command
+        values = ["1", "1", "0", "1", "1", "128", "0"]
+        self.device.answers[COMMAND] = answer(*values)
+        self.guard.baseline()
+        self.device.answers[COMMAND] = answer("0", "1", "1", "0", "1", "128", "0")
+        self.device.on("cmd connectivity airplane-mode disable",
+                       lambda: self.device.answers.update({COMMAND: answer(*values)}))
+        self.device.log.clear()
+        escapes = self.guard.check()
+        self.assertEqual(escapes, [{"setting": "global airplane_mode_on", "before": "0", "after": "1", "putBack": True}])
+        self.assertEqual(self.device.log, [COMMAND, "cmd connectivity airplane-mode disable", COMMAND])
+        self.assertEqual(self.slept, [SETTLE_S])
+
+    def test_a_setting_still_changed_after_the_airplane_put_back_is_put_back_next(self):
+        # review R3: the other settings are re-read after airplane mode, not trusted from the first read
+        values = ["1", "1", "0", "1", "1", "128", "0"]
+        self.device.answers[COMMAND] = answer(*values)
+        self.guard.baseline()
+        self.device.answers[COMMAND] = answer("0", "1", "1", "1", "1", "128", "0")
+        self.device.on("cmd connectivity airplane-mode disable",
+                       lambda: self.device.answers.update({COMMAND: answer("0", "1", "0", "1", "1", "128", "0")}))
+        self.device.on("svc wifi enable", lambda: self.device.answers.update({COMMAND: answer(*values)}))
+        self.device.log.clear()
+        escapes = self.guard.check()
+        self.assertEqual([(e["setting"], e["putBack"]) for e in escapes],
+                         [("global wifi_on", True), ("global airplane_mode_on", True)])
+        self.assertEqual(self.device.log, [COMMAND, "cmd connectivity airplane-mode disable", COMMAND,
+                                           "svc wifi enable", COMMAND])
+        self.assertEqual(self.slept, [SETTLE_S, SETTLE_S])
+
+    def test_a_put_back_that_times_out_still_reports_the_escape(self):
+        # review R4
+        self.guard.baseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        self.timeout("svc wifi enable")
+        escapes = self.guard.check()
+        self.assertEqual(escapes, [{"setting": "global wifi_on", "before": "1", "after": "0", "putBack": False}])
+        self.assertTrue(self.guard.take_notes())
+
+    def test_a_read_back_that_times_out_still_reports_the_escape(self):
+        # review R4
+        self.guard.baseline()
+        self.device.answers[COMMAND] = fixture("guard-wifi-off.txt")
+        calls = []
+
+        def second_read_hangs():
+            calls.append(1)
+            if len(calls) == 2:
+                raise DeviceTimeout("settings")
+        self.device.on(COMMAND, second_read_hangs)
+        escapes = self.guard.check()
+        self.assertEqual(escapes, [{"setting": "global wifi_on", "before": "1", "after": "0", "putBack": False}])
+        self.assertTrue(self.guard.take_notes())
 
 
 if __name__ == "__main__":

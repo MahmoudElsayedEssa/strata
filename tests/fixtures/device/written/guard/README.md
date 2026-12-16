@@ -10,3 +10,5 @@ They are the answer to `strata.guard.guard_command()`: `cmd statusbar collapse` 
 | `guard-wifi-off.txt` | the same with Wi-Fi off |
 
 Front-activity and keyguard fixtures for the boundary tests are in `../screens/`.
+
+Known false alarms (best effort): `svc wifi|data|bluetooth` and `cmd connectivity airplane-mode` answer before the radio has finished, so the guard waits `SETTLE_S` (1 s) before the read-back; a slow radio can still show the old value and give `putBack` False although the put-back took later. The guard then accepts the value it saw as its baseline, so the next check is quiet. Turning airplane mode on or off also changes Wi-Fi and Bluetooth: airplane mode is put back first and the other settings are read again before they are judged.
