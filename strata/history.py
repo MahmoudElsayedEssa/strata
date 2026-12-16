@@ -383,8 +383,8 @@ class _IndexLock:
             if again.st_mtime_ns == before.st_mtime_ns and self.path.read_bytes() == raw:
                 self.path.unlink()
                 if note:
-                    self._say("index.lock of process %s was older than 60 s and was taken over; if that run was still "
-                              "writing, its entry may be missing from the history." % text)
+                    self._say("index.lock of process %s was older than %g s and was taken over; if that run was still "
+                              "writing, its entry may be missing from the history." % (text, STALE_AGE))
             return True
         except FileNotFoundError:
             return True  # someone else removed it: try again
@@ -431,7 +431,8 @@ def update(root, results, clock=time.monotonic, sleep=time.sleep, alive=pidlock.
     under `<root>/index.lock` (see `_IndexLock`; a lock not taken within `wait` seconds adds a note and goes on).
     A write failure is raised (the caller decides: a run never stops for it).
     The file lock is per process (a lock with our own pid is our own leftover); `_THREADS` serialises the threads
-    of this process (the `strata ui` server), so that rule only ever meets a real leftover.
+    of this process (the `strata ui` server), so that rule only ever meets a real leftover. A thread of this process
+    waits on `_THREADS` without a limit: the other thread's write is short and its own file-lock wait is bounded.
     """
     root = Path(root)
     run_id = results.get("runId")
