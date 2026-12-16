@@ -1,0 +1,5 @@
+12-16 10:00:02.000 31687 31700 D okhttp.OkHttpClient: --> GET https://staging.example.test/api/cards?lang=en
+12-16 10:00:02.050 31687 31700 D okhttp.OkHttpClient: <-- 200 https://staging.example.test/api/cards?lang=en (50ms)
+12-16 10:00:02.100   777   790 D okhttp.OkHttpClient: --> GET https://prod.example.com/api/feed
+12-16 10:00:02.200   777   790 D okhttp.OkHttpClient: <-- 500 https://prod.example.com/api/feed (100ms)
+12-16 10:00:02.300 31687 31700 D okhttp.OkHttpClient: --> POST https://prod.example.com/api/pay

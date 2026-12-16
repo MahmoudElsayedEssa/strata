@@ -19,6 +19,7 @@ RECOVERY_KINDS = ("crash", "native-crash", "anr", "process-death")
 DEFAULT_EVENTS = 1000
 DEFAULT_BURST = 100
 DEFAULT_THROTTLE_MS = 250
+HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
 
 
 def _whole(value, default, low=1):
@@ -115,10 +116,12 @@ class _Test:
     def _open(self):
         s = self.session
         try:
-            return screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, self.journal,
-                                       s.policy, s.clock, s.sleep), ""
+            opened = screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, self.journal,
+                                         s.policy, s.clock, s.sleep)
         except DeviceTimeout as error:
             return None, f"The device did not answer while opening the screen: {error}"
+        self._hook("opened", self.id, opened)  # start, reopen and recovery alike
+        return opened, ""
 
     def _read_area(self):
         self.area, note = events.read_area(self.device, self.session.facts)
@@ -185,6 +188,10 @@ class _Test:
         self.result["bursts"].append(burst)
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1)
         change = monkey.put_script(self.device, self.journal, script)
+        answer = self._hook("burst_started", self.id, n)
+        if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
+            self._end("aborted", str(answer["abort"]), answer.get("signal"))
+            return burst
         cost = sum(events._cost(line) for line in events._script_lines(script))  # Monkey's event count: drags are many
         run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
         burst["injected"] = run.injected
@@ -203,6 +210,7 @@ class _Test:
             return burst
         self.sent += reached
         self.pids = self._measure(reached, burst)
+        self._hook("measured", self.id, n, list(self.pids))
         triggers = self._hooks(n, burst, run)
         if self.ended:
             return burst
@@ -421,8 +429,8 @@ class _Test:
         if not self.ended and (result["findings"] or self.crashed):
             result["state"] = "found"
         self._hook("test_ended", result)
-        if self.notes:
-            result["notes"] = list(self.notes)  # also a note that the hook itself caused
+        if self.notes:  # also a note that the hook itself caused; a note the hook added to the result stays
+            result["notes"] = self.notes + [n for n in result.get("notes", []) if n not in self.notes]
         self._emit("test-ended", test=self.id, state=result["state"], reason=result["reason"])
 
     # -- plumbing -------------------------------------------------------------------------------
@@ -446,4 +454,6 @@ class _Test:
                 self.notes.append(detail)
                 if "notes" in self.result:
                     self.result["notes"] = list(self.notes)
+            if name == "burst_started":  # the watcher failed, perhaps with a stop it already knew: send no input
+                return {"abort": HOOK_FAILED, "signal": None}
             return None

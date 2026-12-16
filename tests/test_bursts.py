@@ -7,9 +7,13 @@ from unittest import mock
 
 from strata import bursts, engine, events, measure, monkey, ready
 from strata.adb import DeviceTimeout
+from strata.backend import Backend
 from strata.captures import CapturePolicy
 from strata.device import AppFacts, DeviceFacts
+from strata.evidence import DATE_COMMAND
 from strata.journal import STOP_MONKEY, Journal
+from strata.observe import Observer
+from strata.recorder import Hooks
 from strata.runlog import RunLog
 from tests.fakes import FakeDevice
 
@@ -692,6 +696,183 @@ class EventsTest(unittest.TestCase):
         self.assertIsNotNone(result["metrics"])
         self.assertEqual(result["metrics"]["launchMs"], [812])
         self.assertIn("edge zones not readable; fixed margins used", result["notes"])
+
+
+class NewHooksTest(unittest.TestCase):
+    def recording(self, **extra):
+        calls = []
+
+        def note(name):
+            return lambda *args: calls.append((name,) + tuple(args))
+
+        names = ("test_started", "opened", "burst_started", "measured", "boundary", "test_ended")
+        parts = {name: note(name) for name in names}
+        parts.update(extra)
+        return calls, types.SimpleNamespace(**parts)
+
+    def test_new_hooks_are_called_in_order_around_each_burst(self):
+        calls, hooks = self.recording()
+        r = rig(self, events_planned=200, hooks=hooks)
+        sep = measure.SEPARATOR
+        r.device.answers[measure.boundary_command(PACKAGE, [4321])] = f"\n{sep}\n\n{sep}\n  PID   RSS NAME\n 4321 150000 {PACKAGE}\n"
+        r.run()
+        self.assertEqual([c[0] for c in calls], ["test_started", "opened", "burst_started", "measured", "boundary",
+                                                 "burst_started", "measured", "boundary", "test_ended"])
+        self.assertEqual([c[1:] for c in calls if c[0] == "burst_started"], [("t1", 1), ("t1", 2)])
+        self.assertEqual([c[1:] for c in calls if c[0] == "measured"], [("t1", 1, [4321]), ("t1", 2, [4321])])
+        self.assertEqual([c[1:] for c in calls if c[0] == "boundary"], [("t1", 1), ("t1", 2)])
+        opened = [c for c in calls if c[0] == "opened"][0]
+        self.assertEqual((opened[1], opened[2].state, opened[2].activity), ("t1", "confirmed", MAIN))
+
+    def test_burst_started_comes_right_before_monkey_and_measured_right_after_the_reading(self):
+        r = rig(self, events_planned=100)
+        seen = {}
+        r.session.hooks = types.SimpleNamespace(
+            burst_started=lambda test_id, n: seen.update(started=len(r.device.log)),
+            measured=lambda test_id, n, pids: seen.update(measured=len(r.device.log)),
+            boundary=lambda test_id, n: seen.update(boundary=len(r.device.log)))
+        r.run()
+        heredoc = [i for i, line in enumerate(r.device.log) if line.startswith(HEREDOC)][0]
+        self.assertLessEqual(seen["started"], r.index(MONKEY))
+        self.assertGreater(seen["started"], heredoc)  # after the list is on the device, before Monkey runs it
+        self.assertEqual(len(boundary_commands(r.device)), 1)
+        self.assertLess(boundary_commands(r.device)[0], seen["measured"])
+        self.assertEqual(seen["measured"], seen["boundary"])  # `measured` is the last thing before `boundary`
+
+    def test_opened_is_called_again_for_a_reopen_after_a_recovery(self):
+        calls, hooks = self.recording(boundary=lambda test_id, n: [{"kind": "crash", "signature": "s"}] if n == 1 else [])
+        r = rig(self, events_planned=200, hooks=hooks)
+        r.run()
+        self.assertEqual([c[0] for c in calls].count("opened"), 2)
+        order = [c[0] for c in calls]
+        self.assertLess(order.index("measured"), order.index("opened", 2))  # the reopen follows burst 1
+
+    def test_hooks_without_the_new_names_behave_as_before(self):
+        hooks = types.SimpleNamespace(test_started=lambda test, folder: None, test_ended=lambda result: None,
+                                      boundary=lambda test_id, n: [])
+        r = rig(self, events_planned=200, hooks=hooks)
+        result = r.run()
+        self.assertEqual((result["state"], result["events"]["sent"], len(result["bursts"])), ("passed", 200, 2))
+        self.assertEqual([e["type"] for e in r.events()], ["test-started", "burst", "burst", "test-ended"])
+
+    def test_a_burst_started_answer_with_an_abort_ends_the_test_before_monkey_runs(self):
+        for signal in (None, "backend"):
+            with self.subTest(signal=signal):
+                calls, hooks = self.recording(burst_started=lambda test_id, n: {"abort": "log not readable", "signal": signal})
+                r = rig(self, events_planned=200, hooks=hooks)
+                result = r.run()
+                self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", "log not readable", signal))
+                self.assertFalse([c for c in r.device.log if c.startswith("monkey ")])
+                self.assertEqual([c[0] for c in calls], ["test_started", "opened", "test_ended"])
+                self.assertEqual(result["events"]["sent"], 0)
+
+    def test_a_hook_that_raises_costs_that_hook_only(self):
+        def broken(*args):
+            raise RuntimeError("no")
+
+        r = rig(self, events_planned=100, hooks=types.SimpleNamespace(opened=broken, measured=broken))
+        result = r.run()
+        self.assertEqual((result["state"], result["events"]["sent"]), ("passed", 100))
+        self.assertTrue(any("hook measured" in note for note in result["notes"]))
+
+    def test_a_burst_started_that_raises_sends_no_input(self):
+        """The watcher failed: nobody can say the backend is safe (fail closed), the note says which hook broke."""
+        def broken(*args):
+            raise RuntimeError("no")
+
+        r = rig(self, events_planned=100, hooks=types.SimpleNamespace(burst_started=broken))
+        result = r.run()
+        self.assertEqual((result["state"], result["reason"], result["signal"], result["events"]["sent"]),
+                         ("aborted", "hook failed: the backend cannot be watched", None, 0))
+        self.assertFalse([c for c in r.device.log if c.startswith("monkey ")])
+        self.assertTrue(any("hook burst_started" in note for note in result["notes"]))
+
+    def test_notes_a_hook_adds_to_the_result_are_kept(self):
+        hooks = types.SimpleNamespace(test_ended=lambda result: result.setdefault("notes", []).append("from the observer"))
+        r = rig(self, events_planned=100, hooks=hooks)
+        result = r.run()
+        self.assertIn("from the observer", result["notes"])
+        self.assertIn("edge zones not readable; fixed margins used", result["notes"])
+
+
+class FakeFeed:
+    def lines(self):
+        return iter(())
+
+    def alive(self):
+        return False
+
+    def reason(self):
+        return "the feed ended"
+
+    def stop(self):
+        pass
+
+
+class Part:
+    """A hook part of the run that is not the observer (the manifest writer has no `burst_started`; this one can have it)."""
+
+    def __init__(self, burst_started=None):
+        self.calls = []
+        if burst_started is not None:
+            self.burst_started = burst_started
+
+    def test_started(self, test, folder):
+        self.calls.append("test_started")
+
+    def opened(self, test_id, opened):
+        self.calls.append("opened")
+
+    def test_ended(self, result):
+        self.calls.append("test_ended")
+
+
+class RealHooksTest(unittest.TestCase):
+    """The observer inside the recorder's `Hooks`, driven by `bursts.run_test`: a test that cannot be watched sends no input."""
+
+    def made(self, test, clock="12-16 10:00:00.500000000", other=None, observer_first=True):
+        r = rig(test, events_planned=200)
+        r.device.answers[DATE_COMMAND] = clock
+        r.device.stream = lambda command: FakeFeed()
+        observer = Observer(r.device, r.journal, {"hosts": {"production": ["prod.example.com"]}},
+                            AppFacts(PACKAGE, "1.0", 10, True, f"{PACKAGE}/{MAIN}"), CapturePolicy([], False), r.runlog,
+                            Backend("test", {"production": [], "test": [], "neutral": [], "unlisted": []}, [], ""),
+                            "run-20261216-100000", spawn=lambda target: None, clock=r.clock, sleep=r.clock.sleep)
+        manifest = Part()
+        parts = [observer, manifest] if other is None else [observer, other] if observer_first else [other, observer]
+        reports = []
+        r.session.hooks = Hooks(*parts, report=lambda test_id, detail: reports.append(detail))
+        return r, observer, reports
+
+    def no_input(self, r, result, reason, signal):
+        self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", reason, signal))
+        self.assertFalse([c for c in r.device.log if c.startswith("monkey ")])
+        self.assertEqual(result["events"]["sent"], 0)
+
+    def test_a_log_that_cannot_be_read_sends_no_input(self):
+        r, observer, _ = self.made(self, clock="")
+        self.no_input(r, r.run(), "log not readable: the backend cannot be watched", None)
+
+    def test_a_pending_stop_sends_no_input(self):
+        r, observer, _ = self.made(self)
+        observer._stop = {"kind": "backend", "class": "production", "host": "prod.example.com"}
+        self.no_input(r, r.run(), "backend changed: prod.example.com", "backend")
+
+    def test_another_part_that_answers_or_raises_never_overrules_the_abort(self):
+        def raises(test_id, n):
+            raise RuntimeError("second part broke")
+
+        failed = "hook failed: the backend cannot be watched"
+        stop = {"kind": "backend", "class": "production", "host": "prod.example.com"}
+        for name, other, first, reason, signal in (
+                ("answers, after the observer", Part(lambda test_id, n: {"seen": True}), True,
+                 "backend changed: prod.example.com", "backend"),
+                ("raises, after the observer", Part(raises), True, failed, None),
+                ("raises, before the observer", Part(raises), False, failed, None)):
+            with self.subTest(name=name):
+                r, observer, _ = self.made(self, other=other, observer_first=first)
+                observer._stop = dict(stop)
+                self.no_input(r, r.run(), reason, signal)
 
 
 class EngineTest(unittest.TestCase):

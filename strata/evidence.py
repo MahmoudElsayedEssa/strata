@@ -28,7 +28,7 @@ from .screens import top_activity
 
 SCREENCAP = "screencap"
 DATE_COMMAND = "date '+%m-%d %H:%M:%S.%N'"  # the device clock in the log's time format (toybox date; %N is nanoseconds)
-_CLOCK = re.compile(r"^([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+|%N))?$")  # %N: a date that cannot print fractions
+_CLOCK = re.compile(r"^([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]*|%N))?$")  # %N or nothing after the dot: a date that cannot print fractions
 WHOLE_SECONDS = "device clock has whole seconds only"
 HELD_SHOTS = 2
 LOG_BEFORE_S = 30.0
@@ -149,7 +149,7 @@ class Evidence:
         if not found:
             return None
         fraction = found.group(2)
-        if fraction is None or fraction == "%N":  # no fraction digits: the picture was taken within that second
+        if not fraction or fraction == "%N":  # no fraction digits: the picture was taken within that second
             fraction = "999"
             if WHOLE_SECONDS not in self.notes:
                 self.notes.append(WHOLE_SECONDS)
