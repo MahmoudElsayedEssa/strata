@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -21,6 +22,16 @@ SOURCE_BLOCK = {
     "blocked_words": {"en": ["pay", "confirm", "subscribe", "log out"], "ar": ["ادفع", "تأكيد", "تسجيل الخروج"]},
     "no_capture_words": ["otp", "card"],
 }
+
+
+def _case_insensitive():
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "probe"
+        probe.mkdir()
+        return (Path(tmp) / "PROBE").exists()
+
+
+CASE_INSENSITIVE = _case_insensitive()
 
 
 def make_profile(test, source=SOURCE_BLOCK):
@@ -94,7 +105,7 @@ class BuildProfileTest(unittest.TestCase):
         blocked = self.build()["blockedTexts"]
         english = {b["text"] for b in blocked if b["lang"] == "en"}
         arabic = {b["text"] for b in blocked if b["lang"] == "ar"}
-        self.assertEqual(english, {"Pay now", "Confirm the order", "Subscribe to this plan", "Log out"})
+        self.assertEqual(english, {"Pay now", "Confirm the order", "Subscribe to this plan", "Log out", "Pay later"})
         self.assertEqual(arabic, {"ادفع الآن", "تأكيد الطلب", "تسجيل الخروج"})
         pay = next(b for b in blocked if b["text"] == "Pay now")
         self.assertEqual(pay["evidence"], "values/strings.xml:4")
@@ -188,6 +199,74 @@ class BuildProfileTest(unittest.TestCase):
         with self.assertRaises(Refused) as caught:
             build_profile.build(make_profile(self, source=source), SOURCE)
         self.assertIn("registry_pattern", str(caught.exception))
+
+    def test_a_blocked_text_in_another_values_file_is_found(self):
+        blocked = self.build()["blockedTexts"]
+        later = [b for b in blocked if b["text"] == "Pay later"]
+        self.assertEqual([(b["name"], b["evidence"]) for b in later], [("pay_later", "values/extra_texts.xml:3")])
+
+    def test_blocked_texts_and_empty_no_capture_words_are_noted(self):
+        notes = self.build()["notes"]
+        self.assertTrue(any("blockedTexts" in n and "blocked.texts" in n for n in notes), notes)
+        source = dict(SOURCE_BLOCK, no_capture_words=[])
+        notes = self.build(source=source)["notes"]
+        self.assertTrue(any("no_capture_words" in n for n in notes), notes)
+
+    def test_an_unreadable_source_file_is_skipped_with_a_note_not_a_refusal(self):
+        repo = copy_repo(self)
+        (repo / "Legacy.java").write_bytes("// caf\xe9 \xff\xfe".encode("latin-1"))
+        os.symlink(repo / "gone.kt", repo / "Dangling.kt")
+        expected = build_profile.build(make_profile(self), SOURCE)
+        proposal = build_profile.build(make_profile(self), repo)
+        self.assertEqual(proposal["screens"], expected["screens"])
+        self.assertEqual(proposal["endpoints"], expected["endpoints"])
+        for name in ("Legacy.java", "Dangling.kt"):
+            self.assertTrue(any(name in n and "Skipped" in n for n in proposal["notes"]), (name, proposal["notes"]))
+
+    def test_an_unreadable_registry_is_still_refused(self):
+        repo = copy_repo(self)
+        (repo / "DeeplinkRegistry.kt").write_bytes(b"\xff\xfe\x00bad")
+        with self.assertRaises(Refused) as caught:
+            build_profile.build(make_profile(self), repo)
+        self.assertIn("DeeplinkRegistry.kt", str(caught.exception))
+
+    def test_a_match_with_an_empty_group_is_skipped_with_a_note(self):
+        repo = copy_repo(self)
+        registry = repo / "DeeplinkRegistry.kt"
+        registry.write_text(registry.read_text(encoding="utf-8").replace(
+            "    )\n}", '        ScreenInfo(screenIdentifier = "NoClass")\n    )\n}'), encoding="utf-8")
+        (repo / "Odd.kt").write_text("@GET()\nfun odd()\n", encoding="utf-8")
+        source = dict(SOURCE_BLOCK,
+                      registry_pattern=r'ScreenInfo\(screenIdentifier = "(?P<id>[^"]+)"(?:, cls = (?P<cls>[\w.]+)::class\.java)?',
+                      endpoint_pattern=r'@(?P<method>GET|POST)\((?:"(?P<path>[^"]*)")?\)')
+        proposal = build_profile.build(make_profile(self, source=source), repo)
+        self.assertNotIn("NoClass", by_id(proposal))
+        self.assertIn("MyUsage", by_id(proposal))
+        self.assertTrue(any("NoClass" in n and "Skipped" in n for n in proposal["notes"]), proposal["notes"])
+        self.assertTrue(any("Odd.kt" in n and "Skipped" in n for n in proposal["notes"]), proposal["notes"])
+        self.assertEqual(len(proposal["endpoints"]), 2)
+
+    def test_a_byte_order_mark_does_not_hide_the_package_line(self):
+        repo = copy_repo(self)
+        registry = repo / "DeeplinkRegistry.kt"
+        text = registry.read_text(encoding="utf-8").replace("import com.example.shop.HomeActivity\n", "")
+        registry.write_bytes(b"\xef\xbb\xbf" + text.encode("utf-8"))
+        screens = by_id(build_profile.build(make_profile(self), repo))
+        self.assertEqual(screens["Home"]["expectedActivity"], "com.example.shop.deeplink.HomeActivity")
+
+    @unittest.skipUnless(CASE_INSENSITIVE, "needs a case-insensitive file system")
+    def test_a_profile_folder_in_the_repo_under_another_letter_case_is_refused(self):
+        repo = copy_repo(self)
+        folder = repo / "prof2"
+        shutil.copytree(SAMPLE, folder)
+        data = json.loads((folder / "profile.json").read_text(encoding="utf-8"))
+        data["source"] = SOURCE_BLOCK
+        (folder / "profile.json").write_text(json.dumps(data), encoding="utf-8")
+        shouting = Path(str(folder).replace(repo.name, repo.name.upper()))
+        profile = profiles.load_profile(shouting)
+        with self.assertRaises(Refused):
+            build_profile.write_proposed(profile, repo)
+        self.assertFalse((folder / "catalogue.proposed.json").exists())
 
 
 if __name__ == "__main__":

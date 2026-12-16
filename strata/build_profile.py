@@ -28,11 +28,16 @@ APP_SCREEN = {"id": "app", "name": "App", "open": {"kind": "app"}, "confirm": "u
               "blocked": {"ids": [], "texts": []}, "noCapture": False, "source": "source-files"}
 
 
-def _read(path, what):
+def _read(path, what, notes=None):
+    """The text of a file. The registry (no notes) refuses when unreadable; any other file is skipped
+    with a note, so one odd file never stops the build."""
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as err:
-        raise Refused(f"{path}: cannot read the {what} ({err}).")
+        if notes is None:
+            raise Refused(f"{path}: cannot read the {what} ({err}).")
+        notes.append(f"Skipped {path}: cannot read the {what} ({err}).")
+        return None
 
 
 def _line(text, offset):
@@ -90,7 +95,12 @@ def _screens(profile, repo, notes):
     screens, dropped, seen, guessed = [copy.deepcopy(APP_SCREEN)], [], {"app": "app"}, []
     for match in re.finditer(pattern, text):
         ident = match.group("id")
-        where = f"{_rel(file, repo)}:{_line(text, match.start('id'))}"
+        where = f"{_rel(file, repo)}:{_line(text, match.start())}"
+        if not ident or not match.group("cls"):
+            notes.append(f"Skipped the registry entry at {where}"
+                         f"{f' ({ident})' if ident else ''}: the pattern gave no "
+                         f"{'id' if not ident else 'cls'}.")
+            continue
         if ident.casefold() in seen:
             dropped.append(ident)
             notes.append(f"Dropped duplicate screen id \"{ident}\" at {where}: same as \"{seen[ident.casefold()]}\" "
@@ -132,13 +142,23 @@ def _screens(profile, repo, notes):
     return screens, dropped
 
 
-def _strings(repo):
-    """(language, name, text, evidence) for every translatable string in values/ and values-ar/."""
+def _language(folder_name):
+    if folder_name == "values":
+        return "en"
+    if folder_name == "values-ar" or folder_name.startswith("values-ar-"):
+        return "ar"
+    return None
+
+
+def _strings(repo, notes):
+    """(language, name, text, evidence) for every translatable string in the XML files of values/ and values-ar*/."""
     for path in _walk(repo):
-        lang = {"values": "en", "values-ar": "ar"}.get(path.parent.name)
-        if path.name != "strings.xml" or lang is None:
+        lang = _language(path.parent.name)
+        if not path.name.endswith(".xml") or lang is None:
             continue
-        text = _read(path, "strings file")
+        text = _read(path, "strings file", notes)
+        if text is None:
+            continue
         for match in STRING_RE.finditer(text):
             if 'translatable="false"' in match.group("attrs"):
                 continue
@@ -153,7 +173,7 @@ def _text_findings(repo, source, screens, notes):
     capture = source.get("no_capture_words") or []
     if not (words.get("en") or words.get("ar")):
         notes.append("The profile lists no source.blocked_words: no blocked texts were looked for.")
-    for lang, name, value, where in _strings(repo):
+    for lang, name, value, where in _strings(repo, notes):
         if _first_word(value, words.get(lang, [])):
             blocked.append({"lang": lang, "name": name, "text": value, "evidence": where})
         word = _first_word(_identifier_words(name) + " " + value, capture)
@@ -167,24 +187,35 @@ def _text_findings(repo, source, screens, notes):
         if word:
             candidates.append({"kind": "screen", "id": screen["id"], "word": word,
                                "evidence": screen["evidence"]})
+    if blocked:
+        notes.append("blockedTexts are only listed: nothing applies them. Copy the ones you want into the "
+                     "blocked.texts of the right screens by hand.")
+    if not capture:
+        notes.append("The profile lists no source.no_capture_words: no no-capture candidates were looked for.")
     if candidates:
         notes.append("noCaptureCandidates are only listed: nothing is applied. A person decides which "
                      "screens go into the profile's no_capture_screens (FR-S12).")
     return blocked, candidates
 
 
-def _endpoints(repo, source):
+def _endpoints(repo, source, notes):
     pattern = re.compile(source.get("endpoint_pattern") or DEFAULT_ENDPOINT)
     found = {}
     for path in _walk(repo):
         if not path.name.endswith(CODE_SUFFIXES):
             continue
-        text = _read(path, "source file")
+        text = _read(path, "source file", notes)
+        if text is None:
+            continue
         for match in pattern.finditer(text):
-            route = match.group("path")
+            where = f"{_rel(path, repo)}:{_line(text, match.start())}"
+            route, method = match.group("path"), match.group("method")
+            if route is None or not method:
+                notes.append(f"Skipped the endpoint at {where}: the pattern gave no "
+                             f"{'path' if route is None else 'method'}.")
+                continue
             route = route if route.startswith("/") else "/" + route
-            key = (match.group("method").upper(), route)
-            found.setdefault(key, f"{_rel(path, repo)}:{_line(text, match.start())}")
+            found.setdefault((method.upper(), route), where)
     return [{"method": m, "path": p, "evidence": e} for (m, p), e in found.items()]
 
 
@@ -198,7 +229,7 @@ def build(profile, repo):
     screens, dropped = _screens(profile, repo, notes)
     source = profile.get("source") or {}
     blocked, candidates = _text_findings(repo, source, screens, notes)
-    endpoints = _endpoints(repo, source)
+    endpoints = _endpoints(repo, source, notes)
     if not endpoints:
         notes.append("No endpoints were found in the source files.")
     return {"schema": profiles.SCHEMA, "screens": screens, "duplicatesDropped": dropped,
@@ -206,11 +237,18 @@ def build(profile, repo):
             "notes": notes}
 
 
+def _same_file(path, other):
+    try:
+        return os.path.samefile(path, other)
+    except OSError:
+        return False
+
+
 def write_proposed(profile, repo):
     """Build and write catalogue.proposed.json in the profile folder; returns its path."""
     folder = Path(profile["_folder"]).resolve()
     root = Path(repo).resolve()
-    if folder == root or root in folder.parents:
+    if any(_same_file(parent, root) for parent in (folder, *folder.parents)):
         raise Refused(f"{folder}: the profile folder is inside the app repo {root}; Strata never writes "
                       "into the app repo. Keep the profile outside it.")
     proposal = build(profile, repo)
