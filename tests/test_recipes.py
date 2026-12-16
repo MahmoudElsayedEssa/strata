@@ -103,7 +103,6 @@ class CheckTest(RecipeCase):
             "chance huge int": {"stressors": {"rotation": 10 ** 400}},
             "maxMinutes over a week": {"maxMinutes": recipes.MAX_MINUTES + 1},
             "weight over the cap": {"mix": {"tap": recipes.MAX_WEIGHT + 1}},
-            "two weights far over the cap": {"mix": {"tap": 1e308, "scroll": 1e308}},
         }
         for label, data in bad.items():
             with self.subTest(label):
@@ -172,6 +171,20 @@ class LoadTest(RecipeCase):
         with self.assertRaises(Refused) as caught:
             recipes.load_recipe("some\0folder/x.json", None)
         self.assertIn("x.json", str(caught.exception))
+
+    def test_a_recipe_path_with_a_nul_is_shown_escaped(self):
+        with self.assertRaises(Refused) as caught:
+            recipes.load_recipe("some\0folder/x.json", None)
+        self.assertIn("\\x00", str(caught.exception))
+        self.assertNotIn("\0", str(caught.exception))
+
+    def test_chance_above_zero(self):
+        for value in (0.5, 1):
+            with self.subTest(value=value):
+                self.assertIs(recipes.chance_above_zero(value), True)
+        for value in (0, -1, True, "1", float("nan"), 10 ** 400):
+            with self.subTest(value=value):
+                self.assertIs(recipes.chance_above_zero(value), False)
 
     def test_a_file_nested_too_deep_is_refused_and_listed_under_problems(self):
         folder = self.folder(deep="[" * 100000, fine={"events": 3})

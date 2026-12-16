@@ -205,12 +205,22 @@ class FindingsTest(unittest.TestCase):
 
     def test_a_start_or_screen_that_is_not_a_record_is_not_compared(self):
         good = {"app": {"package": PACKAGE}, "start": {"cold": True, "screen": {"id": "home"}}}
-        for label, start in (("start a list", ["x"]), ("start a text", "cold"), ("screen a list", {"screen": ["home"]})):
+        for label, start in (("start a list", ["x"]), ("start a text", "cold"), ("screen a list", {"screen": ["home"]}),
+                             ("screen a text", {"screen": "home"})):
             for side in ("recorded", "current"):
                 with self.subTest(label, side=side):
                     odd = {"start": start}
                     pair = (odd, good) if side == "recorded" else (good, odd)
                     cls, differs = replay_class(*pair)
+                    self.assertEqual(cls, "same-input")
+                    self.assertIn("start.screen.id not compared", differs)
+
+    def test_a_manifest_that_is_not_a_record_is_not_compared(self):
+        good = {"app": {"package": PACKAGE}, "start": {"cold": True, "screen": {"id": "home"}}}
+        for odd in (["x"], "text", None):
+            for side in ("recorded", "current"):
+                with self.subTest(repr(odd), side=side):
+                    cls, differs = replay_class(*((odd, good) if side == "recorded" else (good, odd)))
                     self.assertEqual(cls, "same-input")
                     self.assertIn("start.screen.id not compared", differs)
 

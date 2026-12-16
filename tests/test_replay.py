@@ -323,6 +323,14 @@ class BuildTest(ReplayCase):
         self.assertIn("b002.mks", str(caught.exception))
         self.assertIn("no input events", str(caught.exception))
 
+    def test_a_marker_with_leading_zeros_is_refused(self):
+        for marker in ("t01b1e1", "t1b01e1", "t1b1e01", "t1b1e0"):
+            with self.subTest(marker):
+                self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA %s)\nTap(1,2)\n" % marker)
+                with self.assertRaises(Refused) as caught:
+                    replay.build_test(self.load("t1"), self.catalogue, False)
+                self.assertIn("line 5", str(caught.exception))
+
     def test_a_stressor_the_recipe_does_not_ask_for_is_refused(self):
         cases = (("name", lambda: self.stressor(name="dont_keep_activities"), "dont_keep_activities"),
                  ("chance 0", lambda: self.set_recipe("t1", stressors={"rotation": 0}), "rotation"),
@@ -482,7 +490,7 @@ class HandEditedTest(ReplayCase):
             self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
             self.marker_file(tap)
             self.refused(part="line 6")
-        with self.subTest("noTap with an empty mix sends scroll and back"):
+        with self.subTest("noTap with scroll only refuses back"):
             self.restore()
             self.set_recipe("t1", noTap=True, mix={"scroll": 1})
             self.marker_file("DispatchPress(KEYCODE_BACK)")  # back has weight 0 here: events._weights gives scroll only

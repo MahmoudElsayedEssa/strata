@@ -57,9 +57,13 @@ class ProfileLoadTest(ProfileCase):
     def test_a_profile_path_with_a_nul_is_refused(self):
         with self.assertRaises(Refused) as caught:
             load_profile(str(SAMPLE) + "\0x")
+        self.assertIn("\\x00", str(caught.exception))
+        self.assertNotIn("\0", str(caught.exception))
         with self.assertRaises(Refused) as caught:
             profile_module._read_json(Path("profile\0.json"), "profile")
         self.assertIn("profile", str(caught.exception))
+        self.assertIn("\\x00", str(caught.exception))
+        self.assertNotIn("\0", str(caught.exception))
 
     def test_profile_loads_with_defaults(self):
         profile = load_profile(str(SAMPLE))
