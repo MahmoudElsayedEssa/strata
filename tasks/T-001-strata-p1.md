@@ -221,9 +221,12 @@ Step 3: write its contract tests, see them fail, then build device and app facts
 
 - 2026-12-16 First commit on `main` at the owner's yes (dc05808). Gate: GREEN, 0 secret-looking strings, tests ok. Receipt: `build/agent-receipt.md` @ dc05808.
 
+- 2026-12-16 Step 3a (builder, Sonnet 5.5, branch T-001--s3a): 18 tests written first (13 in `tests/test_device.py`, 5 in `tests/test_capabilities.py`, plus `answers` option in `tests/fakes.py`) and seen failing (ImportError: no `strata.device`, `strata.capabilities`, `strata.errors`), then built `strata/errors.py` (`Refused`, exit_code 2), `strata/device.py` (`read_facts`, `choose_package`, `find_launcher`, `read_app`; `DeviceFacts`, `AppFacts`), `strata/capabilities.py` (`STRESSORS` table, `skipped`, `offline_method`). Written fixtures in `tests/fixtures/device/written/` with README. Run: `python3 -m unittest tests.test_device tests.test_capabilities tests.test_journal -v`: 28 tests OK (18 new, 10 journal). Choices the Contract left open: `skipped` returns `(stressor name, reason)`; stressor table entries are dicts with `name`, `min_api`, optional `emulator_only`; `dark_mode` has min_api 29 (my assumption for `cmd uimode night`, T-003 should confirm); `offline_method` is `emulator` for any emulator, `None` only for a network-adb non-emulator without telephony. Extra test beyond the Contract: `test_app_with_only_a_leakcanary_launcher_is_refused`, `test_a_size_and_density_override_is_reported`. Gate not run (verifier).
+
 ## Handoff (READ FIRST if resuming)
 - Current Step: product owner confirms the Intent and the choices in `docs/spec.md` section 11.
 - What's done: spec closed (draft 5); design done; device round 1 done; step 2 code and 19 tests green.
 - What's unfinished (exact): steps 3 (device, app, backend class, safety rules), 4 (screens), 5, 6, 7.
 - What was tried and failed: nothing yet.
 - Next command: `python3 -m unittest discover -s tests -t .`
+- Step 3a (branch `T-001--s3a`): code and tests done and committed; waiting for the verifier's gate (`sh scripts/agent/gate.sh main`). 3b imports `strata/errors.py` (`Refused`) from here and can start after merge; 3c is independent.

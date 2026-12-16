@@ -1,0 +1,7 @@
+feature:android.hardware.bluetooth
+feature:android.hardware.camera
+feature:android.hardware.screen.portrait
+feature:android.hardware.telephony
+feature:android.hardware.touchscreen
+feature:android.hardware.wifi
+reqGlEsVersion=0x30002
