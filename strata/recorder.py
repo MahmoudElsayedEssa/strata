@@ -17,6 +17,13 @@ def type_name(error):
     return type(error).__name__
 
 
+def _message(error):
+    try:
+        return str(error)
+    except Exception:  # an error that cannot print itself is still reported
+        return "<unprintable>"
+
+
 def _test_id(args):
     first = args[0] if args else None
     if isinstance(first, str):
@@ -58,11 +65,12 @@ class Recorder:
         """The run log first (its exceptions reach the caller); then each listener, in order.
 
         A listener's `Exception` is held until every listener had the event; then it becomes one `strata-error` in
-        the run log, also sent to every listener but the one that failed (changed by 7h-2). The same error again is
+        the run log, also sent to every listener but the one that failed. The same error again is
         only counted and said once before `run-ended` and at `close`. Counts are failures on the run's own events:
         a listener failing on a `strata-error` line (a first line or a count line) is never counted; a new kind is
         written once to the run log only (no count line is ever sent to listeners for it). A listener has at most
-        `MAX_KEYS_PER_LISTENER` kinds; later new ones are counted in one line ("N more errors of other kinds").
+        `MAX_KEYS_PER_LISTENER` kinds, and kinds first seen on Strata's own lines count toward the same limit; later
+        new ones are counted in one line ("N more errors of other kinds").
         `KeyboardInterrupt` passes, after the failures held so far are reported.
         """
         if type == "run-ended":
@@ -91,15 +99,23 @@ class Recorder:
     def _report(self, failed, error):
         """Count a failure on a run event; the record of a new first line, else None."""
         name = _name(failed)
-        key = (name, type_name(error), str(error))
-        if key in self._errors:
-            self._errors[key][1] += 1
-            return None
+        key = (name, type_name(error), _message(error))
+        entry = self._errors.get(key)
+        if entry is not None:
+            if entry[2]:
+                entry[1] += 1
+                return None
+            line = self._write("%s: %s: %s" % key)  # first seen on a Strata line: delivered once, now
+            if line is not None:
+                entry[2] = True
+            return line
         if self._keys.get(name, 0) >= MAX_KEYS_PER_LISTENER:
             self._overflow.setdefault(name, [failed, 0])[1] += 1
             return None
-        self._add_key(key, failed, True)
-        return self._write("%s: %s: %s" % key)
+        line = self._write("%s: %s: %s" % key)
+        if line is not None:  # a first line that was not written is tried again next time
+            self._add_key(key, failed, True)
+        return line
 
     def _add_key(self, key, failed, deliver):
         self._errors[key] = [failed, 0, deliver]
@@ -121,11 +137,11 @@ class Recorder:
                 listener(dict(record))
             except Exception as error:
                 name = _name(listener)
-                key = (name, type_name(error), str(error))
+                key = (name, type_name(error), _message(error))
                 if key in self._errors or self._keys.get(name, 0) >= MAX_KEYS_PER_LISTENER:
                     continue
-                self._add_key(key, listener, False)
-                self._write("%s: %s: %s" % key)
+                if self._write("%s: %s: %s" % key) is not None:
+                    self._add_key(key, listener, False)
 
     def _say_counts(self):
         for key, entry in list(self._errors.items()):
@@ -184,7 +200,7 @@ class Hooks:
                 for part, error in quiet:
                     try:
                         self.report(_test_id(args), "hook %s: %s: %s: %s" % (name, type(part).__name__,
-                                                                            type_name(error), error))
+                                                                            type_name(error), _message(error)))
                     except Exception:  # reporting must never cost the answer
                         pass
                 if failures and name != "boundary":
