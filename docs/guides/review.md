@@ -23,6 +23,8 @@ The reviewer is the main quality guide in the loop: a fresh agent, never the one
 Findings only, blocking first:
 - `VERDICT: merge-ready | bounced | blocked` and `REVIEWED_SHA: <sha>`. A `blocked` verdict names the kind (see Escalation in `docs/autopilot.md`).
 - Findings `R1`, `R2`, … each with `path:line`, why it matters and a direction to fix; mark each **blocking**, **should** or **nit**.
-- On a second round, check every earlier finding first.
+- Only a **blocking** finding bounces a step: wrong behaviour, a broken `AGENTS.md` rule, a safety or evidence risk, a missing test for behaviour the Contract names. With only should and nit findings the verdict is `merge-ready` and they are leftovers: the builder fixes them in the same run when a blocking finding sends the step back anyway, otherwise the lead collects them for one cleanup step.
+- The first round reads the whole step. A later round is a delta review: only the diff since the last reviewed commit and the open findings, each marked FIXED or STILL OPEN. What did not change is not reviewed again.
+- A batch of small cleanup steps (leftovers, docs, renames; no new behaviour, no safety code) gets one review for the batch.
 
 When a kind of finding repeats across tasks, propose in the task Log the guide change that would have prevented it. Guides improve from reviews.

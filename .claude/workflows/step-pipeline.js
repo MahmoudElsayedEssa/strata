@@ -1,20 +1,24 @@
 export const meta = {
   name: 'step-pipeline',
-  description: 'Build one task step, verify it with the gate, review it, and loop the findings back (at most 2 rounds each)',
-  whenToUse: 'The lead has written the step brief and Contract in the task file. args: {task: "T-NNN", step: "<n>", base: "<task branch>", branch: "<step branch>", repo: "<folder name prefix for worktrees>"}',
+  description: 'Build one task step, verify it with the gate, review it in full once, then loop blocking findings back with a delta review (2 review rounds at most)',
+  whenToUse: 'The lead has written the step brief and Contract in the task file. args: {task: "T-NNN", step: "<n>", base: "<task branch>", branch: "<step branch>", repo: "<folder name prefix for worktrees>"}. After two bounces and the planner\'s fix list, run it again with reviewedSha: "<last REVIEWED_SHA>" and findings: ["R<n> ..."]: one fix run and one delta review, no third full review.',
   phases: [
     { title: 'Build', detail: 'implementer (Sonnet) in the step worktree, its own tests only; one Opus rescue when stuck' },
     { title: 'Verify', detail: 'verifier (Haiku) runs the gate once per round: the only run of the suite' },
-    { title: 'Review', detail: 'reviewer (Opus), never the writer, runs nothing' },
+    { title: 'Review', detail: 'reviewer (Opus), never the writer, runs nothing; round 1 reads the whole step, later rounds only the fixes' },
   ],
 }
 
 // The builder does not run the gate, so a first red gate is ordinary: three fix rounds before the Opus rescue.
 const MAX_GATE_FIXES = 3
+// Round 1 is the full review. A later round is a delta review: the fixes since the last reviewed commit and the open findings.
 const MAX_REVIEW_ROUNDS = 2
 
 const { task, step, base, branch } = args || {}
 if (!task || !step || !base || !branch) throw new Error('args needs task, step, base and branch')
+// A second run after the planner wrote the fix: start from the fix list and end with one delta review.
+const isSha = (v) => typeof v === 'string' && /^[0-9a-f]{7,40}$/.test(v)
+const resume = isSha(args.reviewedSha) ? { sha: args.reviewedSha, findings: Array.isArray(args.findings) ? args.findings : [] } : null
 const worktree = `../${(args && args.repo) || 'repo'}-${branch.replace(/[^A-Za-z0-9._-]/g, '-')}`
 
 const BUILD = {
@@ -85,10 +89,19 @@ async function verify() {
   return gate
 }
 
-const review = (round, open) => agent(
-  `${where}\nReview round ${round}. Diff: git diff ${base}...${branch}.` + (open.length ? `\nCheck these earlier findings first:\n${open.join('\n')}` : ''),
-  { agentType: 'reviewer', phase: 'Review', label: `review ${task}/${step} r${round}`, schema: REVIEW },
-)
+const BOUNCE_RULE = 'Bounce only for a blocking finding. With none, the verdict is merge-ready and the should and nit findings are listed as leftovers for the lead.'
+const isBlocking = (finding) => /\[blocking\]/i.test(finding)
+
+function review(round, open, since) {
+  const delta = isSha(since)
+  const what = delta
+    ? `Review round ${round}, a delta review: the step was reviewed in full at ${since}. Read only the fixes: git diff ${since}..${branch}. Mark each finding below FIXED or STILL OPEN at its path:line, then look in that diff for anything the fixes broke. Do not review again what did not change. If ${since} is not an ancestor of ${branch} (git merge-base --is-ancestor), the history was rewritten: review git diff ${base}...${branch} in full and say so.`
+    : `Review round ${round}, the full review. Diff: git diff ${base}...${branch}.`
+  return agent(
+    `${where}\n${what}\n${BOUNCE_RULE}` + (open.length ? `\nEarlier findings:\n${open.join('\n')}` : ''),
+    { agentType: 'reviewer', phase: 'Review', label: `${delta ? 'delta review' : 'review'} ${task}/${step} r${round}`, schema: REVIEW },
+  )
+}
 
 async function buildUntilGreen(feedback) {
   let built = await build(feedback)
@@ -109,15 +122,21 @@ async function buildUntilGreen(feedback) {
   }
 }
 
-let { built, gate } = await buildUntilGreen(null)
+let { built, gate } = await buildUntilGreen(resume && resume.findings.length ? resume.findings : null)
 let verdict = null
-let findings = []
-for (let round = 1; built?.status === 'DONE' && gate?.green && round <= MAX_REVIEW_ROUNDS; round++) {
-  verdict = await review(round, findings)
+let findings = resume ? resume.findings : []
+let reviewedAt = resume ? resume.sha : null
+const firstRound = resume ? MAX_REVIEW_ROUNDS + 1 : 1
+const lastRound = resume ? firstRound : MAX_REVIEW_ROUNDS
+for (let round = firstRound; built?.status === 'DONE' && gate?.green && round <= lastRound; round++) {
+  verdict = await review(round, findings, reviewedAt)
   if (!verdict || verdict.verdict !== 'bounced') break
   findings = verdict.findings
-  log(`review bounced with ${findings.length} findings`)
-  if (round === MAX_REVIEW_ROUNDS) break
+  if (isSha(verdict.reviewedSha)) reviewedAt = verdict.reviewedSha
+  const blocking = findings.filter(isBlocking).length
+  log(`review bounced with ${findings.length} findings, ${blocking} blocking`)
+  if (!blocking) log('bounced without a finding marked [blocking]: the reviewer should have said merge-ready with leftovers')
+  if (round === lastRound) break
   ;({ built, gate } = await buildUntilGreen(findings))
 }
 
@@ -137,4 +156,9 @@ return {
   gateFailures: gate?.failures || [],
   flaky: [...flaky],
   findings: verdict?.findings || [],
+  // should and nit findings of a merge-ready step: the lead collects them for one batched cleanup step.
+  leftovers: mergeReady ? (verdict.findings || []).filter((finding) => !isBlocking(finding)) : [],
+  // The commit of the last review: pass it as reviewedSha when the planner's fix goes through this workflow again.
+  reviewedSha: verdict?.reviewedSha || reviewedAt || '',
+  next: verdict?.verdict === 'bounced' ? 'planner writes the exact fix in the task file; then this workflow again with reviewedSha and findings (one delta review)' : '',
 }
