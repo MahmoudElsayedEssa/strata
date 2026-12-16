@@ -208,16 +208,21 @@ def options_to_request(options, tests=None):
 
 
 def _check_given(tests):
-    """The checks every source of tests goes through, and the keys a hand-edited request can leave out (FR-R8)."""
+    """The checks every source of tests goes through, and the ranges a hand-edited request or manifest can break (FR-R8).
+
+    A recipe that lacks keys the plan reads (`stressors`, `burst`, `throttleMs`) is refused; the rest is the recipe
+    module's own check (`recipes.check_recipe`: a pace of 0 is allowed, `fast` has it), run on a copy.
+    """
     plan.check_tests(tests)
     for test in tests:
         recipe = test["recipe"]
-        stressors = recipe.get("stressors")
-        if not isinstance(stressors, dict) or not all(recipes.is_number(v) for v in stressors.values()):
-            raise Refused("Test %s: its recipe needs `stressors` (an object of numbers)." % test["id"])
-        for key in ("burst", "throttleMs"):
-            if not recipes.is_number(recipe.get(key)) or recipe[key] <= 0:
-                raise Refused("Test %s: its recipe needs `%s` (a number above 0)." % (test["id"], key))
+        missing = [key for key in ("stressors", "burst", "throttleMs") if key not in recipe]
+        if missing:
+            raise Refused("Test %s: its recipe lacks %s." % (test["id"], ", ".join(missing)))
+        try:
+            recipes.check_recipe(recipe, "test %s: recipe" % test["id"])
+        except Refused as error:
+            raise Refused("Test %s: %s" % (test["id"], error)) from error
 
 
 def _is_whole(value):
@@ -295,6 +300,22 @@ def _capture_needs(tests):
 
 def _now_text(env):
     return env.now().isoformat(timespec="seconds")
+
+
+def _cleanup(*steps):
+    """Every step runs, in order, whatever the one before did; an interrupt is raised again after the last (R7)."""
+    interrupted = None
+    for step in steps:
+        if step is None:
+            continue
+        try:
+            step()
+        except KeyboardInterrupt as error:
+            interrupted = interrupted or error
+        except Exception:
+            pass
+    if interrupted is not None:
+        raise interrupted
 
 
 def _guarded(action):
@@ -409,6 +430,8 @@ def run(options, env=None, tests=None):
                 skip_refused=options.skip_refused, max_minutes=meta["maxMinutes"], run_id=run_id,
                 run_test=env.run_test)
         except Refused as error:  # NotRestored too
+            recording.listeners[:] = [item for item in recording.listeners
+                                      if not isinstance(item, results.ResultsWriter)]  # as on the success path
             data = _refused(options, env, recording, printer, folder, run_id, context, error, started_at)
         else:
             if results_writer in recording.listeners:  # nothing after the run may write a `running` copy
@@ -419,12 +442,7 @@ def run(options, env=None, tests=None):
             _finish_files(options, env, folder, data)
             _write_report(options, env, folder, data)
     finally:
-        if held is not None:
-            held.release()
-        if put_back is not None:
-            put_back()
-        printer.flush()
-        recording.close()
+        _cleanup(held.release if held is not None else None, printer.flush, put_back, recording.close)
     return Outcome(data["exitCode"], run_id, folder)
 
 

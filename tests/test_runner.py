@@ -347,6 +347,26 @@ class RunDevice(BurstDevice):
         return FakeStream(lines)
 
 
+class FakeSignals:
+    """A `signal` module that records what is installed."""
+    SIGINT = 2
+    SIG_DFL = 0
+
+    def __init__(self, fail=None):
+        self.handlers = {self.SIGINT: "old"}
+        self.calls = []
+        self.fail = fail
+
+    def getsignal(self, number):
+        return self.handlers[number]
+
+    def signal(self, number, handler):
+        if self.fail:
+            raise self.fail
+        self.calls.append((number, handler))
+        self.handlers[number] = handler
+
+
 class RunCase(RunnerCase):
     """A run on an emulator: the real engine, the real observer and recorder; `run_test` is faked unless a test says."""
 
@@ -376,6 +396,11 @@ class RunCase(RunnerCase):
         changes.setdefault("seed", 7)
         changes.setdefault("events", 100)
         return self.options(**changes)
+
+    def cold(self, *lines):
+        """The log lines the next cold start reads (and a device whose clock has not been read yet)."""
+        self.device.cold_lines = list(lines)
+        self.device.date_reads = 0
 
     def fake_test(self, state="passed", reason=None, during=None, raises=None):
         """A `run_test` that emits like the real one and returns a blank result with its bursts filled."""
@@ -614,24 +639,140 @@ class RunTest(RunCase):
 
     def test_the_lock_is_released_whatever_happens(self):
         production = [log_line(50, APP_PID, request(PRODUCTION))]
+        failing = mock.patch.object(report, "write", side_effect=OSError("disk full"))
         cases = (
-            ("refused in run_plan", {"cold": production}, self.fake_test(), None),
-            ("run_test raising", {}, self.fake_test(raises=RuntimeError("boom")), None),
-            ("report.write raising", {}, self.fake_test(), mock.patch.object(report, "write",
-                                                                             side_effect=OSError("disk full"))),
+            ("refused in run_plan", production, self.fake_test(), None),
+            ("run_test raising", None, self.fake_test(raises=RuntimeError("boom")), None),
+            ("report.write raising", None, self.fake_test(), failing),
         )
-        for name, changes, run_test, patcher in cases:
+        for name, cold, run_test, patcher in cases:
             with self.subTest(name):
-                self.device.cold_lines = changes.get("cold") or [log_line(50, APP_PID, request(STAGING))]
-                try:
-                    if patcher:
-                        with patcher:
+                self.cold(*(cold or [log_line(50, APP_PID, request(STAGING))]))
+                if patcher:
+                    with patcher as write:
+                        with self.assertRaises(OSError):  # 7m-3 stops report failures from escaping
                             runner.run(self.run_options(), self.env(run_test=run_test))
-                    else:
-                        runner.run(self.run_options(), self.env(run_test=run_test))
-                except OSError:
-                    pass  # 7m-3 stops report failures from escaping; here only the lock matters
+                    write.assert_called_once()
+                else:
+                    runner.run(self.run_options(), self.env(run_test=run_test))
                 self.assertEqual(self.locks_left(), [])
+
+    def test_a_cleanup_step_that_fails_does_not_skip_the_others(self):
+        signals = FakeSignals()
+        for name, error in (("an error", OSError("cannot delete")), ("an interrupt", KeyboardInterrupt())):
+            with self.subTest(name):
+                signals.calls.clear()
+                for left in self.locks_left():  # the failing release left its lock behind
+                    left.unlink()
+                self.cold(log_line(50, APP_PID, request(STAGING)))
+                env = self.env(run_test=self.fake_test(), signals=signals, install_interrupts=True)
+                with mock.patch.object(DeviceLock, "release", side_effect=error):
+                    if isinstance(error, KeyboardInterrupt):
+                        with self.assertRaises(KeyboardInterrupt):
+                            runner.run(self.run_options(), env)
+                    else:
+                        outcome = runner.run(self.run_options(), env)
+                        self.assertEqual(outcome.exit_code, 0)
+                self.assertEqual(signals.handlers[signals.SIGINT], "old")  # the handlers were put back anyway
+                self.assertEqual(len(signals.calls), 2)
+                folder = max(self.runs.glob("20*"))
+                self.assertTrue(json.loads((folder / "events.ndjson").read_text(encoding="utf-8").splitlines()[-1]))
+
+    def test_a_refusal_is_written_with_no_results_writer_on_the_recorder(self):
+        self.cold(log_line(50, APP_PID, request(PRODUCTION)))
+        original = runner._refused
+        listeners = []
+
+        def spy(options, env, recording, *args):
+            listeners.append([type(item) for item in recording.listeners])
+            return original(options, env, recording, *args)
+
+        failing = runner.recorder.Recorder.__init__
+
+        def init(recording, runlog, given=()):
+            failing(recording, runlog, given)
+            recording.add(self.always_raises)
+
+        with mock.patch.object(runner, "_refused", spy), mock.patch.object(runner.recorder.Recorder, "__init__", init):
+            outcome = runner.run(self.run_options(), self.env())
+        self.assertEqual(len(listeners), 1)
+        self.assertNotIn(runner.results.ResultsWriter, listeners[0])
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"]), ("refused", 2))
+
+    @staticmethod
+    def always_raises(record):
+        raise RuntimeError("a listener that always fails")
+
+    # -- the handlers ---------------------------------------------------------------------------
+
+    def test_the_interrupt_handlers_are_installed_and_put_back_on_every_path(self):
+        production = [log_line(50, APP_PID, request(PRODUCTION))]
+        failing = mock.patch.object(report, "write", side_effect=OSError("disk full"))
+        for name, cold, patcher in (("success", None, None), ("refused", production, None),
+                                    ("report.write raising", None, failing)):
+            with self.subTest(name):
+                signals = FakeSignals()
+                self.cold(*(cold or [log_line(50, APP_PID, request(STAGING))]))
+                env = self.env(run_test=self.fake_test(), signals=signals, install_interrupts=True)
+                if patcher:
+                    with patcher, self.assertRaises(OSError):
+                        runner.run(self.run_options(), env)
+                else:
+                    runner.run(self.run_options(), env)
+                self.assertEqual(len(signals.calls), 2)
+                self.assertTrue(callable(signals.calls[0][1]))
+                self.assertEqual(signals.calls[1], (signals.SIGINT, "old"))
+                self.assertEqual(signals.handlers[signals.SIGINT], "old")
+
+    def test_a_signal_module_that_refuses_handlers_does_not_stop_the_run_or_the_stop_file(self):
+        signals = FakeSignals(fail=ValueError("signal only works in main thread"))
+        run_test = self.fake_test(during=lambda session, test: runfolder.request_stop(session.runlog.folder))
+        outcome = runner.run(self.run_options(recipes=("taps", "sweep")),
+                             self.env(run_test=run_test, signals=signals, install_interrupts=True))
+        data = self.results_of(outcome)
+        self.assertEqual(data["status"], "stopped")
+        self.assertEqual([t["state"] for t in data["tests"]], ["passed", "notrun"])
+        self.assertEqual(data["tests"][1]["reason"], "not run: stopped")
+        self.assertEqual(outcome.exit_code, 3)
+
+
+class GivenRecipesTest(RunCase):
+    def given(self, recipe_name="taps", **changes):
+        options = self.run_options(recipes=(recipe_name,))
+        _, _, _, tests = runner.tests_for(options, self.env())
+        tests[0]["recipe"] = dict(tests[0]["recipe"], **changes)
+        return tests
+
+    def test_every_shipped_recipe_passes_as_a_given_test(self):
+        for name in runner.recipes.BUILT_IN:
+            with self.subTest(name):
+                tests = self.given(name)
+                runner._check_given(tests)
+                self.recent(STAGING)
+                self.out.clear()
+                outcome = runner.dry_run(self.run_options(dry_run=True), self.env(), tests=tests)
+                self.assertEqual(outcome.exit_code, 0, "".join(self.err))
+                self.cold(log_line(50, APP_PID, request(STAGING)))
+                outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()), tests=tests)
+                self.assertEqual(outcome.exit_code, 0, "".join(self.err))
+                self.assertEqual(self.results_of(outcome)["status"], "completed")
+
+    def test_a_pace_of_zero_is_allowed_and_the_ranges_of_the_recipe_module_hold(self):
+        runner._check_given(self.given(throttleMs=0))
+        for name, changes in (("fractional burst", {"burst": 1.5}), ("huge burst", {"burst": 10 ** 9}),
+                              ("zero burst", {"burst": 0}), ("negative pace", {"throttleMs": -1}),
+                              ("huge pace", {"throttleMs": 10 ** 6}), ("unknown key", {"colour": "red"}),
+                              ("text stressor chance", {"stressors": {"rotation": "often"}})):
+            with self.subTest(name):
+                tests = self.given(**changes)
+                with self.assertRaises(Refused) as caught:
+                    runner._check_given(tests)
+                self.assertIn("t1", str(caught.exception))
+                self.assertEqual(self.fake_run.calls, [])
+                outcome = runner.run(self.run_options(), self.env(), tests=tests)
+                self.assertEqual(outcome, runner.Outcome(2, None, None))
+                self.assertEqual(self.fake_run.calls, [])
 
 
 if __name__ == "__main__":
