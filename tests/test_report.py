@@ -310,6 +310,235 @@ class ReportTest(unittest.TestCase):
         aborted = text_of(report.render(small(tests=[one_test(state="aborted", capture={"state": "kept", "file": "evidence/aborted.png"})])))
         self.assertIn("shows a logged-in account", aborted)
 
+    def test_the_header_shows_battery_temperature_at_start_and_end(self):
+        context = {"batteryTempStartC": 31.5, "batteryTempEndC": 36.0, "notes": {}}
+        tests = [one_test(metrics=full_metrics(context=context))]
+        words = text_of(report.render(small(tests=tests)))
+        self.assertRegex(words, r"Battery start 31\.5 .?C, end 36\.0 .?C")
+        missing = {"batteryTempStartC": None, "batteryTempEndC": None,
+                   "notes": {"batteryTempStartC": "battery temperature not available",
+                             "batteryTempEndC": "battery temperature not available"}}
+        words = text_of(report.render(small(tests=[one_test(metrics=full_metrics(context=missing))])))
+        self.assertRegex(words, r"Battery start n/a, end n/a \(battery temperature not available\)")
+        words = text_of(report.render(small(tests=[one_test()])))
+        self.assertRegex(words, r"Battery start n/a, end n/a \(battery temperature not available\)")
+        device = {"model": "Pixel 8", "battery": {"level": 80, "tempC": 29.0}}
+        words = text_of(report.render(small(device=device, tests=[one_test()])))
+        self.assertRegex(words, r"Battery start 29\.0 .?C, end n/a")
+
+    def test_the_start_temperature_comes_from_the_first_test_that_has_one(self):
+        first = one_test(id="t1", metrics=full_metrics(context={"batteryTempStartC": None, "batteryTempEndC": None, "notes": {}}))
+        second = one_test(id="t2", n=2, metrics=full_metrics(context={"batteryTempStartC": 30.0, "batteryTempEndC": 35.0}))
+        third = one_test(id="t3", n=3, metrics=full_metrics(context={"batteryTempStartC": 31.0, "batteryTempEndC": 38.0}))
+        fourth = one_test(id="t4", n=4, metrics=full_metrics(context={"batteryTempStartC": 32.0, "batteryTempEndC": None, "notes": {}}))
+        words = text_of(report.render(small(tests=[first, second, third, fourth])))
+        self.assertRegex(words, r"Battery start 30\.0 .?C, end 38\.0 .?C")
+
+    def test_the_compare_note_is_the_one_measure_owns(self):
+        from strata import measure
+        self.assertIs(report.COMPARE_NOTE, measure.COMPARE_NOTE)
+        self.assertIn(escaped(measure.COMPARE_NOTE), report.render(small()))
+
+    def test_the_shareable_copy_says_redaction_is_best_effort_and_drops_serial_and_hosts(self):
+        results = small(findings=[finding()], tests=[one_test()],
+                        backend={"class": "test", "reason": "host stg.example.com looks like staging",
+                                 "evidence": [{"host": "10.1.2.3", "kind": "test", "calls": 4}], "notSeen": "no host 10.9.9.9"})
+        shareable = report.render(results, shareable=True)
+        words = text_of(shareable)
+        self.assertIn("Redaction is best effort", words)
+        self.assertIn("may still hold personal data", words)
+        for private in ("emulator-5554", "stg.example.com", "10.1.2.3", "10.9.9.9"):
+            self.assertNotIn(private, shareable)
+        private_copy = report.render(results)
+        for kept in ("emulator-5554", "stg.example.com", "10.1.2.3"):
+            self.assertIn(kept, private_copy)
+
+    def test_a_backend_host_in_a_test_reason_is_left_out_of_the_shareable_copy(self):
+        tests = [one_test(state="aborted", reason="backend changed: 10.1.2.3"),
+                 one_test(id="t2", n=2, state="aborted", reason="backend changed: api.shop.example.com"),
+                 one_test(id="t3", n=3, state="error", reason="could not reach stg.internal and 192.168.0.7 in time"),
+                 one_test(id="t4", n=4, state="error", reason="Crash in MainActivity.kt line 4")]
+        results = small(tests=tests)
+        private = report.render(results)
+        for shown in ("backend changed: 10.1.2.3", "backend changed: api.shop.example.com", "stg.internal", "192.168.0.7"):
+            self.assertIn(shown, private)
+        shareable = report.render(results, shareable=True)
+        for hidden in ("10.1.2.3", "api.shop.example.com", "stg.internal", "192.168.0.7"):
+            self.assertNotIn(hidden, shareable)
+        words = text_of(shareable)
+        self.assertIn("backend changed: a host not on the test list", words)
+        self.assertIn("Crash in MainActivity.kt line 4", words)
+
+    def test_the_device_serial_is_left_out_of_the_shareable_copy_wherever_it_is_named(self):
+        results = fixture("20261216-0942")
+        serial = results["device"]["serial"]
+        self.assertIn(serial, report.render(results))
+        results["tests"][0]["reason"] = "gone: %s" % serial
+        results["notes"].append("Serial %s was used." % serial)
+        results["stratErrors"] = [{"test": "t1", "detail": "adb -s %s failed" % serial}]
+        results["findings"] = [finding(signature="crash on %s" % serial)]
+        shareable = report.render(results, shareable=True)
+        self.assertNotIn(serial, shareable)
+        self.assertIn("Device disconnected", text_of(shareable))
+        plain = small(reason="lost emulator-5554 and 192.168.1.5:5555", device={"model": "Pixel 8"})
+        page = report.render(plain, shareable=True)
+        self.assertNotIn("emulator-5554", page)
+        self.assertNotIn("192.168.1.5:5555", page)
+
+    def test_a_backend_host_the_run_saw_is_left_out_of_every_text_of_the_shareable_copy(self):
+        stack = ["java.net.UnknownHostException: Unable to resolve host \"MAB.etisalat.com.eg\": No address associated with hostname",
+                 "at com.example.A.b(A.kt:9)"]
+        stressors = [{"burst": 1, "name": "offline", "effect": "no effect", "detail": "no route to api.stg.etisalat.eg:8443"}]
+        results = small(
+            backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "production", "calls": 3},
+                                                   {"host": "stg.etisalat.eg", "kind": "test", "calls": 9}]},
+            findings=[finding(stack=stack, signature="UnknownHostException: mab.etisalat.com.eg")],
+            tests=[one_test(stressors=stressors, notes=["slow answer from Stg.Etisalat.eg"])],
+            reason="stopped after calling mab.etisalat.com.eg", notes=["the app called mab.etisalat.com.eg:443 first"],
+            stratErrors=[{"test": "t1", "detail": "probe of stg.etisalat.eg failed"}],
+            skipped=[{"stressor": "offline", "reason": "cannot resolve MAB.ETISALAT.COM.EG"}])
+        shareable = report.render(results, shareable=True)
+        page = shareable.lower()
+        self.assertNotIn("etisalat.com.eg", page)
+        self.assertNotIn("stg.etisalat.eg", page)
+        words = text_of(shareable)
+        self.assertIn("[host]", words)
+        self.assertIn("java.net.UnknownHostException", words)
+        private = report.render(results).lower()
+        self.assertIn("mab.etisalat.com.eg", private)
+        self.assertIn("stg.etisalat.eg", private)
+
+    def test_hosts_named_in_the_backend_reason_or_a_backend_change_are_left_out_everywhere(self):
+        results = small(
+            backend={"class": "unknown", "reason": "Host not in the profile: eand.eg.", "notSeen": "no call to 10.20.30.40 seen"},
+            tests=[one_test(state="aborted", reason="backend changed: pay.eg")],
+            notes=["retry to pay.eg and eand.eg failed"],
+            findings=[finding(stack=["java.net.ConnectException: connect to 10.20.30.40 failed", "at com.example.A.b(A.kt:9)"])])
+        shareable = report.render(results, shareable=True)
+        for hidden in ("pay.eg", "eand.eg", "10.20.30.40"):
+            self.assertNotIn(hidden, shareable)
+        self.assertIn("backend changed: a host not on the test list", text_of(shareable))
+
+    def test_unknown_host_names_are_guessed_but_package_and_class_names_stay(self):
+        kept = ["front not in the package com.etisalat.app", "java.net.UnknownHostException", "Strata error: OSError: disk full",
+                "at com.etisalat.view.Foo.bar(Foo.kt:42)", "androidx.compose.ui.Foo", "MainActivity.kt line 4", "R.id.home", "v1.20.300"]
+        results = small(backend={"class": "test", "evidence": []},
+                        notes=["calls to stg.etisalat.eg, app.eand.com.eg, api.shop.example.com and stg.internal"],
+                        tests=[one_test(state="error", reason=kept[0]), one_test(id="t2", n=2, state="error", reason=kept[2])],
+                        findings=[finding(stack=[kept[1], kept[3], kept[4], kept[5], kept[6], kept[7]])])
+        shareable = report.render(results, shareable=True)
+        for hidden in ("stg.etisalat.eg", "app.eand.com.eg", "api.shop.example.com", "stg.internal"):
+            self.assertNotIn(hidden, shareable)
+        words = text_of(shareable)
+        for word in kept:
+            self.assertIn(word, words)
+            self.assertNotIn("[host]", word)
+        self.assertIn("[host]", words)
+
+    def test_ip_addresses_v4_and_v6_are_left_out_but_times_and_code_stay(self):
+        results = small(notes=["tried 2001:db8::1, [fe80::1]:443, fe80::1%wlan0 and 10.0.2.2 at 12-16 10:00:00.123 then a 12:30:45 b in Foo::bar"])
+        shareable = report.render(results, shareable=True)
+        for hidden in ("2001:db8::1", "[fe80::1]:443", "fe80::1%wlan0", "10.0.2.2"):
+            self.assertNotIn(hidden, shareable)
+        words = text_of(shareable)
+        for kept in ("12-16 10:00:00.123", "a 12:30:45 b", "Foo::bar"):
+            self.assertIn(kept, words)
+
+    def test_the_serial_is_left_out_in_any_letter_case_and_a_short_one_is_kept(self):
+        results = small(device={"model": "Pixel 8", "serial": "R58N20ABCD"},
+                        notes=["lost r58n20abcd twice", "then R58N20ABCD once"])
+        shareable = report.render(results, shareable=True)
+        self.assertNotIn("r58n20abcd", shareable.lower())
+        self.assertIn("[serial]", text_of(shareable))
+        short = small(device={"model": "Pixel 8", "serial": "ab1"}, notes=["lab1 ready"])
+        self.assertIn("lab1 ready", text_of(report.render(short, shareable=True)))
+
+    def test_the_app_block_and_run_names_are_not_taken_for_hosts(self):
+        results = small(app={"package": "com.etisalat.app", "versionName": "37.6.0.1", "versionCode": 1, "buildType": "debug"})
+        shareable = report.render(results, shareable=True)
+        words = text_of(shareable)
+        self.assertIn("37.6.0.1", words)
+        self.assertIn("com.etisalat.app", words)
+        self.assertIn(escaped(results["runId"]), shareable)
+        self.assertNotIn("[host]", words.replace("a host not on the test list", ""))
+
+    def test_a_long_stack_is_cut_at_200_lines(self):
+        lines = ["at com.example.A.f%d(A.kt:%d)" % (n, n) for n in range(1000)]
+        page = report.render(small(findings=[finding(stack=lines)]))
+        shown = re.search(r"<pre>(.*?)</pre>", page, flags=re.S).group(1).split("\n")
+        self.assertEqual(len(shown), 200)
+        self.assertIn("800 more stack lines left out", text_of(page))
+        short = report.render(small(findings=[finding(stack=lines[:200])]))
+        self.assertNotIn("more stack lines", short)
+        self.assertLess(len(page), 100000)
+
+    def test_hostile_values_do_not_break_out_of_attributes_or_links(self):
+        from html.parser import HTMLParser
+        evil = "x\"'><b onmouseover=alert(1) x=\""
+
+        class Tags(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.found = []
+
+            def handle_starttag(self, tag, attrs):
+                self.found.append((tag, attrs))
+
+        results = small(
+            status=evil,
+            tests=[one_test(id=evil, state=evil, findingIds=[evil])],
+            findings=[finding(id=evil, tests=[evil], first={"test": evil})])
+        for shareable in (False, True):
+            page = report.render(results, shareable)
+            parser = Tags()
+            parser.feed(page)
+            tags = {tag for tag, _ in parser.found}
+            self.assertNotIn("b", tags)
+            allowed = {"id", "class", "href", "lang", "charset", "name", "content", "scope", "colspan"}
+            for tag, attrs in parser.found:
+                for name, value in attrs:
+                    self.assertIn(name, allowed, (tag, name))
+                    if name == "href":
+                        self.assertTrue(value.startswith("#") or value.startswith("tests/"), value)
+
+    def test_hostile_capture_files_make_no_link(self):
+        for file in ("javascript:alert(1)", "//host/x.png", "/abs/x.png", "../x.png", "a/../../x.png", "C:\\x.png", "..\\x.png"):
+            with self.subTest(file=file):
+                capture = {"state": "kept", "file": file}
+                page = report.render(small(findings=[finding(evidence={"capture": capture, "log": []})],
+                                           tests=[one_test(state="aborted", capture=capture)]))
+                for href in re.findall(r"href=\"([^\"]*)\"", page):
+                    self.assertTrue(href.startswith("#") or href.startswith("tests/t1/"), href)
+                    self.assertNotIn("..", href)
+                    self.assertFalse(href.lower().startswith(("javascript", "data:")), href)
+                    self.assertNotIn("//", href)
+
+    def test_the_shareable_copy_drops_only_the_known_capture_note(self):
+        other = "The device was a logged-in test phone."
+        results = small(notes=[report.ACCOUNT_NOTE, report.CAPTURE_NOTE, other])
+        shareable = text_of(report.render(results, shareable=True))
+        self.assertNotIn("logged-in account", shareable)
+        self.assertIn(other, shareable)
+        self.assertIn(other, text_of(report.render(results)))
+
+    def test_bidi_controls_are_shown_not_applied_and_arabic_is_kept(self):
+        arabic = "تعذر تحميل الاستهلاك"
+        page = report.render(small(reason="a\u202eb\u2066c\u2069d\u200e\u200f\u061c " + arabic))
+        for code in ("\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069",
+                     "\u200e", "\u200f", "\u061c"):
+            self.assertNotIn(code, page)
+        self.assertIn("a\\u202eb\\u2066c\\u2069d\\u200e\\u200f\\u061c", page)
+        self.assertIn(arabic, page)
+        only_arabic = report.render(small(reason=arabic))
+        self.assertIn(arabic, only_arabic)
+        self.assertNotIn("\\u0", only_arabic)
+
+    def test_a_test_capture_sits_inline_in_the_details_list(self):
+        page = report.render(small(tests=[one_test(state="aborted", capture={"state": "kept", "file": "evidence/aborted.png"})]))
+        item = re.search(r"<li><strong>t1</strong>:.*?</li>", page, flags=re.S).group(0)
+        self.assertIn('href="tests/t1/evidence/aborted.png"', item)
+        self.assertNotIn("<p>", item)
+
     def test_the_report_is_rebuilt_from_results_json(self):
         with tempfile.TemporaryDirectory() as folder:
             results = fixture("20261216-1403")

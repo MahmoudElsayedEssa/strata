@@ -1,0 +1,2 @@
+  topResumedActivity=ActivityRecord{5d6e7f8 u0 com.android.launcher3/.uioverrides.QuickstepLauncher t1}
+    ResumedActivity: ActivityRecord{5d6e7f8 u0 com.android.launcher3/.uioverrides.QuickstepLauncher t1}

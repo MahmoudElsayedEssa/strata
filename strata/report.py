@@ -5,8 +5,10 @@ The page is built from `results.json` alone, holds its own CSS, loads nothing, a
 """
 
 import html
+import ipaddress
 import json
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -14,11 +16,21 @@ from urllib.parse import quote
 
 from strata import redact
 from strata.errors import Refused
+from strata.measure import COMPARE_NOTE
 
-COMPARE_NOTE = "Numbers compare only on the same device and build type; debug builds are slower than release."
 ACCOUNT_NOTE = "This report holds captures; each one shows a logged-in account."
-SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps and raw log lines. "
-                  "It keeps redacted stacks, signatures, statistics and replay commands.")
+# The line results.json notes carry; the shareable copy drops these two only. Step 7m's results writer must write exactly
+# CAPTURE_NOTE (or import it): any other wording stays in the shareable copy.
+CAPTURE_NOTE = "Captures show a logged-in account."
+HOST_LEFT_OUT = "a host not on the test list"
+HOST_MARK = "[host]"
+SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps, raw log lines, the device serial and the backend hosts the run saw; "
+                  "other host names are left out where Strata recognises them. "
+                  "It keeps redacted stacks, signatures, statistics and replay commands. "
+                  "Redaction is best effort: stacks, signatures and notes may still hold personal data; "
+                  "read it before you send it.")
+BATTERY_NOTE = "battery temperature not available"
+STACK_LINES = 200
 NOISE_NOTE = "A test flagged with noise had a heap dump or a hot device: its frame and CPU figures are skewed."
 NOT_AVAILABLE = "n/a"
 REPORT_NAME = "report.html"
@@ -66,6 +78,8 @@ a{color:var(--test)}
 
 def render(results, shareable=False):
     results = results if isinstance(results, dict) else {}
+    if shareable:
+        results = _without_private_names(results)
     body = [
         _header(results, shareable),
         _findings(results, shareable),
@@ -117,8 +131,117 @@ def _write_private(path, text):
         raise
 
 
+# Bidirectional controls and direction marks would reorder the words around them: show them as text (Arabic letters are
+# untouched, NFR-4).
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+
+# Shareable copy (FR-S13): the device serial and the backend hosts are left out of every text, best effort.
+# Known gaps, named on purpose: (1) only hosts the run saw are known (results.json does not carry the profile's hosts, FR-R7),
+# so a 2-label host the run never saw (foo.eg) is not guessed and can leak; (2) dict keys are never scrubbed, only values;
+# (3) a serial under 4 characters is not scrubbed: too likely to hit ordinary words.
+_SERIAL_FORMS = re.compile(r"emulator-[0-9]+|[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+")
+_IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?(?![0-9])")
+_IPV6 = re.compile(r"\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?|(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+_NAME_TOKEN = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::[0-9]{1,5})?(?![\w-])")
+_BACKEND_CHANGED = re.compile(r"(backend changed: ).*")
+_BACKEND_CHANGED_HOST = re.compile(r"backend changed: ([^\s,;]+)")
+SERIAL_LEFT_OUT = "[serial]"
+_PACKAGE_ROOTS = frozenset({"com", "org", "net", "io", "java", "javax", "android", "androidx", "kotlin", "kotlinx", "dalvik",
+                            "libcore", "sun", "okhttp3", "retrofit2", "dagger"})
+_GENERIC_TLDS = frozenset({"com", "net", "org", "info", "biz", "dev", "app", "local", "internal", "test", "example"})
+# Parts of results.json that are never hosts: a versionName such as 37.6.0.1 is not an address.
+_NO_GUESS_KEYS = frozenset({"schema", "runId", "folder", "startedAt", "endedAt", "app"})
+
+
+def _looks_like_host(token):
+    labels = token.split(":")[0].lower().split(".")
+    if labels[0] in _PACKAGE_ROOTS:
+        return False
+    if labels[-1] in _GENERIC_TLDS:
+        return True
+    return len(labels) >= 3 and len(labels[-1]) == 2 and labels[-1].isalpha()
+
+
+def _known_hosts(results):
+    """The hosts this run saw: backend evidence, hosts named in the backend reason and notSeen, and a backend change."""
+    backend = _dict(results.get("backend"))
+    found = []
+    for entry in _dicts(backend.get("evidence")):
+        if isinstance(entry.get("host"), str) and entry["host"].strip():
+            found.append(entry["host"].strip().lower().rstrip("."))
+    for text in (backend.get("reason"), backend.get("notSeen")):
+        if not isinstance(text, str):
+            continue
+        found += [match.group(0).split(":")[0] for match in _IPV4.finditer(text)]
+        for match in _NAME_TOKEN.finditer(text):
+            labels = match.group(0).split(":")[0].lower().split(".")
+            if len(labels) >= 2 and len(labels[-1]) >= 2 and labels[0] not in _PACKAGE_ROOTS:
+                found.append(".".join(labels))
+    for test in _dicts(results.get("tests")):
+        if isinstance(test.get("reason"), str):
+            for match in _BACKEND_CHANGED_HOST.finditer(test["reason"]):
+                host = match.group(1).rstrip(".)").lower()
+                if "." in host or ":" in host:
+                    found.append(host)
+    return list(dict.fromkeys(found))
+
+
+def _known_pattern(hosts):
+    if not hosts:
+        return None
+    names = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
+    return re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)*(?:%s)(?::[0-9]{1,5})?(?![\w-])" % names, re.IGNORECASE)
+
+
+def _ipv6_part(match):
+    text = match.group(0)
+    core = text[1:text.index("]")] if text.startswith("[") else text
+    try:
+        ipaddress.IPv6Address(core)
+    except ValueError:
+        return text
+    return HOST_MARK
+
+
+def _name_part(match):
+    return HOST_MARK if _looks_like_host(match.group(0)) else match.group(0)
+
+
+def _scrub_text(text, serial_pattern, known, guess):
+    if serial_pattern:
+        text = serial_pattern.sub(SERIAL_LEFT_OUT, text)
+    text = _SERIAL_FORMS.sub(SERIAL_LEFT_OUT, text)
+    text = _BACKEND_CHANGED.sub(lambda match: match.group(1) + HOST_LEFT_OUT, text)
+    if guess:
+        text = _IPV4.sub(HOST_MARK, _IPV6.sub(_ipv6_part, text))
+    if known:
+        text = known.sub(HOST_MARK, text)
+    if guess:
+        text = _NAME_TOKEN.sub(_name_part, text)
+    return text
+
+
+def _scrub(value, serial_pattern, known, guess):
+    """New containers with every string scrubbed; dict keys stay as they are; numbers, bools and None pass through."""
+    if isinstance(value, str):
+        return _scrub_text(value, serial_pattern, known, guess)
+    if isinstance(value, list):
+        return [_scrub(item, serial_pattern, known, guess) for item in value]
+    if isinstance(value, dict):
+        return {key: _scrub(item, serial_pattern, known, guess) for key, item in value.items()}
+    return value
+
+
+def _without_private_names(results):
+    """A copy of the results for the shareable page: the serial and the hosts replaced in every text."""
+    serial = _text(_dict(results.get("device")).get("serial"))
+    serial_pattern = re.compile(re.escape(serial), re.IGNORECASE) if len(serial) >= 4 else None
+    known = _known_pattern(_known_hosts(results))
+    return {key: _scrub(value, serial_pattern, known, key not in _NO_GUESS_KEYS) for key, value in results.items()}
+
+
 def _e(value):
-    return html.escape(_text(value))
+    return html.escape(_BIDI.sub(lambda match: "\\u%04x" % ord(match.group(0)), _text(value)))
 
 
 def _text(value):
@@ -155,10 +278,11 @@ def _header(results, shareable):
     if results.get("reason"):
         rows.append(_row("Reason", _e(results.get("reason"))))
     rows += [
-        _row("Device", _e(_device_words(_dict(results.get("device"))))),
+        _row("Device", _e(_device_words(_dict(results.get("device")), shareable))),
         _row("App", _e(_app_words(_dict(results.get("app"))))),
         _row("Build type", _e(_dict(results.get("app")).get("buildType") or NOT_AVAILABLE)),
-        _row("Backend", _backend(_dict(results.get("backend")))),
+        _row("Backend", _backend(_dict(results.get("backend")), shareable)),
+        _row("Battery", _e(_battery_words(results))),
     ]
     if results.get("acknowledged"):
         rows.append(_row("Acknowledged", _e(results.get("acknowledged"))))
@@ -193,7 +317,7 @@ def _not_restored(results):
     return "<div class=\"banner bad\"><strong>Device not restored</strong>%s</div>" % items
 
 
-def _device_words(device):
+def _device_words(device, shareable=False):
     if not device:
         return NOT_AVAILABLE
     name = " ".join(part for part in (_text(device.get("manufacturer")), _text(device.get("model"))) if part)
@@ -204,7 +328,7 @@ def _device_words(device):
         words.append("Android %s%s" % (device["android"], " (API %s)" % device["api"] if device.get("api") is not None else ""))
     if device.get("emulator") is not None:
         words.append("emulator" if device["emulator"] else "physical device")
-    if device.get("serial"):
+    if device.get("serial") and not shareable:
         words.append("serial %s" % device["serial"])
     return ", ".join(words)
 
@@ -220,12 +344,14 @@ def _app_words(app):
     return ", ".join(words)
 
 
-def _backend(backend):
+def _backend(backend, shareable=False):
     if not backend:
         return NOT_AVAILABLE
     parts = ["<strong>%s</strong>" % _e(backend.get("class") or NOT_AVAILABLE)]
     if backend.get("decidedAt"):
         parts.append(" <span class=\"muted\">decided at %s</span>" % _e(backend["decidedAt"]))
+    if shareable:
+        return "".join(parts)  # the reason, evidence hosts and notSeen can name hosts and internal addresses (FR-S13)
     if backend.get("reason"):
         parts.append(" <span class=\"muted\">%s</span>" % _e(backend["reason"]))
     items = []
@@ -238,6 +364,20 @@ def _backend(backend):
     if backend.get("notSeen"):
         parts.append("<div class=\"muted small\">%s</div>" % _e(backend["notSeen"]))
     return "".join(parts)
+
+
+def _battery_words(results):
+    """FR-M6: battery temperature at the start and the end of the tests, n/a with its note when the device did not say."""
+    contexts = [_dict(_dict(test.get("metrics")).get("context")) for test in _dicts(results.get("tests"))]
+    starts = [c.get("batteryTempStartC") for c in contexts if c.get("batteryTempStartC") is not None]
+    ends = [c.get("batteryTempEndC") for c in contexts if c.get("batteryTempEndC") is not None]
+    start = starts[0] if starts else _dict(_dict(results.get("device")).get("battery")).get("tempC")
+    end = ends[-1] if ends else None
+    words = "start %s, end %s" % tuple("%s °C" % value if value is not None else NOT_AVAILABLE for value in (start, end))
+    if start is None or end is None:
+        notes = [_text(note) for c in contexts for note in _dict(c.get("notes")).values() if note]
+        words += " (%s)" % (notes[0] if notes else BATTERY_NOTE)
+    return words
 
 
 def _plan_words(plan):
@@ -338,7 +478,9 @@ def _finding(found, shareable):
         parts.append("<p>History: %s</p>" % _e(history))
     stack = [_text(line) for line in _list(found.get("stack"))]
     if stack:
-        parts.append("<pre>%s</pre>" % _e("\n".join(stack)))
+        parts.append("<pre>%s</pre>" % _e("\n".join(stack[:STACK_LINES])))
+        if len(stack) > STACK_LINES:
+            parts.append("<p class=\"muted small\">%s more stack lines left out.</p>" % (len(stack) - STACK_LINES))
     if not shareable:
         parts.extend(_evidence(found))
     parts.extend(_replay(_dict(found.get("replay"))))
@@ -407,17 +549,20 @@ def _capture_detail(evidence):
     return ", ".join(words)
 
 
-def _capture_line(label, capture, test, default_file, detail=""):
+def _capture_line(label, capture, test, default_file, detail="", inline=False):
+    def wrap(words):
+        return " %s" % words if inline else "<p>%s</p>" % words
+
     state = capture.get("state")
     if not capture:
-        return "<p>%s: none taken.</p>" % _e(label)
+        return wrap("%s: none taken." % _e(label))
     if state == "kept":
         link = _evidence_link(test, capture.get("file") or default_file)
         words = "<a href=\"%s\">%s</a>%s" % (_e(link), _e(label.lower()), " (%s)" % _e(detail) if detail else "") if link \
             else "%s kept" % _e(label.lower())
-        return "<p>%s: %s</p>" % (_e(label), words)
+        return wrap("%s: %s" % (_e(label), words))
     reason = _text(capture.get("reason"))
-    return "<p>%s %s%s</p>" % (_e(label), _e(state or "not available"), ": %s" % _e(reason) if reason else "")
+    return wrap("%s %s%s" % (_e(label), _e(state or "not available"), ": %s" % _e(reason) if reason else ""))
 
 
 def _evidence_link(test, file):
@@ -565,10 +710,10 @@ def _test_details(tests, shareable):
         capture = _dict(test.get("capture"))
         capture_html = ""
         if capture and not shareable:
-            capture_html = _capture_line("Capture", capture, _text(test.get("id")), "evidence/aborted.png")
+            capture_html = _capture_line("Capture", capture, _text(test.get("id")), "evidence/aborted.png", inline=True)
         if words or capture_html:
             items.append("<li><strong>%s</strong>: %s%s</li>" % (_e(test.get("id")), _e("; ".join(words)),
-                                                                capture_html.replace("<p>", " ").replace("</p>", "")))
+                                                                capture_html))
     if not items:
         return []
     return ["<h3>Test details</h3>", "<ul>%s</ul>" % "".join(items)]
@@ -611,7 +756,7 @@ def _notes(results, shareable):
     tests = _dicts(results.get("tests"))
     texts = [_text(note) for note in _list(results.get("notes")) if _text(note)]
     if shareable:
-        texts = [note for note in texts if "logged-in" not in note]
+        texts = [note for note in texts if note not in (ACCOUNT_NOTE, CAPTURE_NOTE)]
     texts += [redact.redaction_note(), COMPARE_NOTE]
     if any(_list(_dict(test.get("metrics")).get("noise")) for test in tests):
         texts.append(NOISE_NOTE)
