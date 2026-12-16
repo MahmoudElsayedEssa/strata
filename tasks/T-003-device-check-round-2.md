@@ -24,3 +24,9 @@ Copied from `tasks/T-001-strata-p1.md`, "Manual checks for T-003". Each one is d
 - T3-6 Lock the phone mid-run: the test ends aborted "screen locked", the run waits and goes on after unlock; `screen_off_timeout` is back after the run.
 - T3-7 Emulator: logged out mid-run with a snapshot named in the profile loads it and carries on; with a snapshot of an older build the run ends interrupted.
 - T3-8 A `FLAG_SECURE` screen (`SubscribeUsingNewCardActivity`) gives a flat black raw screenshot recorded as "screenshot blocked" (item 20).
+- T5-1 Monkey event costs of `Tap`, `PressAndHold`, `PinchZoom`, `DispatchString` (send a list of each, read `Events injected`).
+- T5-2 `// CRASH:` and `// NOT RESPONDING:` output of `monkey -f` with a crash and an ANR injected; replace `tests/fixtures/device/written/input/monkey-*.txt`.
+- T5-3 `mCurrentRotation` in `dumpsys window` after a rotation, and the insets after it.
+- T5-4 Each stressor's effect read on an emulator API 26, 29 and the Xiaomi (rotation on a portrait-locked screen is `no-effect`; large screen `applied`).
+- T5-5 The guard's put-back commands (`svc bluetooth`, `cmd connectivity airplane-mode`, `cmd notification set_dnd`) on API 26 and 37.
+- T5-6 Pull the cable mid-burst and plug it back within 60 s: the run goes on; reboot the emulator mid-run: the test ends "device restarted" and the journal is empty after the run.

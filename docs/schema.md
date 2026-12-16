@@ -36,11 +36,11 @@ Status: draft, 2026-12-16 (catalogue and finding fields extended for spec draft 
 
 ### tests[]
 
-`id` (`t1`…), `n`, `screen{id, confirmed}` (`confirmed`\|`unconfirmed`\|`not-opened`), `recipe{name, noTap}`, `seed`, `events{planned, sent}`, `state` (`passed`\|`found`\|`aborted`\|`error`\|`notrun`), `reason`, `findingIds[]`, `metrics` (null if nothing ran), `bursts[]`.
+`id` (`t1`…), `n`, `screen{id, confirmed}` (`confirmed`\|`unconfirmed`\|`not-opened`), `recipe{name, noTap}`, `seed`, `events{planned, sent}`, `state` (`passed`\|`found`\|`aborted`\|`error`\|`notrun`), `reason`, `findingIds[]`, `metrics` (null if nothing ran), `bursts[]`, `stressors[]` (`order`, `burst`, plus the stressor result), `recoveries[]` (`burst`, `detail`), `reopens`, `signal` (null\|`locked`\|`logged-out`\|`backend`\|`stopped`).
 
-`bursts[]`: `n`, `seed`, `events`, `rssMb`, optional `stressor{name, label, effect, detail}` (`effect`: `applied`\|`no-effect`\|`failed`, FR-ST0), `findings[]`, `recovery` (bool), `escaped` (string: what input changed and that it was put back).
+`bursts[]`: `n`, `seed`, `events`, `eventsFile`, `injected`, `stoppedBy` (Monkey's crash or ANR, or null), `rssMb`, `reopened`, `back`, optional `stressor{name, label, effect, detail}` (`effect`: `applied`\|`no-effect`\|`failed`, FR-ST0), `findings[]`, `recovery` (bool), `escaped` (string: what input changed and that it was put back).
 
-`metrics`: `frames{total, jankyPct, p50Ms, p90Ms, p95Ms, p99Ms, causes{slowUiThread, slowDraw, highInputLatency}}`, `cpu{seconds, atLeast}`, `memory{pssStartMb, rssPeakMb, pssEndMb}`, `launchMs[]`, `http{requests, errors, latencyP50Ms, latencyP90Ms, slowest[{endpoint, p90Ms}], latencyNote}`, `noise[]` (`heap-dump`, `hot-device`). A figure Strata could not read is null with a note, never 0.
+`metrics`: `frames{total, jankyPct, p50Ms, p90Ms, p95Ms, p99Ms, causes{slowUiThread, slowDraw, highInputLatency}}`, `cpu{seconds, atLeast}`, `memory{pssStartMb, rssPeakMb, pssEndMb}`, `launchMs[]`, `http{requests, errors, latencyP50Ms, latencyP90Ms, slowest[{endpoint, p90Ms}], latencyNote}`, `noise[]` (`heap-dump`, `hot-device`). A figure Strata could not read is null with a note, never 0. Step 6b adds: `frames.janky`, `frames.jankyLegacy`, `frames.jankyLegacyPct`, `frames.causes.missedVsync`, `frames.causes.slowBitmapUploads`, `cpu.per1kEvents`, `memory.rssTrendMb`, `notes{<figure>: reason}`; the `context` block gives `device`, `buildType`, `versionCode`, `backend`, `batteryTempStartC`, `batteryTempEndC`, `note`, `notes`.
 
 ### findings[]
 
@@ -54,11 +54,12 @@ One JSON object per line, `t` = seconds since the run started (device clock), `t
 |---|---|
 | `run-started` | `runId`, `tests` |
 | `test-started` | `test`, `screen`, `recipe`, `bursts` |
-| `stressor` | `test`, `burst`, `name`, `label`, `effect`, `detail` |
-| `burst` | `test`, `burst`, `events`, `rssMb` |
+| `stressor` | `test`, `burst`, `name`, `label`, `effect`, `detail`, `values` (the concrete values used, so a replay repeats them) |
+| `burst` | `test`, `burst`, `events`, `rssMb`, `seed`, `eventsFile` (relative to the test folder, `bursts/b001.mks`), `injected` |
 | `finding` | `test`, `burst`, `finding`, `kind`, `signature`, `frame` |
 | `recovery` | `test`, `burst`, `detail` |
-| `test-ended` | `test`, `state` |
+| `test-ended` | `test`, `state`, `reason` |
+| `strata-error` | `test`, `detail` (a failure inside Strata; the plan goes on) |
 | `run-ended` | `status`, `exitCode` |
 
 Events are written in the order they happen; `t` can repeat. `results.json` is always derivable from the events plus the manifest.
@@ -69,11 +70,11 @@ Events are written in the order they happen; `t` can repeat. `results.json` is a
 
 ## catalogue.json
 
-`screens[]`: `id`, `name`, `open{kind, url}` (`kind`: `app`\|`deeplink`\|`activity`), `expectedActivity`, `confirm` (`activity`\|`marker`\|`unconfirmed`), `keywords[]`. Draft 5 adds: `marker{ids[], texts[]}`, `gatedBy[{flag, default}]`, `blocked{ids[], texts[]}`, `noCapture` (bool), and on every entry `source` (`codesoul`\|`source-files`\|`person`) with `evidence` (file:line). MyEtisalat: 324 `screenIdentifier` entries in `DeeplinkRegistry.kt`, 315 after removing case-insensitive duplicates (the app looks them up case-insensitively), plus `app`.
+`screens[]`: `id`, `name`, `open{kind, url}` (`kind`: `app`\|`deeplink`\|`activity`), `expectedActivity`, `confirm` (`activity`\|`marker`\|`unconfirmed`), `keywords[]`. Draft 5 adds: `marker{ids[], texts[]}`, `gatedBy[{flag, default}]`, `blocked{ids[], texts[]}`, `noCapture` (bool), `alsoActivities[]` (more activities that count as this screen being in front), and on every entry `source` (`codesoul`\|`source-files`\|`person`) with `evidence` (file:line). MyEtisalat: 324 `screenIdentifier` entries in `DeeplinkRegistry.kt`, 315 after removing case-insensitive duplicates (the app looks them up case-insensitively), plus `app`.
 
 ## recipes
 
-`name`, `noTap`, `description`, `events`, `burst`, `throttleMs`, `mix{tap, scroll, pinch, back}` (percent), `stressors{<name>: chance per burst}`, `capturesEveryBurst`. Stressor names: `rotation, largescreen, processdeath, background, darkmode, font, language, network, permission`.
+`name`, `noTap` (only `true` counts), `description`, `events` (default 1000), `burst` (default 100), `throttleMs` (default 250), `mix` (weights for `tap`, `doubleTap`, `longPress`, `scroll`, `fling`, `pinch`, `back`, `text`; missing = 0; all zero = `scroll` 90, `back` 10), `stressors{<name>: chance 0..1 per burst}`, `stressorOrder` (`random` default, `each` for a sweep), `stay` (`stay`\|`roam`; default `roam` for the `app` screen, else `stay`), `markerEvery` (default 10), `maxMinutes` (per test, optional), `capturesEveryBurst`. Stressor names follow `capabilities.STRESSORS`: `rotation, large_screen, dark_mode, font_size, process_death, dont_keep_activities, background, offline, permission_revoke`. `language` and the tap shield are P2.
 
 ## Not settled yet
 
