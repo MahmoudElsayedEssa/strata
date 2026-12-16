@@ -23,14 +23,22 @@ A test that ended unwatched leaves the run blind: the next test is refused once 
 test after it starts clean. The refused test does not read the lines the blind one lost, and the test after it starts
 its log at "now": a production line lost in the gap is not read again.
 
+A blocked screen that opens in the middle of a burst (FR-S9): when the profile lists `blocked_screens`, `burst_started`
+starts a `_Watcher` that reads the log stream while Monkey runs, and sends `STOP_MONKEY` (once, and nothing else) when
+the app's own `START`/`Displayed` line names a listed activity. `burst_cut` stops the watcher and answers the cut text;
+the lines it read wait in a buffer that the boundary's drain takes first. Only a new activity is seen, not a route
+inside one.
+
 7m: `Observer` must come BEFORE `ManifestWriter` (and any part that answers `burst_started`) in `Hooks`: the manifest
 must see the notes and `findingIds`, and `Hooks` gives the first answer that is not None.
 """
 import re
+import threading
 import time
 from pathlib import Path
 
-from strata import detectors, redact, screens
+from strata import detectors, journal as journal_module, logstream, redact, screens
+from strata.boundary import _listed
 from strata.backend import BackendWatch
 from strata.evidence import _CLOCK, DATE_COMMAND, LOG_AFTER_S, Evidence
 from strata.findings import Findings
@@ -39,9 +47,13 @@ from strata.logstream import _ANR_HEADER, _TOMBSTONE_OWNER, Keeper, LogStream
 
 CLOCK_UNREADABLE = "log not read for this test: device clock unreadable"
 UNWATCHED = "log not readable: the backend cannot be watched"
+WATCH_STEP_S = 0.2   # the watcher reads the log stream this often while Monkey runs
+WATCH_JOIN_S = 2.0   # `burst_cut` waits this long for the watcher to stop
 KILLING_STRESSORS = ("process_death", "permission_revoke")
 CRASH_KINDS = ("crash", "native-crash", "anr")
 
+_STARTED = re.compile(r"START u\d+ \{[^}]*?\bcmp=(?P<package>[^/\s}]+)/(?P<cls>[^\s}]+)")
+_DISPLAYED = re.compile(r"Displayed (?P<package>[^/\s]+)/(?P<cls>[^\s:]+)")
 _MARKER = re.compile(r"^(?P<test>[A-Za-z0-9_-]+?)b(?P<burst>[0-9]+)e(?P<event>[0-9]+)$")
 
 
@@ -57,6 +69,77 @@ def _log_start(text):
 
 def _withheld(what, problem):
     return {"state": "withheld", "reason": "%s not taken: %s" % (what, problem), "file": None}
+
+
+class _Watcher:
+    """Reads the log stream while Monkey runs (FR-S9) and stops Monkey when a blocked screen of the app opens.
+
+    It is the only thing that talks to the device during a burst, and it sends nothing but one `STOP_MONKEY`. The lines
+    it reads wait in `buffer` until the boundary's drain takes them first, so none is lost, read twice or reordered.
+    A line is watched for the app's own package only: another app's activity of the same name is not a blocked screen.
+    """
+
+    def __init__(self, stream, device, package, blocked, sleep):
+        self.stream, self.device, self.package, self.blocked, self.sleep = stream, device, package, blocked, sleep
+        self.stopping = False
+        self.started = False
+        self.done = threading.Event()
+        self.cut = None
+        self.notes = []
+        self.buffer = []
+        self.lock = threading.Lock()
+
+    def run(self):
+        self.started = True
+        try:
+            while not self.stopping:
+                self.step()
+                if not self.stopping:
+                    self.sleep(WATCH_STEP_S)
+        finally:
+            self.done.set()
+
+    def step(self):
+        with self.lock:  # held across the read, so the boundary never takes the buffer between a read and its append
+            try:
+                lines = list(self.stream.lines())
+            except Exception:  # the stream is dead: the boundary's drain meets that itself, the watcher just stops
+                self.stopping = True
+                return
+            self.buffer.extend(lines)
+        if self.cut is not None:
+            return
+        for row in lines:
+            cls = self._blocked(row)
+            if cls is not None:
+                self._stop_monkey(cls)
+                return
+
+    def take(self):
+        with self.lock:
+            taken, self.buffer = self.buffer, []
+        return taken
+
+    def _blocked(self, row):
+        try:
+            parsed = detectors.parse_line(row)
+            if parsed is None or parsed.tag not in ("ActivityTaskManager", "ActivityManager"):
+                return None
+            found = _STARTED.search(parsed.msg) or _DISPLAYED.match(parsed.msg)
+            if not found or found["package"] != self.package:
+                return None
+            cls = found["cls"]
+            cls = self.package + cls if cls.startswith(".") else cls
+            return cls if _listed(self.blocked, cls) else None
+        except Exception:
+            return None
+
+    def _stop_monkey(self, cls):
+        self.cut = "blocked screen %s opened" % cls  # set first: a failing stop is still a cut burst
+        try:
+            self.device.shell(journal_module.STOP_MONKEY)
+        except Exception as error:
+            self.notes.append("could not stop Monkey on a blocked screen: %s: %s" % (type(error).__name__, error))
 
 
 class _Test:
@@ -83,6 +166,8 @@ class _Test:
         self.ids = []
         self.dead = False              # the log cannot be trusted: its stream died or a line broke the watch
         self.stream_failed = False     # `stream.lines()` raised (its restart failed)
+        self.watcher = None            # the watcher of the burst that is running (7n-1)
+        self.lingering = []            # watchers that did not stop in time: their buffers are still drained
 
 
 class Observer:
@@ -145,7 +230,25 @@ class Observer:
             return {"abort": "backend changed: %s" % self._stop["host"], "signal": "backend"}
         if (self._unwatched is not None and self._unwatched == test_id) or (current is not None and current.dead):
             return {"abort": UNWATCHED, "signal": None}
+        if current is not None and current.stream is not None and not current.dead and self.profile.get("blocked_screens"):
+            self._watch(current)
         return None
+
+    def burst_cut(self, test_id, n):
+        """The text of a cut (a blocked screen opened and Monkey was stopped), or None. Called right after Monkey ends."""
+        t = self._of(test_id)
+        watcher = t.watcher if t is not None else None
+        if watcher is None:
+            return None
+        t.watcher = None
+        t.lingering.append(watcher)  # its buffer is drained at the boundary, then it is dropped (once it is done)
+        watcher.stopping = True
+        if watcher.started and not watcher.done.is_set() and not watcher.done.wait(WATCH_JOIN_S):
+            self._emit("strata-error", test=t.id, detail="log watcher did not stop within 2 s")
+        for note in watcher.notes:
+            if note not in t.notes:
+                t.notes.append(note)
+        return watcher.cut
 
     def measured(self, test_id, n, pids):
         current = self._of(test_id)
@@ -187,6 +290,7 @@ class Observer:
             self._end_backend(result)
             return
         try:
+            self._halt_watchers(t)
             found = []
             self._guard(t, "log", lambda: self._drain(t, found, final=True))
             self._end_backend(result)  # before anything that can fail
@@ -286,8 +390,9 @@ class Observer:
                         t.notes.append(note)
                 return None
 
+        buffered = self._buffered(t)  # what the watchers read during the burst comes first
         try:
-            rows = t.stream.lines() if t.stream is not None else []
+            rows = buffered + (list(t.stream.lines()) if t.stream is not None else [])
         except Exception as error:  # the restart of a dead log failed: nothing more will be read for this test
             if not t.stream_failed:
                 note = "log stream stopped: %s: %s" % (type(error).__name__, error)
@@ -297,9 +402,9 @@ class Observer:
             t.dead = True
             self._blind = self._blind or final
             try:  # the lines read before the failure are held by the stream: read them now, nothing stays only there
-                rows = t.stream.lines()
+                rows = buffered + list(t.stream.lines())
             except Exception:
-                rows = []
+                rows = buffered
         queued = []  # detections whose log window has not been taken yet
         try:
             for row in rows:
@@ -338,6 +443,33 @@ class Observer:
             if note not in t.notes:
                 t.notes.append(note)
             self._emit("strata-error", test=t.id, detail="log rows: %s" % type(error).__name__)
+
+    def _watch(self, t):
+        """Start the watcher of this burst (FR-S9). Without it the burst is simply not watched for a blocked screen."""
+        self._halt_watchers(t)
+        watcher = _Watcher(t.stream, self.device, self.package, self.profile["blocked_screens"], self._sleep)
+        try:
+            (self._spawn or logstream._in_a_daemon_thread)(watcher.run)
+        except Exception as error:
+            self._emit("strata-error", test=t.id, detail="log watcher: %s: %s" % (type(error).__name__, error))
+            return
+        t.watcher = watcher
+
+    def _halt_watchers(self, t):
+        for watcher in t.lingering + ([t.watcher] if t.watcher is not None else []):
+            watcher.stopping = True
+
+    def _buffered(self, t):
+        """The lines the watchers hold, oldest watcher first. A watcher that is done, or that never began, and has been
+        emptied is dropped; one that is stuck stays, so the lines it reads later are still taken."""
+        rows, kept = [], []
+        for watcher in t.lingering + ([t.watcher] if t.watcher is not None else []):
+            finished = not watcher.started or watcher.done.is_set()  # read before the take: a done watcher adds no more
+            rows += watcher.take()
+            if not finished and watcher is not t.watcher:
+                kept.append(watcher)
+        t.lingering = kept
+        return rows
 
     def _take_windows(self, t, queued, now, strict):
         """Take the log window of a detection once 5 s of log after it are read: a long burst would trim it away."""
@@ -455,6 +587,7 @@ class Observer:
     def _drop_test(self):
         t, self._test = self._test, None
         if t is not None:
+            self._halt_watchers(t)
             try:
                 t.evidence.end_test()
             finally:

@@ -827,6 +827,81 @@ class Part:
         self.calls.append("test_ended")
 
 
+class CutBurstTest(unittest.TestCase):
+    """7n-1 (FR-S9, FR-K2, FR-K3): the observer stopped Monkey itself, because a blocked screen opened."""
+
+    CUT = "blocked screen com.etisalat.view.pin.PinActivity opened"
+    ABORTED = "** Monkey aborted due to error.\nEvents injected: 1\n"
+
+    def hooks(self, cut, calls=None):
+        calls = [] if calls is None else calls
+        return types.SimpleNamespace(
+            burst_cut=lambda test_id, n: calls.append(("burst_cut", test_id, n)) or cut(n),
+            boundary=lambda test_id, n: calls.append(("boundary", test_id, n)) or [])
+
+    def test_a_burst_cut_by_strata_is_not_a_strata_error(self):
+        calls = []
+        r = rig(self, events_planned=200, hooks=self.hooks(lambda n: self.CUT if n == 1 else None, calls))
+        r.device.monkey_output = lambda run, script: self.ABORTED if run == 1 else None
+        result = r.run()
+        self.assertEqual((result["state"], result["reason"]), ("passed", None))
+        self.assertEqual(r.events("strata-error"), [])
+        self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+        self.assertNotIn("cut", result["bursts"][1])
+        self.assertEqual([e.get("cut") for e in r.events("burst")][:2], [self.CUT, None])
+        self.assertEqual(calls[:2], [("burst_cut", "t1", 1), ("boundary", "t1", 1)])  # the boundary ran
+
+    def test_a_cut_burst_goes_on_to_measure_and_check_the_boundary(self):
+        r = rig(self, events_planned=100, hooks=self.hooks(lambda n: self.CUT))
+        r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
+        result = r.run()  # no "made no progress" error: Strata cut it
+        self.assertEqual(r.events("strata-error"), [])
+        self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+        self.assertEqual(len(boundary_commands(r.device)), len(result["bursts"]))
+
+    def test_three_empty_cut_bursts_end_the_test(self):
+        r = rig(self, events_planned=1000, hooks=self.hooks(lambda n: self.CUT))
+        r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
+        result = r.run()
+        self.assertEqual(events.position(r.device.scripts[0], 1), 0)
+        self.assertEqual((result["state"], result["reason"]), ("aborted", self.CUT + " 3 times before any input landed"))
+        self.assertEqual((len(result["bursts"]), r.device.runs, result["events"]["sent"]), (3, 3, 0))
+        self.assertEqual(r.events("strata-error"), [])
+
+    def test_a_cut_burst_that_landed_input_resets_the_count(self):
+        def cut(n):
+            return self.CUT if n <= 5 else None
+
+        def output(run, script):
+            return "Events injected: 1\n// Monkey finished\n" if run in (1, 2, 4, 5) else None
+
+        r = rig(self, events_planned=1000, hooks=self.hooks(cut))
+        r.device.monkey_output = output
+        result = r.run()
+        self.assertEqual(result["state"], "passed")  # empty cuts 1, 2, then input landed, then 1, 2, then no cut
+        self.assertEqual(r.events("strata-error"), [])
+
+    def test_without_burst_cut_nothing_changes(self):
+        for name, hooks in (("no hook", None), ("answers None", self.hooks(lambda n: None)), ("answers empty", self.hooks(lambda n: ""))):
+            with self.subTest(name):
+                r = rig(self, events_planned=1000, hooks=hooks)
+                r.device.monkey_output = lambda run, script: self.ABORTED
+                result = r.run()
+                self.assertEqual((result["state"], len(result["bursts"])), ("error", 1))
+                self.assertNotIn("cut", result["bursts"][0])
+                self.assertEqual(len(r.events("strata-error")), 1)
+
+    def test_a_broken_burst_cut_hook_is_a_note_and_the_burst_is_judged_as_before(self):
+        def broken(test_id, n):
+            raise RuntimeError("watcher gone")
+
+        r = rig(self, events_planned=1000, hooks=types.SimpleNamespace(burst_cut=broken))
+        r.device.monkey_output = lambda run, script: self.ABORTED
+        result = r.run()
+        self.assertEqual(result["state"], "error")
+        self.assertTrue(any("burst_cut" in e["detail"] for e in r.events("strata-error")))
+
+
 class RealHooksTest(unittest.TestCase):
     """The observer inside the recorder's `Hooks`, driven by `bursts.run_test`: a test that cannot be watched sends no input."""
 
