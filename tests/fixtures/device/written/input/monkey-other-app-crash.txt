@@ -1,0 +1,11 @@
+:Monkey: seed=<digits> count=1
+:AllowPackage: com.etisalat
+Replaying 1 events with speed 1.0
+// CRASH: com.google.android.gms (pid 777)
+// Short Msg: java.lang.IllegalStateException
+// Long Msg: java.lang.IllegalStateException: made up
+//
+Events injected: 40
+:Sending rotation degree=0, persist=false
+:Dropped: keys=0 pointers=0 trackballs=0 flips=0 rotations=0
+// Monkey finished

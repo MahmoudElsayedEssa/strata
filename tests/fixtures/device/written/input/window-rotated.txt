@@ -1,0 +1,5 @@
+Physical size: 1280x2772
+---strata---
+  mCurrentRotation=ROTATION_90
+        InsetsSource id=c1f70000 type=statusBars frame=[0,0][2772,152] visible=true flags= sideHint=TOP
+        InsetsSource id=c1f70005 type=mandatorySystemGestures frame=[0,0][2772,191] visible=true flags= sideHint=TOP

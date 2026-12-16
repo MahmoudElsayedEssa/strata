@@ -1,0 +1,20 @@
+:Monkey: seed=<digits> count=1
+:AllowPackage: com.etisalat
+:IncludeCategory: android.intent.category.LAUNCHER
+:IncludeCategory: android.intent.category.MONKEY
+Replaying 1 events with speed 1.0
+// CRASH: com.etisalat (pid 12345)
+// Short Msg: java.lang.NullPointerException
+// Long Msg: java.lang.NullPointerException: Attempt to invoke virtual method on a null object reference
+// Build Label: example/example/example:15/AAA/1:user/release-keys
+// Build Changelist: 1
+// Build Time: 1700000000000
+// java.lang.NullPointerException: Attempt to invoke virtual method on a null object reference
+// 	at com.etisalat.Main.onClick(Main.java:10)
+//
+** Monkey aborted due to error.
+Events injected: 21
+:Sending rotation degree=0, persist=false
+:Dropped: keys=0 pointers=0 trackballs=0 flips=0 rotations=0
+## Network stats: elapsed time=2100ms (0ms mobile, 0ms wifi, 2100ms not connected)
+** System appears to have crashed at event 21 of 1 using seed <digits>
