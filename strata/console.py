@@ -71,7 +71,13 @@ class Console:
             return "%s %s%s" % (test, record.get("state"), ": %s" % reason if reason else "")
         if kind == "strata-error":
             return "Strata error (%s): %s" % ("run" if test is None else test, record.get("detail"))
+        if kind == "leak-wait":
+            return "Waiting up to %s s for the LeakCanary analysis of %s (a stop request ends the wait)" % (
+                record.get("limitS"), test)
         if kind == "run-ended":
+            reason = record.get("reason")
+            if reason:
+                return "Run %s, exit code %s: %s" % (record.get("status"), record.get("exitCode"), reason)
             return "Run %s, exit code %s" % (record.get("status"), record.get("exitCode"))
         return None
 

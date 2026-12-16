@@ -103,6 +103,25 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(feed_all(Console(), [{"t": 1.0, "type": "strata-error", "test": None, "detail": "x: boom"}]),
                          ["Strata error (run): x: boom"])
 
+    def test_the_leak_wait_has_its_own_line(self):
+        """FR-DT5: a run that waits for a LeakCanary analysis says so; a held burst line comes first."""
+        records = [burst(1), {"t": 3.0, "type": "leak-wait", "test": "t1", "limitS": 120}]
+        self.assertEqual(feed_all(Console(), records),
+                         ["t1 b1  100 events  rss 150.5 MB",
+                          "Waiting up to 120 s for the LeakCanary analysis of t1 (a stop request ends the wait)"])
+        line = Console(json_mode=True).feed(records[1])[0]
+        self.assertEqual(json.loads(line), records[1])
+
+    def test_run_ended_shows_its_reason(self):
+        """FR-C4, R9: the closing line says why when the event has a reason; the old line when it has none."""
+        ended = {"t": 6.0, "type": "run-ended", "status": "stopped", "exitCode": 3, "reason": "stopped at once"}
+        self.assertEqual(feed_all(Console(), [ended]), ["Run stopped, exit code 3: stopped at once"])
+        for reason in (None, ""):
+            with self.subTest(reason=reason):
+                self.assertEqual(feed_all(Console(), [dict(ended, reason=reason)]), ["Run stopped, exit code 3"])
+        without = {key: value for key, value in ended.items() if key != "reason"}
+        self.assertEqual(feed_all(Console(), [without]), ["Run stopped, exit code 3"])
+
     def test_the_printer_writes_every_line_and_flushes_the_held_burst(self):
         written = []
         printer = Printer(Console(), written.append)

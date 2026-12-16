@@ -42,6 +42,12 @@ log stream, unless the log is dead) as `self._leak`; `end_run()` waits for the a
 stream every `LEAK_STEP_S` and APPENDS what it finds to the pending backend dict (which stays first). A finding found
 late is attached to that test and marked approximate. The next `test_started` stops a kept stream without waiting. The
 wait only scans: the run is over, no input is sent after it, so the backend watch has nothing left to guard.
+The wait says what it does: the event `leak-wait` (`test`, `limitS`) once, right before its first sleep (never when no
+analysis runs or a stop was already requested), and a stop request, a Ctrl-C or the limit is a `{"kind": "note",
+"text": ...}` answer of `end_run()` (a note of the run, `LEAK_NOTE_*`), not a `strata-error`: a leak that the
+analysis reports later is not in this run. A stop that came while the last test ran is seen at the first check, so the
+wait is skipped and its note says so. What stays a `strata-error`: a stream that fails, a failing `flush` or stop of
+the stream, a detection that cannot be added or finished.
 
 A blocked screen that opens in the middle of a burst (FR-S9): when the profile lists `blocked_screens`, `burst_started`
 starts a `_Watcher` that reads the log stream while Monkey runs, and sends `STOP_MONKEY` (nothing else) when
@@ -78,6 +84,9 @@ WATCH_JOIN_S = 2.0   # `burst_cut` waits this long for the watcher to stop
 WATCH_TAKE_S = 0.5   # the boundary waits this long for a watcher's buffer; a watcher stuck in a read never gives it
 LEAK_WAIT_S = 120   # at the end of a run, wait this long (at most) for a LeakCanary analysis that is still running
 LEAK_STEP_S = 2.0   # the leak wait reads the kept log stream this often
+LEAK_NOTE_STOP = "LeakCanary analysis of %s not waited for: a stop was requested; a leak it reports later is not in this run."
+LEAK_NOTE_AT_ONCE = "LeakCanary analysis of %s not waited for: stopped at once; a leak it reports later is not in this run."
+LEAK_NOTE_LIMIT = "LeakCanary analysis of %s still running after %d s; a leak it reports later is not in this run."
 KILLING_STRESSORS = ("process_death", "permission_revoke")
 CRASH_KINDS = ("crash", "native-crash", "anr")
 
@@ -420,7 +429,9 @@ class Observer:
     def end_run(self):
         """A backend dict while a stop is still pending (no later test delivered it) first, then the leaks that a
         LeakCanary analysis still running at the end of the last test reported (FR-DT5). A Ctrl-C or a failure in the
-        wait ends the wait only: what was found so far is added and the answers, the backend dict first, are returned."""
+        wait ends the wait only: what was found so far is added and the answers, the backend dict first, are returned.
+        A stop request, a Ctrl-C and the wait's limit are `{"kind": "note", "text": ...}` answers (at most once each),
+        the failures of Strata are `strata-error` events. The wait says itself with one `leak-wait` event."""
         answers = self._stopped()
         t, self._leak = self._leak, None
         if t is None:
@@ -428,14 +439,25 @@ class Observer:
         try:
             if not t.dead and not self._stream_held(t):  # a hung watcher may still be inside the stream: read nothing
                 self._wait_for_leaks(t, answers)
-        except (Exception, KeyboardInterrupt) as error:
+        except Exception as error:
             self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+        except KeyboardInterrupt:
+            self._note(answers, LEAK_NOTE_AT_ONCE % t.id)
         finally:
             try:
                 self._stop_stream(t)
-            except (Exception, KeyboardInterrupt) as error:
+            except Exception as error:
                 self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+            except KeyboardInterrupt:
+                self._note(answers, LEAK_NOTE_AT_ONCE % t.id)
         return answers
+
+    @staticmethod
+    def _note(answers, text):
+        """A note of the run, once: the same dict is not added twice."""
+        note = {"kind": "note", "text": text}
+        if note not in answers:
+            answers.append(note)
 
     # -- the recorder's listener ----------------------------------------------------------------
 
@@ -866,27 +888,40 @@ class Observer:
 
     def _wait_for_leaks(self, t, answers):
         """Wait, bounded, for the analysis of the kept test; the detections are findings of that test (approximate).
-        Each answer is appended to `answers` as it is made, so a Ctrl-C leaves what was found so far there."""
+        Each answer is appended to `answers` as it is made, so a Ctrl-C leaves what was found so far there; the notes
+        of the wait (`notes`, one per text) are appended last."""
         wait = detectors.LeakWait(self._clock, LEAK_WAIT_S)
-        found = []
+        found, notes, announced = [], [], False
         try:
             while wait.waiting(t.scanner.analysis_running):
                 if self._asked_to_stop():
-                    self._emit("strata-error", test=t.id, detail="leak wait ended: a stop was requested")
+                    self._note(notes, LEAK_NOTE_STOP % t.id)
                     break
+                if not announced:
+                    announced = True
+                    self._emit("leak-wait", test=t.id, limitS=LEAK_WAIT_S)
                 self._sleep(LEAK_STEP_S)
                 for row in list(t.stream.lines()):
                     found += t.scanner.feed(row)
             if wait.timed_out:
-                self._emit("strata-error", test=t.id, detail="leak analysis still running after %d s" % LEAK_WAIT_S)
+                self._note(notes, LEAK_NOTE_LIMIT % (t.id, LEAK_WAIT_S))
         except Exception as error:  # the stream died: what was read still counts, the wait ends
             self._emit("strata-error", test=t.id, detail="leak wait: %s" % type(error).__name__)  # the type only: a message can hold a path or a user name
-        except KeyboardInterrupt as error:  # the Ctrl-C has done its job here: what was found so far still counts
-            self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+        except KeyboardInterrupt:  # the Ctrl-C has done its job here: what was found so far still counts
+            self._note(notes, LEAK_NOTE_AT_ONCE % t.id)
         try:
             found += t.scanner.flush()
-        except (Exception, KeyboardInterrupt) as error:
+        except Exception as error:
             self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+        except KeyboardInterrupt:
+            self._note(notes, LEAK_NOTE_AT_ONCE % t.id)
+        try:
+            self._add_late(t, found, answers, notes)
+        finally:
+            for note in notes:  # the notes come after the leaks, in the order they were made
+                self._note(answers, note["text"])
+
+    def _add_late(self, t, found, answers, notes):
         for detection in found:
             finding, said, new, sent = None, False, None, False
             try:
@@ -902,10 +937,10 @@ class Observer:
                                signature=finding["signature"], frame=finding["frame"])
             except Exception as error:  # one detection that fails costs that detection
                 self._emit("strata-error", test=t.id, detail="leak finding: %s: %s" % (type(error).__name__, self._said(error)))
-            except KeyboardInterrupt as error:  # a finding that was added is still answered and said; the loop ends
+            except KeyboardInterrupt:  # a finding that was added is still answered and said; the loop ends
                 if finding is not None:
                     self._finish_late(t, finding, answers, said, new, sent)
-                self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+                self._note(notes, LEAK_NOTE_AT_ONCE % t.id)
                 break
 
     def _finish_late(self, t, finding, answers, said, new, sent=False):
@@ -921,11 +956,13 @@ class Observer:
             if new and not sent:
                 self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
                            signature=finding["signature"], frame=finding["frame"])
-        except (Exception, KeyboardInterrupt) as error:  # the last word: said once, and never a second failure
+        except Exception as error:  # the last word: said once, and never a second failure
             try:
-                self._emit("strata-error", test=t.id, detail="leak finding finished late: %s" % type(error).__name__)
+                self._emit("strata-error", test=t.id, detail="leak finding: %s: %s" % (type(error).__name__, self._said(error)))
             except (Exception, KeyboardInterrupt):
                 pass
+        except KeyboardInterrupt:  # the Ctrl-C note of the wait covers it
+            pass
 
     def _emit(self, event, **fields):
         try:

@@ -1926,6 +1926,10 @@ class LeakWaitTest(unittest.TestCase):
 
     DUMP = "12-16 10:00:01.000 31687 31740 D LeakCanary: Dumping the heap because 5 retained objects"
 
+    @staticmethod
+    def note(text):
+        return {"kind": "note", "text": text}
+
     def leak_lines(self):
         path = Path(__file__).parent / "fixtures" / "device" / "written" / "detectors" / "leakcanary.txt"
         return [row for row in path.read_text(encoding="utf-8").splitlines() if row][1:]
@@ -1960,18 +1964,17 @@ class LeakWaitTest(unittest.TestCase):
         self.assertTrue(r.device.feeds[-1].stopped)
         self.assertEqual(r.observer.end_run(), [])  # nothing kept any more: no second wait, no second finding
 
-    def test_the_leak_wait_ends_at_its_limit_with_a_strata_error(self):
+    def test_the_leak_wait_ends_at_its_limit_with_a_note(self):
         r = Rig(self)
         self.running(r)
         before = r.time.now
         sleeps = []
         real = r.time.sleep
         r.observer._sleep = lambda seconds: (sleeps.append(seconds), real(seconds))
-        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.observer.end_run(), [self.note(observe.LEAK_NOTE_LIMIT % ("t1", observe.LEAK_WAIT_S))])
         self.assertEqual(sleeps, [observe.LEAK_STEP_S] * 60)
         self.assertEqual(r.time.now - before, observe.LEAK_WAIT_S)
-        errors = [e for e in r.events("strata-error") if e.get("test") == "t1"]
-        self.assertEqual([e["detail"] for e in errors], ["leak analysis still running after 120 s"])
+        self.assertEqual([e for e in r.events("strata-error") if e.get("test") == "t1"], [])
         self.assertTrue(r.device.feeds[-1].stopped)
 
     def test_no_wait_when_no_analysis_is_running(self):
@@ -2084,10 +2087,11 @@ class LeakWaitTest(unittest.TestCase):
         answers = r.observer.end_run()  # no re-raise: the Ctrl-C has done its job
         self.assertEqual(len(calls), 3)
         self.assertEqual(answers[0], stop)
-        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash", "note"])
+        self.assertEqual(answers[-1], self.note(observe.LEAK_NOTE_AT_ONCE % "t1"))
         self.assertEqual([f["kind"] for f in r.observer.findings.all()], ["crash"])
         self.assertTrue(r.device.feeds[-1].stopped)
-        self.assertEqual([e["detail"] for e in r.events("strata-error")], ["leak wait stopped: KeyboardInterrupt"])
+        self.assertEqual(r.events("strata-error"), [])
         self.assertEqual(r.observer.end_run(), [stop])
 
     def test_a_ctrl_c_in_the_stream_read_keeps_the_backend_dict_and_the_findings_so_far(self):
@@ -2104,7 +2108,7 @@ class LeakWaitTest(unittest.TestCase):
 
         stream.lines = lines
         answers = r.observer.end_run()
-        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash", "note"])
         self.assertEqual(answers[0], stop)
         self.assertEqual([f["kind"] for f in r.observer.findings.all()], ["crash"])
         self.assertTrue(r.device.feeds[-1].stopped)
@@ -2127,7 +2131,8 @@ class LeakWaitTest(unittest.TestCase):
 
         with mock.patch.object(r.observer.findings, "add", add):
             answers = r.observer.end_run()
-        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash", "note", "note"])  # the limit, then the Ctrl-C
+        self.assertEqual(answers[-1], self.note(observe.LEAK_NOTE_AT_ONCE % "t1"))
         self.assertEqual(answers[0], stop)
         self.assertEqual(len(r.events("finding")), 1)  # the first has its event; the loop stopped at the second
         self.assertTrue(r.device.feeds[-1].stopped)
@@ -2138,7 +2143,7 @@ class LeakWaitTest(unittest.TestCase):
         self.supply(r, self.two_crashes())
         with mock.patch.object(r.observer.findings, "is_new", side_effect=[KeyboardInterrupt, True]):
             answers = r.observer.end_run()
-        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])  # the loop stopped after the first
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash", "note", "note"])  # the loop stopped after the first
         self.assertEqual(answers[0], stop)
         self.assertEqual([e["finding"] for e in r.events("finding")], [answers[1]["id"]])
         self.assertEqual(len(r.observer.findings.all()), 1)
@@ -2158,19 +2163,151 @@ class LeakWaitTest(unittest.TestCase):
 
         r.observer._emit = emit
         answers = r.observer.end_run()
-        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash", "note", "note"])  # the limit, then the Ctrl-C
         self.assertEqual(answers[0], stop)
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(r.events("finding")), 1)
 
-    def test_a_late_finish_that_fails_is_a_strata_error(self):
+    def test_a_failure_while_finishing_a_late_finding_is_a_strata_error(self):
+        """R11: a Ctrl-C between `add` and its event, then a failure in the finish: one `leak finding` strata-error."""
         r = Rig(self)
         self.stop_pending(r)
         self.supply(r, crash("10:00:03.000"))
         with mock.patch.object(r.observer.findings, "is_new", side_effect=[KeyboardInterrupt, RuntimeError("no")]):
+            answers = r.observer.end_run()
+        self.assertEqual([e["detail"] for e in r.events("strata-error")], ["leak finding: RuntimeError: no"])
+        self.assertEqual(answers[-1], self.note(observe.LEAK_NOTE_AT_ONCE % "t1"))
+        with self.subTest("a Ctrl-C inside the finish is passed"):
+            r = Rig(self)
+            self.stop_pending(r)
+            self.supply(r, crash("10:00:03.000"))
+            with mock.patch.object(r.observer.findings, "is_new", side_effect=[KeyboardInterrupt, KeyboardInterrupt]):
+                answers = r.observer.end_run()
+            self.assertEqual(r.events("strata-error"), [])
+            self.assertEqual([a["kind"] for a in answers], ["backend", "note", "note"])  # the limit, then the Ctrl-C
+            self.assertEqual(answers[-1], self.note(observe.LEAK_NOTE_AT_ONCE % "t1"))
+
+    def test_a_finding_event_is_never_sent_twice_after_a_ctrl_c(self):
+        """R10: the recorder writes the `finding` line, then a Ctrl-C lands inside its emit: one event, the answer given."""
+        r = Rig(self)
+        stop = self.stop_pending(r)
+        self.supply(r, crash("10:00:03.000"))
+        real = r.runlog.emit
+        written = []
+
+        def emit(event, **fields):
+            record = real(event, **fields)
+            if event == "finding":
+                written.append(record)
+                raise KeyboardInterrupt
+            return record
+
+        with mock.patch.object(r.runlog, "emit", emit):
+            answers = r.observer.end_run()
+        self.assertEqual(len(written), 1)
+        self.assertEqual(len(r.events("finding")), 1)
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash", "note", "note"])
+        self.assertEqual(answers[-1], self.note(observe.LEAK_NOTE_AT_ONCE % "t1"))
+        self.assertEqual(answers[0], stop)
+
+    def test_a_stop_request_in_the_leak_wait_is_a_run_note(self):
+        """FR-K4, decision (2): a requested stop ends the wait; it is a note of the run, not a failure of Strata."""
+        r = Rig(self)
+        asked = []
+
+        def stopping():
+            asked.append(1)
+            return len(asked) > 2
+
+        r.observer._stopping = stopping
+        self.running(r)
+        answers = r.observer.end_run()
+        self.assertEqual(answers[-1], self.note(observe.LEAK_NOTE_STOP % "t1"))
+        self.assertEqual(r.events("strata-error"), [])
+
+    def test_a_ctrl_c_in_the_leak_wait_is_one_run_note(self):
+        """FR-K4: one Ctrl-C anywhere in the wait is exactly one note, no strata-error, and the findings so far stay."""
+        def in_sleep(r):
+            calls = []
+            real = r.time.sleep
+
+            def interrupted(seconds):
+                calls.append(seconds)
+                if len(calls) == 2:
+                    raise KeyboardInterrupt
+                real(seconds)
+            self.supply(r, crash("10:00:03.000"))
+            return mock.patch.object(r.observer, "_sleep", interrupted)
+
+        def in_read(r):
+            reads = []
+
+            def lines():
+                reads.append(1)
+                if len(reads) == 2:
+                    raise KeyboardInterrupt
+                return crash("10:00:03.000")
+            return mock.patch.object(r.observer._leak.stream, "lines", lines)
+
+        def in_adding(r):
+            self.supply(r, self.two_crashes())
+            real = r.observer.findings.add
+            calls = []
+
+            def add(*args, **kwargs):
+                calls.append(1)
+                if len(calls) == 2:
+                    raise KeyboardInterrupt
+                return real(*args, **kwargs)
+            return mock.patch.object(r.observer.findings, "add", add)
+
+        def in_flush(r):
+            self.supply(r, self.leak_lines())
+            return mock.patch.object(r.observer._leak.scanner, "flush", side_effect=KeyboardInterrupt)
+
+        for name, setup, kept in (("the sleep", in_sleep, ["crash"]), ("the stream read", in_read, ["crash"]),
+                                  ("the adding loop", in_adding, ["crash"]), ("flush", in_flush, ["leak"])):
+            with self.subTest(name):
+                r = Rig(self)
+                stop = self.stop_pending(r)
+                with setup(r):
+                    answers = r.observer.end_run()
+                notes = [a for a in answers if a["kind"] == "note"]
+                at_once = self.note(observe.LEAK_NOTE_AT_ONCE % "t1")
+                self.assertEqual(notes.count(at_once), 1)  # (the adding loop's wait had also run to its limit: a second note)
+                self.assertEqual(notes[-1], at_once)
+                self.assertEqual(answers[0], stop)
+                self.assertEqual([a["kind"] for a in answers if a["kind"] != "note"][1:], kept)
+                self.assertEqual(r.events("strata-error"), [])
+                self.assertEqual([f["kind"] for f in r.observer.findings.all()], kept)
+                self.assertTrue(r.device.feeds[-1].stopped)
+
+    def test_the_leak_wait_is_announced_once_before_its_first_sleep(self):
+        """FR-DT5: one `leak-wait` event, before the first sleep; none when no analysis runs or a stop was asked."""
+        r = Rig(self)
+        asked = []
+        r.observer._stopping = lambda: (asked.append(1), len(asked) > 3)[1]  # three sleeps, then out
+        self.running(r)
+        seen = []
+        real = r.time.sleep
+        r.observer._sleep = lambda seconds: (seen.append(len(r.events("leak-wait"))), real(seconds))
+        r.observer.end_run()
+        self.assertEqual(seen, [1, 1, 1])
+        shown = r.events("leak-wait")
+        self.assertEqual([(e["test"], e["limitS"]) for e in shown], [("t1", 120)])
+        with self.subTest("no analysis running"):
+            r = Rig(self)
+            r.start()
+            r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+            r.end()
             r.observer.end_run()
-        details = [e["detail"] for e in r.events("strata-error")]
-        self.assertIn("leak finding finished late: RuntimeError", details)
+            self.assertEqual(r.events("leak-wait"), [])
+        with self.subTest("a stop was already requested"):
+            r = Rig(self)
+            r.observer._stopping = lambda: True
+            self.running(r)
+            r.observer.end_run()
+            self.assertEqual(r.events("leak-wait"), [])
 
     def test_the_wait_ends_when_a_stop_is_requested(self):
         r = Rig(self)
@@ -2183,9 +2320,9 @@ class LeakWaitTest(unittest.TestCase):
         r.observer._stopping = stopping
         self.running(r)
         before = r.time.now
-        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.observer.end_run(), [self.note(observe.LEAK_NOTE_STOP % "t1")])
         self.assertEqual(r.time.now - before, 2 * observe.LEAK_STEP_S)  # asked before each sleep: two sleeps, then out
-        self.assertEqual([e["detail"] for e in r.events("strata-error")], ["leak wait ended: a stop was requested"])
+        self.assertEqual(r.events("strata-error"), [])
         self.assertTrue(r.device.feeds[-1].stopped)
 
     def test_a_stop_already_requested_ends_the_wait_before_the_first_sleep(self):
@@ -2193,7 +2330,7 @@ class LeakWaitTest(unittest.TestCase):
         r.observer._stopping = lambda: True
         self.running(r)
         before = r.time.now
-        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.observer.end_run(), [self.note(observe.LEAK_NOTE_STOP % "t1")])
         self.assertEqual(r.time.now, before)
         self.assertTrue(r.device.feeds[-1].stopped)
 
@@ -2211,7 +2348,7 @@ class LeakWaitTest(unittest.TestCase):
         r.observer._stopping = mock.Mock(side_effect=RuntimeError("source gone"))
         self.running(r)
         before = r.time.now
-        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.observer.end_run(), [self.note(observe.LEAK_NOTE_LIMIT % ("t1", observe.LEAK_WAIT_S))])
         self.assertEqual(r.time.now - before, observe.LEAK_WAIT_S)  # still bounded by its limit
 
     def test_a_dead_or_held_stream_is_not_waited_for(self):
