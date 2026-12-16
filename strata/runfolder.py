@@ -5,9 +5,11 @@ file and its stop requests. Nothing here talks to a device. Every JSON file is w
 reader (the report, `status`, the web page) never sees half a file.
 """
 import json
+import math
 import os
 import re
 import tempfile
+import time
 from pathlib import Path
 
 from strata import captures
@@ -25,8 +27,10 @@ TESTS = "tests"
 INDEX = "index.json"
 
 MAX_STOP_LEVEL = 2
+REPLACE_TRIES = 10  # on Windows, `os.replace` fails while another process (the page, `status`) has the file open
+REPLACE_WAIT_S = 0.05
 
-_FOLDER = re.compile(r"(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})(?:-(\d+))?")
+_FOLDER = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})_([0-9]{2})-([0-9]{2})-([0-9]{2})(?:-([0-9]+))?")
 
 
 def run_id_of(folder_name):
@@ -65,12 +69,16 @@ def new_run(root, now):
     return run_id_of(name), folder
 
 
+def _is_run_folder(path):
+    return path.is_dir() and not os.path.islink(path)
+
+
 def _runs(root):
     try:
         names = os.listdir(root)
     except OSError:
         return []
-    names = [n for n in names if _FOLDER.fullmatch(n) and (Path(root) / n).is_dir()]
+    names = [n for n in names if _FOLDER.fullmatch(n) and _is_run_folder(Path(root) / n)]
     return sorted(names, key=_sort_key)
 
 
@@ -88,20 +96,42 @@ def find_run(root, ref):
     raise Refused("There is no run %r in %s." % (ref, root))
 
 
-def write_json(path, data):
+def _finite(value):
+    """`value` with every NaN and infinity (in dict values and lists, at any depth) turned into None."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
+
+
+def write_json(path, data, os_name=os.name, sleep=time.sleep):
     """Write `data` as UTF-8 JSON whole or not at all: a temp file beside it, then `os.replace`.
 
-    The file is private (0600). On any failure the old file stays, no temp file is left, the error is raised.
+    The file is private (0600). A figure that is not a number (NaN, infinity) is written as null. On Windows a
+    `PermissionError` from `os.replace` (another process has the file open) is tried again, `REPLACE_TRIES` times
+    in all; elsewhere never. On any failure the old file stays, no temp file is left, the error is raised.
     """
     path = Path(path)
-    text = json.dumps(data, ensure_ascii=False)  # before anything is created: a bad value leaves no trace
+    # before anything is created: a bad value leaves no trace
+    text = json.dumps(_finite(data), ensure_ascii=False, allow_nan=False)
     descriptor, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, path)
+        tries = REPLACE_TRIES if os_name == "nt" else 1
+        for attempt in range(1, tries + 1):
+            try:
+                os.replace(temp, path)
+                break
+            except PermissionError:
+                if attempt == tries:
+                    raise
+                sleep(REPLACE_WAIT_S)
     except BaseException:
         try:
             os.unlink(temp)
@@ -115,7 +145,7 @@ def read_json(path):
     try:
         with open(path, "rb") as handle:
             return json.loads(handle.read().decode("utf-8"))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         raise Refused("Strata could not read %s: %s" % (path, error))
 
 
