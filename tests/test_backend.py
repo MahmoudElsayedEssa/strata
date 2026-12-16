@@ -1,6 +1,7 @@
 import unittest
 from pathlib import Path
 
+from strata import redact
 from strata.backend import Backend, BackendWatch, call_host, classify
 from strata.profile import load_profile
 
@@ -179,6 +180,66 @@ class LoadedProfileTest(unittest.TestCase):
         self.assertEqual(call_host(PROD_CALL, profile), "mab.etisalat.com.eg")
         self.assertEqual(call_host("--> GET https://a.example.test/ http/1.1", profile), "a.example.test")
         self.assertIsNone(call_host(PREFIX + "nothing here", profile))
+
+ANALYTICS = "12-16 17:08:50.207 23414 23665 D Analytics: "
+
+
+class HttpTagTest(unittest.TestCase):
+    """Only the app's HTTP client tags count as calls; any other tag naming a host is not a call."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.profile = dict(load_profile("myetisalat"))
+        cls.profile["hosts"] = {"production": ["etisalat.com.eg"], "test": ["stg.etisalat.eg"]}
+
+    def test_a_non_http_tag_naming_a_test_host_is_not_a_call(self):
+        self.assertIsNone(call_host(ANALYTICS + "--> GET https://stg.etisalat.eg/track", self.profile))
+        self.assertIsNone(call_host(ANALYTICS + "<-- 200 OK https://stg.etisalat.eg/track (5ms)", self.profile))
+
+    def test_an_http_tag_still_gives_the_host(self):
+        line = "12-16 17:08:50.207 23414 23665 D okhttp.OkHttpClient: --> GET https://stg.etisalat.eg/track"
+        self.assertEqual(call_host(line, self.profile), "stg.etisalat.eg")
+
+    def test_a_profile_can_name_its_own_http_tags(self):
+        line = ANALYTICS + "--> GET https://stg.etisalat.eg/track"
+        profile = dict(self.profile, http_tags=["analytics"])
+        self.assertEqual(call_host(line, profile), "stg.etisalat.eg")
+
+    def test_an_unanchored_pattern_does_not_skip_the_tag_check(self):
+        profile = dict(self.profile, http_patterns={"request": r"--> (?P<method>[A-Z]+) (?P<url>https?://\S+)"})
+        self.assertIsNone(call_host(ANALYTICS + "--> GET https://stg.etisalat.eg/track", profile))
+
+    def test_production_wins_through_threadtime_lines(self):
+        staging = request("https://stg.etisalat.eg/v1/profile")
+        prod = request("https://mab.etisalat.com.eg/Saytar/rest/x")
+        self.assertEqual(classify([staging, prod], self.profile).cls, "production")
+
+    def test_staging_with_an_unlisted_host_is_unknown(self):
+        staging = request("https://stg.etisalat.eg/v1/profile")
+        other = request("https://tracker.unlisted.example.test/collect")
+        self.assertEqual(classify([staging, other], self.profile).cls, "unknown")
+
+    def test_a_staging_line_from_a_non_http_tag_only_is_unknown_not_test(self):
+        backend = classify([ANALYTICS + "--> GET https://stg.etisalat.eg/track"], self.profile)
+        self.assertEqual(backend.cls, "unknown")
+        self.assertEqual(backend.evidence, [])
+
+    def test_the_watch_ignores_a_production_looking_line_from_a_non_http_tag(self):
+        staging = request("https://stg.etisalat.eg/v1/profile")
+        watch = BackendWatch(classify([staging], self.profile), self.profile)
+        self.assertIsNone(watch.see(ANALYTICS + "--> GET https://mab.etisalat.com.eg/x"))
+        self.assertEqual(watch.cls, "test")
+
+
+class IsHttpTagTest(unittest.TestCase):
+    def test_matches_a_tag_containing_a_listed_name_ignoring_case(self):
+        self.assertTrue(redact.is_http_tag("okhttp.OkHttpClient"))
+        self.assertTrue(redact.is_http_tag("OkHttp"))
+        self.assertTrue(redact.is_http_tag("Analytics", ("analytics",)))
+
+    def test_other_tags_do_not_match(self):
+        self.assertFalse(redact.is_http_tag("Analytics"))
+        self.assertFalse(redact.is_http_tag("Analytics", ()))
 
 
 if __name__ == "__main__":

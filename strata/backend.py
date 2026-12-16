@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from strata import detectors
+from strata import detectors, redact
 
 TEST, PRODUCTION, UNKNOWN = "test", "production", "unknown"
 KINDS = ("production", "test", "neutral", "unlisted")
@@ -59,16 +59,24 @@ def _host_in(text: str, patterns: dict) -> Optional[str]:
 def call_host(line: str, profile: dict) -> Optional[str]:
     """The host a request or response line names, or None for any other line.
 
-    The patterns are tried on the whole line first, then on the message part of a threadtime
-    line: loaded profiles anchor them with `^` and expect the message. A line that matches
-    neither gives None, never a guess.
+    A threadtime line counts only when its tag is an HTTP client tag (`http_tags` of the profile,
+    else `redact.HTTP_TAGS`): another tag in the app's process that logs `--> GET https://...`
+    is not a call the app's HTTP client made, and unknown is never treated as test. The patterns
+    are then tried on the whole line, then on its message part (loaded profiles anchor them with
+    `^` and expect the message). A bare message, not a threadtime line, is matched as it is.
+    A line that matches nothing gives None, never a guess.
+
+    The caller (the observer, step 7i, and 7m) must feed `classify` and `BackendWatch.see` only
+    the app's own lines: filter by pid first, as prepare.py does with `redact.keep_line`.
     """
     patterns = profile.get("http_patterns") or {}
     text = line.rstrip("\r\n")
+    parsed = detectors.parse_line(text)
+    if parsed is not None and not redact.is_http_tag(parsed.tag, profile.get("http_tags") or redact.HTTP_TAGS):
+        return None
     host = _host_in(text, patterns)
     if host is not None:
         return host
-    parsed = detectors.parse_line(text)
     if parsed is not None and parsed.msg != text:
         return _host_in(parsed.msg, patterns)
     return None
