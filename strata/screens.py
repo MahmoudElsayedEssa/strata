@@ -90,11 +90,34 @@ def _flags(entry):
 
 
 def _read_dump(device, journal):
+    # A file left by a crashed session goes first, so the journal's original state is always "absent".
+    device.shell(f"rm -f {DUMP_FILE}")
     journal.change(DUMP_KEY, read=f"ls {DUMP_FILE} 2>/dev/null", apply=f"uiautomator dump {DUMP_FILE}",
                    restore=f"rm -f {DUMP_FILE}")
-    xml = device.shell(f"cat {DUMP_FILE}")
-    device.shell(f"rm -f {DUMP_FILE}")  # an old dump must never confirm a later screen; the journal entry stays the safety net
-    return xml
+    try:
+        return device.shell(f"cat {DUMP_FILE}")
+    finally:
+        # an old dump must never confirm a later screen; the journal entry stays the safety net
+        device.shell(f"rm -f {DUMP_FILE}")
+
+
+def check_marker(device, journal, entry, package, policy):
+    """(seen, reason): is the marker of the catalogue entry on screen now (FR-I4).
+
+    `seen` is None with `capture withheld` when the entry or the policy forbids a capture of the screen in front;
+    otherwise one journaled dump is read and True or False is returned with an empty reason.
+    """
+    _, shown = _front(device)
+    screen_id = entry.get("id")
+    if entry.get("noCapture") or not policy.may_take(shown, screen_id):
+        return None, f"{WITHHELD}: the screen in front is not captured, so its marker was not looked for."
+    xml = _read_dump(device, journal)
+    _, after = _front(device)
+    if after != shown:
+        if not policy.may_take(after, screen_id):
+            return None, f"{WITHHELD}: the screen in front changed to one that is not captured."
+        return False, ""
+    return marker_seen(xml, entry.get("marker")), ""
 
 
 def open_screen(device, entry, package, profile, app, journal, policy, clock, sleep, timeout=10) -> Opened:

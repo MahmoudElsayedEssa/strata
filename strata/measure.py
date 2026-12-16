@@ -5,9 +5,11 @@ boundaries (no thread, no timer). A figure that cannot be read is None with a no
 """
 
 import re
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 SEPARATOR = "---strata---"
+PS_COMMAND = "ps -A -o PID,RSS,NAME"
+PACKAGE_NAME = re.compile(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+")
 CLK_TCK = 100
 HOT_BATTERY_C = 40
 COMPARE_NOTE = "Numbers compare only on the same device and build type; debug builds are slower than release."
@@ -57,9 +59,13 @@ def parse_gfxinfo(text: str) -> Optional[dict]:
     }
 
 
-def parse_proc_stat(text: str) -> Dict[int, int]:
-    """`{pid: utime + stime}` in clock ticks, from one or more `/proc/<pid>/stat` lines; other lines are skipped."""
-    ticks = {}
+def parse_proc_lives(text: str) -> Dict[int, Tuple[Optional[int], int]]:
+    """`{pid: (starttime, utime + stime)}` from `/proc/<pid>/stat` lines; other lines are skipped.
+
+    `starttime` is field 22 (clock ticks after boot) and tells two processes with the same pid apart;
+    it is None when the field is not a number. Ticks are in clock ticks.
+    """
+    lives = {}
     for line in text.splitlines():
         end = line.rfind(")")
         head = line[:end].split(" ", 1)
@@ -68,8 +74,14 @@ def parse_proc_stat(text: str) -> Dict[int, int]:
         rest = line[end + 1 :].split()
         if len(rest) < 13 or not (rest[11].isdigit() and rest[12].isdigit()):
             continue
-        ticks[int(head[0])] = int(rest[11]) + int(rest[12])
-    return ticks
+        start = int(rest[19]) if len(rest) > 19 and rest[19].isdigit() else None
+        lives[int(head[0])] = (start, int(rest[11]) + int(rest[12]))
+    return lives
+
+
+def parse_proc_stat(text: str) -> Dict[int, int]:
+    """`{pid: utime + stime}` in clock ticks, from one or more `/proc/<pid>/stat` lines; other lines are skipped."""
+    return {pid: ticks for pid, (_, ticks) in parse_proc_lives(text).items()}
 
 
 def parse_ps_rss(text: str, package: str) -> Dict[int, int]:
@@ -82,6 +94,11 @@ def parse_ps_rss(text: str, package: str) -> Dict[int, int]:
         if fields[2] == package or fields[2].startswith(package + ":"):
             found[int(fields[0])] = int(fields[1])
     return found
+
+
+def app_pids(device, package: str) -> List[int]:
+    """Pids of the package's own processes (`pkg` and `pkg:name`), from one `ps` call; step 5 passes them to `start_test`."""
+    return sorted(parse_ps_rss(device.shell(PS_COMMAND), package))
 
 
 def parse_meminfo_pss(text: str) -> Optional[int]:
@@ -108,7 +125,7 @@ def start_command(package: str, pids: Sequence[int] = ()) -> str:
 def boundary_command(package: str, pids: Sequence[int], pss: bool = False) -> str:
     """The one shell call of a burst boundary (NFR-3)."""
     stat = _stat_files(pids)
-    command = f"dumpsys gfxinfo {package}; echo {SEPARATOR}; cat {stat}; echo {SEPARATOR}; ps -A -o PID,RSS,NAME"
+    command = f"dumpsys gfxinfo {package}; echo {SEPARATOR}; cat {stat}; echo {SEPARATOR}; {PS_COMMAND}"
     if pss:
         command += f"; echo {SEPARATOR}; dumpsys meminfo {package}"
     return command
@@ -169,6 +186,8 @@ class Meter:
     """Measures one test. Reads the device only inside `start_test` and `boundary`."""
 
     def __init__(self, device, package: str, clk_tck: int = CLK_TCK):
+        if not isinstance(package, str) or not PACKAGE_NAME.fullmatch(package):
+            raise ValueError(f"not a package name: {package!r} (letters, digits and underscores in dotted parts)")
         self.device = device
         self.package = package
         self.clk_tck = clk_tck if clk_tck and clk_tck > 0 else CLK_TCK
@@ -177,8 +196,10 @@ class Meter:
     def _reset(self) -> None:
         self._lives = []  # type: List[dict]
         self._current = None  # type: Optional[dict]
-        self._ticks = {}  # type: Dict[int, int]
-        self._base = {}  # type: Dict[int, int]
+        self._ticks = {}  # type: Dict[Tuple[int, Optional[int]], int]  # (pid, starttime) -> last ticks
+        self._base = {}  # type: Dict[Tuple[int, Optional[int]], int]  # ticks at test start
+        self._life = {}  # type: Dict[int, Optional[int]]  # pid -> starttime of the life seen last
+        self._pids = []  # type: List[int]
         self._start_failed = None  # type: Optional[str]
         self._last_pids = set()  # type: set
         self._cpu_lost = False
@@ -211,8 +232,10 @@ class Meter:
             self._start_failed = self._why["frames"]
         parts = output.split(SEPARATOR)
         parts += [""] * (3 - len(parts))
-        self._base = parse_proc_stat(parts[1])
-        self._last_pids = set(self._base)
+        lives = parse_proc_lives(parts[1])
+        self._base = {(pid, start): ticks for pid, (start, ticks) in lives.items()}
+        self._life = {pid: start for pid, (start, _) in lives.items()}
+        self._last_pids = set(lives)
         self._pss_start = parse_meminfo_pss(parts[2])
         if self._pss_start is None:
             self._why.setdefault("pssStartMb", "total PSS not found in dumpsys meminfo")
@@ -246,19 +269,26 @@ class Meter:
         self._current = figures
 
     def _take_cpu(self, text: str, pids: Sequence[int]) -> None:
-        ticks = parse_proc_stat(text)
-        if not ticks:
+        lives = parse_proc_lives(text)
+        if not lives:
             self._why.setdefault("cpu", "no /proc/<pid>/stat could be read")
-        if (self._last_pids | set(pids)) - set(ticks):
+        if (self._last_pids | set(pids)) - set(lives):
             self._cpu_lost = True
-        for pid, value in ticks.items():
-            if value < self._base.get(pid, 0):  # the pid was reused by a new process: count it from 0
-                del self._base[pid]
-            self._ticks[pid] = max(value, self._ticks.get(pid, 0))
-        self._last_pids = set(ticks)
+        for pid, (start, value) in lives.items():
+            known = self._life.get(pid)
+            if start is not None and known is not None and start != known:
+                self._cpu_lost = True  # the pid is a new process: the old one keeps its ticks, the new one counts from 0
+            key = (pid, start)
+            if value < self._base.get(key, 0):  # no start time to tell: it fell, so the pid was reused; count from 0
+                del self._base[key]
+            self._ticks[key] = max(value, self._ticks.get(key, 0))
+            if start is not None or pid not in self._life:
+                self._life[pid] = start
+        self._last_pids = set(lives)
 
     def _take_rss(self, text: str) -> Optional[float]:
         rows = parse_ps_rss(text, self.package)
+        self._pids = sorted(rows)
         if not rows:
             self._why.setdefault("rssPeakMb", "no process of the package in ps")
             return None
@@ -266,15 +296,24 @@ class Meter:
         self._rss.append(mb)
         return mb
 
+    @property
+    def pids(self) -> List[int]:
+        """Sorted pids of the package in the `ps` of the last boundary; [] before one."""
+        return list(self._pids)
+
     def record_launch(self, am_start_output: str) -> None:
         """FR-M4: keep `TotalTime` of one `am start -W` (launch or reopen)."""
-        self._ran = True
         ms = parse_launch_ms(am_start_output)
+        if ms is None and "not started" in am_start_output:
+            self.record_launch_ms(None, "launch time not available: the app was already running (Activity not started)")
+        else:
+            self.record_launch_ms(ms)
+
+    def record_launch_ms(self, ms: Optional[int], why: Optional[str] = None) -> None:
+        """FR-M4: keep a launch time read elsewhere; None is kept with a note."""
+        self._ran = True
         if ms is None:
-            if "not started" in am_start_output:
-                self._why["launchMs"] = "launch time not available: the app was already running (Activity not started)"
-            else:
-                self._why["launchMs"] = "launch time not available: no TotalTime in the am start output"
+            self._why["launchMs"] = why or "launch time not available: no TotalTime in the am start output"
         self._launches.append(ms)
 
     def noise(self, heap_dumped: bool, temp_start_c: Optional[float], temp_end_c: Optional[float], hot_c: float = HOT_BATTERY_C) -> List[str]:
@@ -346,7 +385,7 @@ class Meter:
         ):
             if value is None:
                 notes[figure] = self._why.get(figure, "not read")
-        if frames["total"] is not None and frames["p50Ms"] is None:
+        if frames["total"] and frames["p50Ms"] is None:
             notes["percentiles"] = "a process had no frame histogram, so percentiles are not available"
         missing = [key for key, value in frames["causes"].items() if value is None]
         if frames["total"] is not None and missing:
