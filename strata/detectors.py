@@ -56,7 +56,8 @@ def parse_line(line) -> Optional[LogLine]:
     return LogLine(found["time"], int(found["pid"]), int(found["tid"]), found["level"], found["tag"], found["msg"])
 
 
-_DAYS_BEFORE = (0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335)  # a leap year: the log has no year
+# February is counted as 29 days: the log has no year, so a leap year is assumed
+_DAYS_BEFORE = (0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335)
 YEAR_S = 366 * 86400.0
 
 
@@ -311,7 +312,7 @@ class LogScanner:
         key = ("leak", line.pid)
         message = line.msg.strip()
         if _HEAP_DUMP.match(message):
-            if self._mine(line.pid, message):
+            if self.pids is None or self._mine(line.pid, message):  # without pids every dump is taken as the app's
                 self.heap_dumped = True
                 self.analysis_running = True
             return []
@@ -409,4 +410,3 @@ class LeakWait:
             self.timed_out = True
             return False
         return True
-

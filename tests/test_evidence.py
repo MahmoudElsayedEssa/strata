@@ -162,6 +162,51 @@ class ScreenshotTest(Case):
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:06.000")
         self.assertIsNone(self.make().boundary(HOME, "home").time)  # no clock and no log read: no time
 
+    def test_a_withheld_shot_is_stamped_with_the_device_clock(self):
+        # a listed screen at the second boundary, after a kept picture; a crash line at :05 is still in flight
+        policy = CapturePolicy(["SubscribeUsingNewCardActivity"], False)
+        home = front("com.etisalat.mvvm.presentation.screens.home.MainActivity")
+        device = FakeDevice(binary={"screencap": raw()}, answers={FRONT_COMMAND: home})
+        evidence = self.make(policy=policy, device=device, keeper=self.keeper())
+        self.device.answers[DATE_COMMAND] = "12-16 10:00:02.000"
+        evidence.add_log(log("10:00:01.000", "line"))
+        self.assertEqual(evidence.boundary(HOME, "home").state, "kept")
+        evidence.add_log(log("10:00:03.000", "line"))
+        self.device.answers[DATE_COMMAND] = "12-16 10:00:06.000"
+        shot = evidence.boundary(CARD, "card")  # the policy lists this screen: no picture is taken
+        self.assertEqual((shot.state, shot.time), ("withheld", "12-16 10:00:06.000"))  # not the last line's :03
+        evidence.add_log(log("10:00:05.000", "FATAL EXCEPTION"))  # arrives late, after the withheld shot
+        capture = evidence.capture_for("F-0001", "finding", "12-16 10:00:05.000")
+        self.assertEqual((capture["state"], capture["offsetS"]), ("kept", 3.0))  # the kept picture at :02, not the later one
+        # a screencap that fails is stamped the same way, and without a readable clock the last line's time stays
+        self.device.binary.pop("screencap")
+        self.device.answers[DATE_COMMAND] = "12-16 10:00:09.000"
+        failed = evidence.boundary(HOME, "home")
+        self.assertEqual((failed.state, failed.time), ("withheld", "12-16 10:00:09.000"))
+        self.device.answers[DATE_COMMAND] = "garbage"
+        self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:05.000")
+
+    def test_a_clock_without_fractions_is_the_end_of_that_second_and_noted_once(self):
+        for answer in ("12-16 10:00:00", "12-16 10:00:00.%N"):
+            with self.subTest(answer):
+                evidence = self.make()
+                self.device.answers[DATE_COMMAND] = answer
+                self.assertEqual(evidence.notes, [])
+                self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
+                self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
+                self.assertEqual(evidence.notes, ["device clock has whole seconds only"])
+        evidence = self.make()  # a clock with fractions adds no note
+        self.device.answers[DATE_COMMAND] = "12-16 10:00:00.250000000"
+        evidence.boundary(HOME, "home")
+        self.assertEqual(evidence.notes, [])
+
+    def test_a_clock_with_non_ascii_digits_is_not_read(self):
+        evidence = self.make(keeper=self.keeper())
+        evidence.add_log(log("10:00:06.000", "line"))
+        self.device.answers[DATE_COMMAND] = "12-16 \u0661\u0660:00:00.000"
+        self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:06.000")  # the last line's time
+        self.assertEqual(evidence.notes, [])
+
     def test_a_screen_that_comes_up_while_the_picture_is_taken_is_withheld(self):
         policy = CapturePolicy(["SubscribeUsingNewCardActivity"], False)
         card = front("com.etisalat.view.pay.SubscribeUsingNewCardActivity")

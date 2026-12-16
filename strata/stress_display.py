@@ -85,7 +85,7 @@ def _whole(value) -> Optional[int]:
         return None
     if isinstance(value, int):
         return value
-    return int(value) if isinstance(value, str) and re.fullmatch(r"\d{1,6}", value) else None
+    return int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,6}", value) else None
 
 
 def _number(value) -> Optional[float]:

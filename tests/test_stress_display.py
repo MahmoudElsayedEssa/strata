@@ -211,6 +211,14 @@ class DarkAndFontTest(DisplayTest):
         self.device.answers[CONFIG] = shown("night.txt")  # the allowed words still work
         self.assertEqual(self.apply("dark_mode", {"night": "no"})["effect"], "no-effect")
 
+    def test_non_ascii_digits_are_refused_as_replayed_values(self):  # FR-F3
+        for bad in ("\u0669\u0660", "\u0661\u0668\u0660"):  # Arabic-Indic digits, no ASCII digit in them
+            self.device.log.clear()
+            self.assertEqual(self.apply("rotation", {"rotation": bad})["effect"], "failed", bad)
+            self.assertEqual(self.device.log, [], bad)
+            self.assertEqual(self.apply("large_screen", {"density": bad})["effect"], "failed", bad)
+            self.assertEqual(self.device.log, [], bad)
+
     def test_a_replayed_font_scale_or_density_out_of_range_is_failed_before_any_device_change(self):  # FR-F3
         for bad in (0, -1.0, 99, "big", "1.3", None, float("nan"), float("inf"), 10 ** 400):
             self.device.log.clear()

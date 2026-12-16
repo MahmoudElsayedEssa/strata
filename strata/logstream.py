@@ -5,8 +5,9 @@ blocked until every holder of the pipe lets go. So each stream is read on its ow
 thread that only puts lines in a queue, and `LogStream.lines()` hands over what is queued
 and returns at once. The reader thread is also the only place that asks the stream why it
 ended (`reason()`, which is meaningful only once `lines()` has returned at the real end of
-output); it passes the answer through the queue. A reader that stays stuck is abandoned:
-its generation number is stale and its late lines are ignored.
+output); it passes the answer through the queue. A reader that stays stuck is not abandoned
+or restarted (its lines come when the pipe lets go); a reader that ends is restarted, and the
+generation number makes the late lines of the replaced one stale and ignored.
 """
 import queue
 import re
@@ -98,10 +99,7 @@ class LogStream:
         old = self._stream
         self._begin(after)
         if old is not None:
-            try:
-                old.stop()
-            except Exception:
-                pass
+            self._spawn(old.stop)  # stopping can block on the pipe: never on the caller's thread
 
     def lines(self):
         """The lines that arrived since the last call. Never waits for the device."""

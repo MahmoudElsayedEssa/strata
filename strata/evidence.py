@@ -28,7 +28,8 @@ from .screens import top_activity
 
 SCREENCAP = "screencap"
 DATE_COMMAND = "date '+%m-%d %H:%M:%S.%N'"  # the device clock in the log's time format (toybox date; %N is nanoseconds)
-_CLOCK = re.compile(r"^(\d\d-\d\d \d\d:\d\d:\d\d)(?:\.(\d+))?$")
+_CLOCK = re.compile(r"^([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+|%N))?$")  # %N: a date that cannot print fractions
+WHOLE_SECONDS = "device clock has whole seconds only"
 HELD_SHOTS = 2
 LOG_BEFORE_S = 30.0
 LOG_AFTER_S = 5.0
@@ -112,6 +113,7 @@ class Evidence:
         self._shots = deque(maxlen=HELD_SHOTS)
         self._log = deque()
         self._last_time = None  # the time of the last log line held in `add_log`
+        self.notes = []  # what the lead should say about the evidence of this test, each once
 
     @property
     def held(self):
@@ -122,7 +124,9 @@ class Evidence:
 
         Call it after every log line already read went through `add_log`. Without `time`, the picture is stamped
         with the device clock read right after the screencap (so the stamp is not before the picture was taken);
-        when the clock cannot be read the time of the last log line is used, and None when none was read. A `time`
+        when the clock cannot be read the time of the last log line is used, and None when none was read.
+        A picture that is withheld or not taken is stamped the same way (a stamp from the last log line alone is a
+        lower bound: a crash line still in flight could be older than the shot). A `time`
         you pass is used as it is: it must have been read after the picture, never the time of a line already read.
         After the picture the screen in front is read once more: a no-capture screen (or an unreadable one while
         screens are listed) that came up meanwhile makes the picture `withheld` and its pixels are dropped.
@@ -130,7 +134,7 @@ class Evidence:
         if self.policy.captures_off:
             shot = Shot(activity, screen_id, time or self._last_time, "off", OFF_REASON)
         elif not self.policy.may_take(activity, screen_id):
-            shot = Shot(activity, screen_id, time or self._last_time, "withheld", WITHHELD)
+            shot = Shot(activity, screen_id, time or self._clock() or self._last_time, "withheld", WITHHELD)
         else:
             shot = self._take(activity, screen_id, time)
         self._shots.append(shot)
@@ -144,13 +148,19 @@ class Evidence:
             return None
         if not found:
             return None
-        return "%s.%s" % (found.group(1), ((found.group(2) or "999") + "000")[:3])
+        fraction = found.group(2)
+        if fraction is None or fraction == "%N":  # no fraction digits: the picture was taken within that second
+            fraction = "999"
+            if WHOLE_SECONDS not in self.notes:
+                self.notes.append(WHOLE_SECONDS)
+        return "%s.%s" % (found.group(1), (fraction + "000")[:3])
 
     def _take(self, activity, screen_id, time):
         try:
             width, height, pixels = parse_screencap(self.device.exec_out(SCREENCAP))
         except Exception as problem:  # best effort: a missing picture never stops the run
-            return Shot(activity, screen_id, time or self._last_time, "withheld", "screenshot not taken: %s" % problem)
+            return Shot(activity, screen_id, time or self._clock() or self._last_time, "withheld",
+                        "screenshot not taken: %s" % problem)
         time = time or self._clock() or self._last_time
         if not self._front_allowed():
             return Shot(activity, screen_id, time, "withheld", WITHHELD)

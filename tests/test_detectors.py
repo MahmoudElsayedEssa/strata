@@ -246,6 +246,12 @@ class LeakTest(unittest.TestCase):
         scanner.reset_heap_dumped()
         self.assertFalse(scanner.heap_dumped)
 
+    def test_heap_dump_counts_without_pids(self):  # FR-M7
+        scanner = LogScanner(PACKAGE, PREFIXES)
+        self.assertEqual(scanner.feed(fixture("leakcanary.txt")[0]), [])
+        self.assertTrue(scanner.heap_dumped)
+        self.assertTrue(scanner.analysis_running)
+
     def test_only_the_apps_own_real_heap_dump_counts(self):
         dump = fixture("leakcanary.txt")[0]
         scanner = LogScanner(PACKAGE, PREFIXES, pids={31687})
