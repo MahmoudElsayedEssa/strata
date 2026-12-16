@@ -338,6 +338,25 @@ class LogStreamRestartTest(unittest.TestCase):
         self.assertTrue(device.made[0].stopped)  # the old logcat was not stopped by the restart: `stop()` does it
         self.assertTrue(device.made[1].stopped)
 
+    def test_a_stop_during_a_restart_leaves_no_stream_running(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+
+        class StoppedMidRestart(ScriptedDevice):
+            owner = None
+
+            def stream(self, command):
+                if len(self.made) == 1:  # the restart is on its way: the observer stops the log meanwhile
+                    self.owner.stop()
+                return super().stream(command)
+
+        device = StoppedMidRestart([SlowReasonStream([a], ["gone"]), SlowReasonStream([], [None])])
+        stream = make(device)
+        device.owner = stream
+        stream.lines()
+        self.assertEqual(len(device.made), 2)
+        self.assertTrue(device.made[0].stopped)
+        self.assertTrue(device.made[1].stopped)  # begun after `stop()` ran: stopped at once
+
     def test_a_restart_that_worked_leaves_nothing_for_stop_to_stop_twice(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
         device = ScriptedDevice([SlowReasonStream([a], ["gone"]), SlowReasonStream([], [None])])

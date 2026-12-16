@@ -692,6 +692,7 @@ class UnwatchedTest(unittest.TestCase):
             r.burst(1, rows, now="10:00:05.000")
         details = [e["detail"] for e in r.events("strata-error")]
         self.assertEqual(details.count("log rows: AttributeError"), 1)  # once per drain
+        self.assertFalse([d for d in details if d.startswith("finding")])  # the bad entry did not stay in `found`
         self.assertEqual(r.observer.burst_started("t1", 2),
                          {"abort": "backend changed: prod.example.com", "signal": "backend"})
         result = r.end("aborted")
@@ -733,6 +734,20 @@ class UnwatchedTest(unittest.TestCase):
             shown = " ".join(result["notes"]) + " " + " ".join(e["detail"] for e in r.events("strata-error"))
             self.assertNotIn("/Users/ahmed", shown)
             self.assertIn("log stream stopped: OSError", result["notes"])
+        with self.subTest("a leak wait stream"):
+            r = Rig(self)
+            r.start()
+            r.burst(1, [LeakWaitTest.DUMP], now="10:00:02.000")
+            r.end()
+
+            def broken():
+                raise OSError("/Users/ahmed/sdk/adb not found")
+
+            r.observer._leak.stream.lines = broken
+            r.observer.end_run()
+            details = " ".join(e["detail"] for e in r.events("strata-error"))
+            self.assertIn("leak wait: OSError", details)
+            self.assertNotIn("/Users/ahmed", details)
         with self.subTest("a guarded step"):
             r = Rig(self)
             r.start()
@@ -1027,21 +1042,73 @@ class WatcherTest(unittest.TestCase):
                 self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
                 self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % cls)
 
-    def test_a_read_that_fails_after_a_cut_stops_monkey_once_more(self):
+    def test_a_read_that_fails_after_a_cut_keeps_stopping_monkey_until_the_burst_ends(self):
         r = self.rig()
         watcher = self.watching(r, started(PIN))
         self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+        reads = []
 
         def broken():
+            reads.append(1)
             raise OSError("adb gone")
 
         r.observer._test.stream.lines = broken
         watcher.step()
         self.assertIsInstance(watcher.failed, OSError)
-        self.assertTrue(watcher.stopping)
-        self.assertEqual(r.device.log.count(STOP_MONKEY), 2)  # a dead stream fails closed within the burst
-        watcher.step()  # stopped: never again
+        self.assertFalse(watcher.stopping)  # a Monkey that starts after the failure must still be stopped
         self.assertEqual(r.device.log.count(STOP_MONKEY), 2)
+        watcher.step()
+        watcher.step()  # two more iterations before the burst ends: one stop each, and no read of the stream
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 4)
+        self.assertEqual(len(reads), 1)
+        watcher.stopping = True  # the observer: the burst is over
+        watcher.step()
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 4)
+        self.assertEqual(len(reads), 1)
+
+    def test_a_watcher_thread_whose_read_failed_after_a_cut_stops_monkey_until_told_to_stop(self):
+        r = self.rig()
+        watcher = self.watching(r, started(PIN))
+
+        def broken():
+            raise OSError("adb gone")
+
+        r.observer._test.stream.lines = broken
+        watcher.sleep = lambda seconds: time.sleep(0.005)
+        thread = threading.Thread(target=watcher.run, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while r.device.log.count(STOP_MONKEY) < 5 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertGreaterEqual(r.device.log.count(STOP_MONKEY), 5)
+        self.assertTrue(thread.is_alive())  # it is not done: the burst is not over
+        self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % PIN)  # stops it and joins it
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(watcher.done.is_set())
+        sent = r.device.log.count(STOP_MONKEY)
+        time.sleep(0.05)
+        self.assertEqual(r.device.log.count(STOP_MONKEY), sent)  # none after `stopping`
+        r.observer.measured("t1", 1, [PID])
+        r.observer.boundary("t1", 1)
+        self.assertEqual(r.observer.burst_started("t1", 2), {"abort": UNWATCHED, "signal": None})  # still failed closed
+
+    def test_a_stop_error_that_cannot_be_printed_does_not_end_the_watcher(self):
+        class Unprintable(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        def broken():
+            raise Unprintable()
+
+        r = self.rig()
+        r.device.on(STOP_MONKEY, broken)
+        watcher = self.watching(r, started(PIN))  # the stop fails; `step` does not raise
+        watcher.step()
+        self.assertIn("could not stop Monkey on a blocked screen: Unprintable", watcher.notes)
+        r.observer._test.stream.lines = lambda: (_ for _ in ()).throw(OSError("adb gone"))
+        watcher.step()  # the forced path fails to print too
+        self.assertIsInstance(watcher.failed, OSError)
 
     def test_a_read_that_fails_after_the_burst_is_over_sends_no_stop(self):
         r = self.rig()
@@ -1134,7 +1201,8 @@ class WatcherTest(unittest.TestCase):
         self.watching(r, started(PIN))
         self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % PIN)
         result = r.end()
-        self.assertTrue(any("adb gone" in note for note in result.get("notes", [])))
+        self.assertIn("could not stop Monkey on a blocked screen: OSError", result.get("notes", []))
+        self.assertNotIn("adb gone", " ".join(result.get("notes", [])))
 
     def test_no_watcher_without_blocked_screens(self):
         for blocked in ((), None):
@@ -1476,7 +1544,8 @@ class WatcherTest(unittest.TestCase):
         r.observer.measured("t1", 1, [PID])
         r.observer.boundary("t1", 1)
         result = r.end()
-        self.assertTrue(any("adb gone" in note for note in result.get("notes", [])))
+        self.assertIn("could not stop Monkey on a blocked screen: OSError", result.get("notes", []))
+        self.assertNotIn("adb gone", " ".join(result.get("notes", [])))
 
     def test_a_route_inside_one_activity_is_not_seen(self):
         """FR-S9's limit: only a new activity is seen; a fragment or a route inside the app's own activity is not."""

@@ -99,8 +99,10 @@ class _Watcher:
     front when a burst starts is left by the burst loop after `burst_started`, before Monkey (bursts `_leave_blocked`);
     the first read is made by the observer in `burst_started`, before Monkey starts, so every line Monkey causes is judged.
     A read that raises stops the watcher and is kept in `failed`: the observer then treats the test as it treats a dead
-    log stream (unwatched, and the run blind after the test); when a cut is set and the burst is not over, it sends one
-    more `STOP_MONKEY` first, so a dead stream fails closed within the burst. `abandoned`: the observer gave up waiting.
+    log stream (unwatched, and the run blind after the test). When the read fails with a cut set, the watcher stays alive
+    without reading the stream again and sends `STOP_MONKEY` on every step until the observer sets `stopping`, so a Monkey
+    that starts after the failure (the cut was set while the burst loop left the blocked screen) is stopped too: a dead
+    stream fails closed within the burst. `abandoned`: the observer gave up waiting for it.
     """
 
     def __init__(self, stream, device, package, blocked, sleep):
@@ -130,20 +132,24 @@ class _Watcher:
             self.done.set()
 
     def step(self):
+        if self.failed is not None:  # the read failed before: never read again, only keep Monkey stopped after a cut
+            if self.cut is not None:
+                self._stop_monkey()
+            return
         with self.lock:  # held across the read, so the boundary never takes the buffer between a read and its append
             judge, self.judging = self.judging, True
             try:
                 lines = list(self.stream.lines())
             except Exception as error:  # the lines it read are carried by the stream; the observer reads `failed`
-                again = self.cut is not None and not self.stopping  # a cut burst, still running: Monkey stops once more
                 self.failed = error
-                self.stopping = True
+                if self.cut is None:
+                    self.stopping = True  # nothing to keep stopping: the thread ends
                 lines = None
             else:
                 self.buffer.extend(lines)
         if lines is None:
-            if again:
-                self._stop_monkey(force=True)
+            if self.cut is not None:
+                self._stop_monkey()  # a cut burst: Monkey is stopped now and, until `stopping`, on every step
             return
         if not judge or self.stopping:
             return
@@ -181,13 +187,13 @@ class _Watcher:
         except Exception:
             return None
 
-    def _stop_monkey(self, force=False):
-        if self.stopping and not force:  # the burst is over: Monkey is gone, and the next burst's Monkey must not be hit
+    def _stop_monkey(self):
+        if self.stopping:  # the burst is over: Monkey is gone, and the next burst's Monkey must not be hit
             return
         try:
             self.device.shell(journal_module.STOP_MONKEY)
         except Exception as error:
-            note = "could not stop Monkey on a blocked screen: %s: %s" % (type(error).__name__, error)
+            note = "could not stop Monkey on a blocked screen: %s" % type(error).__name__  # the type only: never `str(error)`
             if note not in self.notes:
                 self.notes.append(note)
 
@@ -504,9 +510,11 @@ class Observer:
 
         broken = False
         for row in rows:
+            mark = len(found)
             try:  # one row that breaks something outside the steps costs that row only: the rows after it are read
                 read(row)
             except Exception as error:
+                del found[mark:]  # what the row added is not trusted: a bad entry would break the boundary again
                 t.dead = True
                 self._blind = self._blind or final
                 note = "backend watch failed on a log line: %s" % type(error).__name__
@@ -753,7 +761,7 @@ class Observer:
             if wait.timed_out:
                 self._emit("strata-error", test=t.id, detail="leak analysis still running after %d s" % LEAK_WAIT_S)
         except Exception as error:  # the stream died: what was read still counts, the wait ends
-            self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, self._said(error)))
+            self._emit("strata-error", test=t.id, detail="leak wait: %s" % type(error).__name__)  # the type only: a message can hold a path or a user name
         except KeyboardInterrupt as error:  # the Ctrl-C has done its job here: what was found so far still counts
             self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         try:
@@ -783,7 +791,9 @@ class Observer:
 
     def _finish_late(self, t, finding, answers, said, new, sent=False):
         """After a Ctrl-C between `findings.add` and its event: give the finding its answer and its event.
-        `sent`: the event's `_emit` was begun: a second Ctrl-C inside it must not send the event again."""
+        `sent`: the event's `_emit` was begun: a second Ctrl-C inside it must not send the event again. The price: a
+        Ctrl-C inside `runlog.emit` before the line is written loses the console and `--json` line of that finding;
+        results.json still has it (`results.py` dedups ids)."""
         try:
             if new is None:
                 new = self.findings.is_new(finding["id"])

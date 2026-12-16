@@ -66,6 +66,9 @@ class LogStream:
         generation = self._generation
         stream = self._device.stream("logcat -v threadtime -T '%s'" % from_time)
         self._stream = stream
+        if self._stopped:  # `stop()` ran while this one was being made and did not see it: stop it now
+            stream.stop()
+            return
         self._spawn(lambda: self._read(stream, generation))
 
     def _read(self, stream, generation):
