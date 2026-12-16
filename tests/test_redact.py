@@ -1,5 +1,6 @@
 import inspect
 import re
+import time
 import unittest
 from pathlib import Path
 
@@ -444,9 +445,10 @@ class RedactTest(unittest.TestCase):
 
     def test_keys_joined_to_values_in_every_shape_leave_no_secret(self):
         keys = ("token", "password", "api_key", "authToken", "session_id")
-        firsts = ("abc", "Bearer abcdefgh", "/sdcard/a b", "/data/user/0/com.x/files/Ahmed Salem", "", "password: ")
+        firsts = ("abc", "Bearer abcdefgh", "/sdcard/a b", "/data/user/0/com.x/files/Ahmed Salem", "", "password: ",
+                  '"correct horse"', "'a, b & c'", '"x\\"y horse"')
         seps = (": ", "=", " : ")
-        joiners = (" ", "{", "|", "/", ".", "[", "<", "-", "(", ";x ")
+        joiners = (" ", "{", "|", "/", ".", "[", "<", "-", "(", ";x ", ":", "=", " : ", "' ")
         seconds = ("password: ", "x.token=", 'secret": ', "api_key : ", "pwd=")
         for key in keys:
             for sep in seps:
@@ -456,7 +458,7 @@ class RedactTest(unittest.TestCase):
                             text = "%s%s%s%s%sSECRET9 hunter22" % (key, sep, first, joiner, second)
                             with self.subTest(text=text):
                                 got = redact.redact(text)
-                                for leaked in ("SECRET9", "Salem", "abcdefgh"):
+                                for leaked in ("SECRET9", "Salem", "abcdefgh", "horse"):
                                     self.assertNotIn(leaked, got)
                                 self.assertIsNone(re.search(r"\bb\b", got))
                                 self.assertEqual(redact.redact(got), got)
@@ -481,8 +483,29 @@ class RedactTest(unittest.TestCase):
         got = redact.redact('{"token": "a1b2c3", "password": "d4e5f6"}')
         self.assertEqual(got, '{"token": "<redacted>", "password": "<redacted>"}')
 
+    def test_a_quoted_secret_followed_by_a_colon_or_equals_sign_is_redacted_whole(self):
+        """Only a quoted text that is itself a key name (`"secret"`) is left to the value pass."""
+        for text, want in (
+                ('password="correct horse battery": rejected', 'password="<redacted>": rejected'),
+                ('password: "Ahmed Salem 1990": too weak', 'password: "<redacted>": too weak'),
+                ('token: "/sdcard/Ahmed Salem.pdf": open failed', 'token: "<redacted>": open failed'),
+                ('token: "Bearer abc def": x', 'token: "<redacted>": x'),
+                ('api_key="AKIA123 XYZ456" : invalid', 'api_key="<redacted>" : invalid'),
+                ('token: "a\\"b c": x', 'token: "<redacted>": x'),
+                ("token='abc def'=x", "token='<redacted>'=x"),
+                ('password="p@ss w&rd": rejected', 'password="<redacted>": rejected'),
+                ('password="a, b":', 'password="<redacted>":'),
+                ('token: "it\'s here": x', 'token: "<redacted>": x'),
+                ("token: 'say \"hi\" now'= x", "token: '<redacted>'= x")):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                self.assertEqual(got, want)
+                self.assertEqual(redact.redact(got), got)
+
     def test_a_long_run_of_blanks_after_a_key_finishes(self):
+        start = time.monotonic()
         got = redact.redact("token:" + " \t" * 20000)
+        self.assertLess(time.monotonic() - start, 2)
         self.assertTrue(got.startswith("token:"))
 
     def test_a_secret_key_whose_value_is_a_path_in_brackets_is_redacted_whole(self):

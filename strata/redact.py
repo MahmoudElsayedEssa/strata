@@ -79,12 +79,14 @@ _KEY_THEN_VALUE = re.compile(
 
 
 _QUOTE_THEN_SEP = re.compile(r"[\"'][ \t]*[:=]")
+_KEY_ONLY = re.compile(_KEY_NAME, re.I)
 
 
 def _redact_quoted(match):
-    """A quoted value; but a quote that closes on `:` or `=` (`token:  "secret": x`) holds a key name, not
-    the value: it is left to the value pass, which redacts that key and what follows it."""
-    if _QUOTE_THEN_SEP.match(match.string, match.end()):
+    """A quoted value; but a quote that closes on `:` or `=` and holds only a key name (`token:  "secret": x`)
+    is a key, not the value (any other quoted text, a space or `&` inside, is the value, redacted whole): it is left to the value pass, which redacts that key and what follows it."""
+    quoted = match.group(0)[len(match.group("key")):]
+    if _QUOTE_THEN_SEP.match(match.string, match.end()) and _KEY_ONLY.fullmatch(quoted):
         return match.group(0)
     return match.group("key") + REDACTED
 
