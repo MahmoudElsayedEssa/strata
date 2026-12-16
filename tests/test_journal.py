@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,6 +85,50 @@ class JournalTest(unittest.TestCase):
         self.change(self.journal("phone-2", other), "font", FONT)
         self.assertEqual([e.original for e in self.journal("phone-1").pending()], ["1.0"])
         self.assertEqual([e.original for e in self.journal("phone-2", other).pending()], ["1.3"])
+
+    def test_serial_with_colon_makes_a_file_name_without_colon(self):
+        for serial in ("192.168.1.5:5555", "adb-XXXX._adb-tls-connect._tcp", "[fe80::1]:5555"):
+            with self.subTest(serial=serial):
+                self.change(self.journal(serial), "font", FONT)
+                names = [p.name for p in self.folder.iterdir()]
+                self.assertTrue(all(":" not in n and "[" not in n for n in names), names)
+                self.assertEqual([e.key for e in self.journal(serial).pending()], ["font"])
+                self.journal(serial).restore()
+
+    def test_plain_serial_keeps_its_file_name(self):
+        self.change(self.journal("emulator-5554"), "font", FONT)
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["emulator-5554.json"])
+
+    def test_different_serials_never_share_a_file(self):
+        self.change(self.journal("a:b"), "font", FONT)
+        self.change(self.journal("a_b"), "wifi", WIFI)
+        self.assertEqual(len(list(self.folder.iterdir())), 2)
+        self.assertEqual([e.key for e in self.journal("a:b").pending()], ["font"])
+        self.assertEqual([e.key for e in self.journal("a_b").pending()], ["wifi"])
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_leftover_under_the_old_raw_serial_name_is_found_restored_and_moved(self):
+        serial = "192.168.1.5:5555"
+        entry = {"key": "font", "read": FONT[0], "restore": FONT[2], "original": "1.0"}
+        old = self.folder / (serial + ".json")
+        old.write_text(json.dumps({"serial": serial, "entries": [entry]}))
+        self.device.settings["system font_scale"] = "1.5"
+        journal = self.journal(serial)
+        self.assertEqual([e.key for e in journal.pending()], ["font"])
+        self.assertEqual(journal.restore(), [])
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertFalse(old.exists())
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_leftover_under_the_old_name_moves_to_the_new_name_on_the_next_change(self):
+        serial = "10.0.0.2:5555"
+        entry = {"key": "font", "read": FONT[0], "restore": FONT[2], "original": "1.0"}
+        old = self.folder / (serial + ".json")
+        old.write_text(json.dumps({"serial": serial, "entries": [entry]}))
+        journal = self.journal(serial)
+        self.change(journal, "wifi", WIFI)
+        self.assertFalse(old.exists())
+        self.assertEqual([e.key for e in self.journal(serial).pending()], ["font", "wifi"])
 
     def test_restore_stops_monkey_before_anything_else(self):
         journal = self.journal()
