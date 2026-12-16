@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import backend, device, events, replay, runfolder
+from strata import backend, device, events, recipes, replay, runfolder
 from strata.errors import Refused
 from strata.profile import load_catalogue, load_profile
 
@@ -19,6 +19,7 @@ RUN_ID = "run-20261210-090000"
 ENVIRONMENT = {"rotation": 0, "fontScale": 1.0, "darkMode": False, "language": "en", "navigation": "gesture"}
 HEADER = events.HEADER
 NO_TAP_MIX = {"scroll": 80, "back": 20}  # what a recipe with noTap true may weigh
+ALL_MIX = {kind: 1 for kind in events.KINDS}
 
 
 class ReplayCase(unittest.TestCase):
@@ -293,9 +294,22 @@ class BuildTest(ReplayCase):
         area = events.Area(0, 100, 1079, 2299)
         for no_tap, recipe in ((False, {"mix": {k: 1 for k in events.KINDS}, "markerEvery": 3}),
                                (True, {"noTap": True, "mix": {"scroll": 90, "back": 10}, "markerEvery": 3})):
-            self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
+            self.set_recipe("t1", noTap=no_tap, mix=recipe["mix"], burst=50)
             for seed in range(20):
                 with self.subTest(no_tap=no_tap, seed=seed):
+                    texts = [events.make_burst(seed + n, recipe, area, 50, "t1b%d" % n) for n in (1, 2)]
+                    for n, text in enumerate(texts, 1):
+                        self.write_burst("t1", n, text)
+                    test = replay.build_test(self.load("t1"), self.catalogue, False)
+                    self.assertEqual(test["events"], sum(events.count_events(text) for text in texts))
+
+    def test_what_events_writes_is_accepted_for_each_single_kind(self):
+        area = events.Area(0, 100, 1079, 2299)
+        for kind in events.KINDS:
+            recipe = {"mix": {kind: 1}, "markerEvery": 3}
+            self.set_recipe("t1", noTap=False, mix=recipe["mix"], burst=50)
+            for seed in range(5):
+                with self.subTest(kind=kind, seed=seed):
                     texts = [events.make_burst(seed + n, recipe, area, 50, "t1b%d" % n) for n in (1, 2)]
                     for n, text in enumerate(texts, 1):
                         self.write_burst("t1", n, text)
@@ -420,11 +434,113 @@ class HandEditedTest(ReplayCase):
                              (False, pinch % 10), (True, long_drag % 20)):
             with self.subTest(accepted=line, no_tap=no_tap):
                 self.restore()
-                self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
+                self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else ALL_MIX)
                 if no_tap:
                     self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\nDrag(540,1600,540,800,20)\n")
                 self.marker_file(line)
                 self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+
+    def test_leading_zeros_are_refused(self):
+        for line in ("Tap(01,2)", "Tap(1,02)", "Tap(00,2)", "Tap(0001,2)", "Drag(540,0800,540,1200,20)",
+                     "Drag(540,800,540,1200,020)", "PressAndHold(1,1,0800)", "DispatchPress(KEYCODE_BACK)\nTap(1,007)"):
+            with self.subTest(line):
+                self.restore()
+                self.set_recipe("t1", mix=ALL_MIX)
+                self.marker_file(*line.split("\n"))
+                self.refused(part="b001.mks")
+        self.restore()
+        self.set_recipe("t1", mix=ALL_MIX)
+        self.marker_file("Tap(0,0)")  # a lone zero is a number
+        self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+
+    def test_a_kind_the_mix_does_not_send_is_refused(self):
+        tap, text, pinch = "Tap(540,1200)", "DispatchString(abc123)", "PinchZoom(400,900,300,900,600,900,700,900,10)"
+        five, twenty = "Drag(540,1600,540,800,5)", "Drag(540,1600,540,800,20)"
+        for mix, line in (({"scroll": 1}, tap), ({"scroll": 1}, text), ({"scroll": 1}, pinch), ({"scroll": 1}, five),
+                          ({"scroll": 1}, "PressAndHold(500,1000,800)"), ({"scroll": 1}, "DispatchPress(KEYCODE_BACK)"),
+                          ({"tap": 1}, twenty), ({"fling": 1}, twenty)):
+            with self.subTest(mix=mix, line=line):
+                self.restore()
+                self.set_recipe("t1", mix=mix)
+                self.marker_file(line)
+                message = self.refused(part="b001.mks")
+                self.assertIn("line 6", message)
+                self.assertIn("does not send it", message)
+                self.assertIn(line, message)
+        for mix, line in (({"scroll": 1}, twenty), ({"tap": 1}, tap), ({"doubleTap": 1}, tap), ({"fling": 1}, five)):
+            with self.subTest(accepted=line, mix=mix):
+                self.restore()
+                self.set_recipe("t1", mix=mix)
+                self.marker_file(line)
+                self.marker_file(line, n=2)
+                self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+        with self.subTest("an empty mix sends scroll and back"):
+            self.restore()
+            self.set_recipe("t1", mix={})
+            self.marker_file("DispatchPress(KEYCODE_BACK)", "Drag(540,1600,540,800,20)")
+            self.marker_file("DispatchPress(KEYCODE_BACK)", n=2)
+            self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+            self.marker_file(tap)
+            self.refused(part="line 6")
+        with self.subTest("noTap with an empty mix sends scroll and back"):
+            self.restore()
+            self.set_recipe("t1", noTap=True, mix={"scroll": 1})
+            self.marker_file("DispatchPress(KEYCODE_BACK)")  # back has weight 0 here: events._weights gives scroll only
+            self.refused(part="line 6")
+
+    def test_a_drag_with_other_steps_is_refused(self):
+        for steps in (1, 4, 6, 10, 19, 21, 100):
+            with self.subTest(steps=steps):
+                self.restore()
+                self.set_recipe("t1", mix=ALL_MIX)
+                self.marker_file("Drag(540,1600,540,800,%d)" % steps)
+                self.refused(part="line 6")
+
+    def test_a_file_longer_than_the_recipe_burst_is_refused(self):
+        self.set_recipe("t1", burst=3)
+        self.marker_file("Tap(1,2)", "Tap(3,4)", "Tap(5,6)", "Tap(7,8)")
+        message = self.refused(part="b001.mks")
+        self.assertIn("has 4 input events; the recipe sends at most 3 in one burst.", message)
+        self.marker_file("Tap(1,2)", "Tap(3,4)", "Tap(5,6)")  # exactly the burst: kept; markers do not count
+        self.assertEqual(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 3 + 2)
+
+    def test_coordinates_off_the_screen_are_refused(self):
+        for line in ("Tap(2400,10)", "Tap(10,2400)", "Tap(99999,10)", "PressAndHold(2400,5,800)",
+                     "Drag(540,0,540,2400,20)", "Drag(2400,0,540,1500,20)", "PinchZoom(400,900,300,900,600,900,2400,900,10)",
+                     "PinchZoom(400,2400,300,900,600,900,700,900,10)"):
+            with self.subTest(line):
+                self.restore()
+                self.set_recipe("t1", mix=ALL_MIX)
+                self.marker_file(line)
+                message = self.refused(part="b001.mks")
+                self.assertIn("line 6", message)
+        for line in ("Tap(2399,10)", "Tap(1079,2399)", "Drag(540,0,540,2399,20)"):  # 2399 is below the longer side
+            with self.subTest(kept=line):
+                self.restore()
+                self.set_recipe("t1", mix=ALL_MIX)
+                self.marker_file(line)
+                self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+
+    def test_a_turned_screen_may_use_the_longer_side_for_either_axis(self):
+        self.edit_manifest("t1", lambda d: d["device"].update(widthPx=2400, heightPx=1080))
+        self.marker_file("Tap(2399,10)", "Tap(10,2399)")
+        self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+        self.marker_file("Tap(2400,10)")
+        self.refused(part="line 6")
+
+    def test_a_manifest_without_the_screen_size_is_refused(self):
+        edits = (("device removed", lambda d: d.pop("device")), ("device null", lambda d: d.update(device=None)),
+                 ("device a list", lambda d: d.update(device=[1080, 2400])), ("device a text", lambda d: d.update(device="x")),
+                 ("width removed", lambda d: d["device"].pop("widthPx")), ("height removed", lambda d: d["device"].pop("heightPx")),
+                 ("width 0", lambda d: d["device"].update(widthPx=0)), ("height negative", lambda d: d["device"].update(heightPx=-5)),
+                 ("width text", lambda d: d["device"].update(widthPx="1080")), ("height float", lambda d: d["device"].update(heightPx=2400.5)),
+                 ("width true", lambda d: d["device"].update(widthPx=True)), ("height null", lambda d: d["device"].update(heightPx=None)),
+                 ("width list", lambda d: d["device"].update(widthPx=[1080])))
+        for label, edit in edits:
+            with self.subTest(label):
+                self.restore()
+                self.edit_manifest("t1", edit)
+                self.refused(part="screen size")
 
     def test_the_recipe_is_checked_as_a_run_checks_it(self):
         cases = (("throttle", dict(throttleMs=10 ** 9), "throttleMs"),
@@ -480,8 +596,9 @@ class HandEditedTest(ReplayCase):
         self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\n" + "Tap(1,2)\n" * 150000)
         message = self.refused(part="b001.mks")
         self.assertIn("large", message)
-        self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\n" + "Tap(1,2)\n" * 1000)
-        self.assertEqual(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 1000 + 2)  # b002 holds two Taps
+        self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\n" + "Tap(1,2)\n" * 500)
+        self.set_recipe("t1", burst=recipes.MAX_BURST)
+        self.assertEqual(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 500 + 2)  # b002 holds two Taps
 
     def test_results_of_the_wrong_shape_are_refused_not_raised(self):
         for key, target in (("findings", "F-0001"), ("tests", "t1")):
