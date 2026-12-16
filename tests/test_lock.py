@@ -332,8 +332,7 @@ class DeviceLockTest(unittest.TestCase):
                 lock.acquire()
         self.assertIn("try again", str(caught.exception).lower())
 
-    def test_a_fresh_lock_that_vanishes_during_takeover_is_refused_not_a_raw_error(self):
-        # The dead lock is gone when judged, a fresh holder appears for the link, then releases before we read it.
+    def test_a_fresh_lock_that_appears_for_the_link_and_is_released_before_we_read_it_is_refused_not_a_raw_error(self):
         path = self.write_dead_lock()
 
         def gone_when_judged(pid):

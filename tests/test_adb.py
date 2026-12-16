@@ -1,4 +1,5 @@
 import io
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -116,7 +117,8 @@ class EmuTest(unittest.TestCase):
 class FakeProcess:
     def __init__(self, data, stderr=b"", code=0, wait_timeouts=0):
         self.stdout = io.BytesIO(data)
-        self.stderr = io.BytesIO(stderr)
+        self.stderr = stderr if hasattr(stderr, "read") else io.BytesIO(stderr)
+        self.finished = False
         self.code = code
         self.terminated = False
         self.killed = False
@@ -124,7 +126,7 @@ class FakeProcess:
         self.wait_timeouts = wait_timeouts
 
     def poll(self):
-        if self.terminated or self.stdout.tell() >= len(self.stdout.getvalue()):
+        if self.finished or self.terminated or self.stdout.tell() >= len(self.stdout.getvalue()):
             return self.code
         return None
 
@@ -192,6 +194,75 @@ class StreamTest(unittest.TestCase):
         self.assertTrue(process.stdout.closed)
         self.assertTrue(process.stderr.closed)
         stream.stop()
+
+    def test_lines_after_stop_end_cleanly_instead_of_raising_on_the_closed_pipe(self):
+        stream = stream_of(FakeProcess(b"one\ntwo\n"))
+        stream.stop()
+        self.assertEqual(list(stream.lines()), [])
+
+    def test_stop_between_two_lines_of_a_running_loop_ends_the_loop_cleanly(self):
+        stream = stream_of(FakeProcess(b"one\ntwo\nthree\n"))
+        seen = []
+        for line in stream.lines():
+            seen.append(line)
+            stream.stop()
+        self.assertEqual(seen, ["one"])
+
+    def test_a_pipe_closed_by_stop_during_a_read_ends_the_loop_cleanly_but_other_errors_surface(self):
+        class Pipe:
+            def __init__(self, stream_holder, error):
+                self.holder, self.error = stream_holder, error
+
+            def readline(self):
+                if self.error is ValueError:
+                    self.holder[0].stop()  # stop() closes the pipe while we are reading
+                raise self.error("closed" if self.error is ValueError else "broken")
+
+        for error, ends_cleanly in ((ValueError, True), (OSError, False)):
+            process = FakeProcess(b"")
+            holder = []
+            process.stdout = Pipe(holder, error)
+            process.stdout.close = lambda: None
+            process.poll = lambda: None
+            stream = stream_of(process)
+            holder.append(stream)
+            if ends_cleanly:
+                self.assertEqual(list(stream.lines()), [])
+            else:
+                with self.assertRaises(OSError):
+                    list(stream.lines())
+
+    def test_alive_follows_the_end_of_output_and_stop_not_the_process(self):
+        process = FakeProcess(b"one\n")
+        stream = stream_of(process)
+        process.finished = True
+        self.assertTrue(stream.alive())
+        list(stream.lines())
+        self.assertFalse(stream.alive())
+
+    def test_reason_survives_stop_when_the_process_had_already_died(self):
+        process = FakeProcess(b"", stderr=b"error: closed\n", code=1)
+        stream = stream_of(process)
+        list(stream.lines())
+        stream.stop()
+        self.assertIn("error: closed", stream.reason())
+        self.assertIn("1", stream.reason())
+
+    def test_a_chatty_stderr_is_drained_while_the_command_runs_and_reason_never_blocks(self):
+        read_end, write_end = os.pipe()
+        reader = os.fdopen(read_end, "rb")
+        process = FakeProcess(b"line\n", stderr=reader, code=2)
+        stream = stream_of(process)
+        self.assertIsNone(stream.reason())  # still running, nothing is read
+        writer = os.fdopen(write_end, "wb")
+        writer.write(b"START" + b"x" * 300000 + b"the end")  # more than a pipe holds: would block without a drain
+        writer.close()
+        process.finished = True
+        reason = stream.reason()
+        self.assertIn("the end", reason)
+        self.assertNotIn("START", reason)
+        self.assertLess(len(reason), 1000)
+        reader.close()
 
     def test_stop_kills_and_reaps_a_process_that_will_not_end(self):
         process = FakeProcess(b"line\n", wait_timeouts=1)

@@ -5,8 +5,9 @@ class FakeStream:
     """Behaves like the real LineStream: lines are consumed once, leaving the loop early keeps it alive, stop() ends it."""
 
     def __init__(self, lines, reason=None):
-        self._rest = iter(list(lines))
-        self._done = not list(lines)
+        items = list(lines)
+        self._rest = iter(items)
+        self._done = not items
         self._stopped = False
         self._reason = reason
 
@@ -21,9 +22,11 @@ class FakeStream:
         return not self._done and not self._stopped
 
     def reason(self):
-        return None if self.alive() or self._stopped else self._reason
+        return self._reason if self._done else None
 
     def stop(self):
+        if not self._done:
+            self._reason = None  # stopped by us, not ended by itself
         self._stopped = True
 
 

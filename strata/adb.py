@@ -1,7 +1,9 @@
+import collections
 import os
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Mapping, Optional
@@ -67,8 +69,9 @@ def choose_device(devices: List[DeviceEntry], serial: Optional[str] = None) -> s
     return ready[0]
 
 
-STDERR_READ = 1 << 20
+STDERR_KEEP = 2000
 STDERR_TAIL = 500
+DRAIN_WAIT = 1.0
 
 
 class LineStream:
@@ -80,35 +83,63 @@ class LineStream:
         self._stopped = False
         self._reason = None
         self._reason_read = False
+        self._stderr = collections.deque(maxlen=STDERR_KEEP)
+        self._drain = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._drain.start()
+
+    def _drain_stderr(self):
+        pipe = self.process.stderr
+        read = getattr(pipe, "read1", None) or pipe.read
+        try:
+            while True:
+                chunk = read(4096)
+                if not chunk:
+                    return
+                self._stderr.extend(chunk)
+        except (OSError, ValueError, AttributeError):
+            return
 
     def lines(self):
-        for raw in self.process.stdout:
+        while not self._stopped:
+            try:
+                raw = self.process.stdout.readline()
+            except (ValueError, OSError):
+                if self._stopped:
+                    return  # stop() closed the pipe while we were reading
+                raise
+            if not raw:
+                self._ended = True  # real end of output; leaving the loop early does not end the stream
+                return
             yield raw.decode("utf-8", "replace").rstrip("\r\n")
-        self._ended = True  # real end of output; leaving the loop early does not end the stream
 
     def alive(self) -> bool:
-        return not self._ended and not self._stopped and self.process.poll() is None
+        return not self._ended and not self._stopped
 
     def reason(self):
-        """Why the command ended by itself: its return code and the end of its stderr. None while it runs, after stop(), or after a clean end."""
-        if self._stopped or self.process.poll() is None:
-            return None
+        """Why the command ended by itself: its return code and the end of its stderr.
+
+        None while it runs, after a clean exit with empty stderr, and after stop() unless it had already exited.
+        """
         if not self._reason_read:
-            self._reason_read = True
-            self._reason = self._describe_exit(self.process.poll())
+            if self._stopped or self.process.poll() is None:
+                return None
+            self._capture_reason()
         return self._reason
 
-    def _describe_exit(self, code):
-        text = ""
-        try:
-            text = self.process.stderr.read(STDERR_READ).decode("utf-8", "replace").strip()[-STDERR_TAIL:]
-        except (OSError, ValueError, AttributeError):
-            pass
+    def _capture_reason(self):
+        self._reason_read = True
+        code = self.process.poll()
+        self._drain.join(DRAIN_WAIT)
+        text = bytes(self._stderr).decode("utf-8", "replace").strip()[-STDERR_TAIL:]
         if code == 0 and not text:
-            return None
-        return "adb exited with code %s%s" % (code, ": " + text if text else "")
+            return
+        self._reason = "adb exited with code %s%s" % (code, ": " + text if text else "")
 
     def stop(self) -> None:
+        if self._stopped:
+            return
+        if not self._reason_read and self.process.poll() is not None:
+            self._capture_reason()  # it died by itself: keep why, before the pipes are closed
         self._stopped = True
         try:
             self.process.terminate()
