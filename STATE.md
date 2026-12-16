@@ -9,7 +9,7 @@ Where agent work stands. The lead updates this at the end of each session so a f
 - **Open decisions for the product owner:** spec section 11 (taps on a production backend; unknown backend; input mechanism). ADRs 0002 to 0005 are Proposed.
 
 **Known facts**
-- Template: agentic-template @ e826bb7 (2026-12-16). Its `guard-bash.sh` had a `case` parse error under macOS `sh` (reviewers, scouts and planners were refused every command, `--check` failed 7 cases). A fix is on branch `claude/charming-bose-6881ac` @ 3b50ee9, not merged here yet (the owner's call); until then reviewers read files directly.
+- Template: agentic-template @ e826bb7 (2026-12-16). Its `guard-bash.sh` had a `case` parse error under macOS `sh` (reviewers, scouts and planners were refused every command); fixed and merged into `T-001` (3b50ee9), `--check` passes. Reviewers can run read-only commands again.
 - Probe: `probe/device_check.py <serial> <out>`; `--restore <serial>` puts back a leftover journal (`~/.strata-probe-journal.json`). The phone must be unlocked.
 - The MyEtisalat repo is read-only for Strata work (owner, 2026-12-16). Codesoul gets `target: Production` from a rules file kept in Strata, passed per call.
 - No migrations in this project.
