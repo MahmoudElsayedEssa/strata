@@ -7,7 +7,7 @@ Strata ends only this test, in exactly one state (FR-K6); the plan goes on (the 
 """
 from pathlib import Path
 
-from strata import events, measure, monkey, ready, screens
+from strata import events, measure, monkey, ready, redact, screens
 from strata.adb import DeviceTimeout
 from strata.boundary import Boundary
 from strata.engine import blank_result
@@ -20,6 +20,7 @@ RECOVERY_KINDS = ("crash", "native-crash", "anr", "process-death")
 DEFAULT_EVENTS = 1000
 DEFAULT_BURST = 100
 DEFAULT_THROTTLE_MS = 250
+EXPECTED_AFTER_CUT = ("Monkey printed something unexpected", "Monkey injected no events")  # a Monkey that was killed
 HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
 
 
@@ -204,10 +205,10 @@ class _Test:
             burst["cut"] = cut
         stopped_by = ({**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None)
         burst["stoppedBy"] = stopped_by
-        if cut:
-            ignored = run.error or (f"Monkey did not finish: {run.tail}" if not run.finished and stopped_by is None else None)
-            if ignored:  # Strata cut the burst, but a real Monkey failure is not lost
-                burst["cutError"] = str(ignored)[:200]
+        if cut and run.error:  # what stopping Monkey leaves behind is expected; anything else is not lost
+            kept = "; ".join(part for part in str(run.error).split("; ") if not part.startswith(EXPECTED_AFTER_CUT))
+            if kept:
+                burst["cutError"] = redact.redact(kept, self.session.profile.get("redact_patterns") or ())[:200]
         self.crashed = self.crashed or stopped_by is not None
         if run.error and not cut:
             self._fail(run.error)

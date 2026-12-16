@@ -27,7 +27,11 @@ A blocked screen that opens in the middle of a burst (FR-S9): when the profile l
 starts a `_Watcher` that reads the log stream while Monkey runs, and sends `STOP_MONKEY` (once, and nothing else) when
 the app's own `START`/`Displayed` line names a listed activity. `burst_cut` stops the watcher and answers the cut text;
 the lines it read wait in a buffer that the boundary's drain takes first. Only a new activity is seen, not a route
-inside one.
+inside one. The first read of each watcher judges nothing (see `_Watcher`). A watcher that fails, hangs or ends
+by itself leaves the test unwatched (fail closed): one boundary can then take up to `WATCH_JOIN_S` plus `WATCH_TAKE_S`
+for each such watcher, and the main thread never reads the stream while a hung watcher is inside it. A `STOP_MONKEY`
+shell call that a hung watcher has sent can still land (up to the command's 30 s) on the next test's Monkey: that
+fails safe, the input stops.
 
 7m: `Observer` must come BEFORE `ManifestWriter` (and any part that answers `burst_started`) in `Hooks`: the manifest
 must see the notes and `findingIds`, and `Hooks` gives the first answer that is not None.
@@ -78,6 +82,10 @@ class _Watcher:
     It is the only thing that talks to the device during a burst, and it sends nothing but one `STOP_MONKEY`. The lines
     it reads wait in `buffer` until the boundary's drain takes them first, so none is lost, read twice or reordered.
     A line is watched for the app's own package only: another app's activity of the same name is not a blocked screen.
+    The first read after the watcher is made is buffer only: the lines already in the stream (the Back press of the last
+    boundary, a stressor, a relaunch, a late `Displayed` of the screen the last burst ended on) belong to no burst, and
+    judging them would cut a burst that has no Monkey yet. The boundary still scans them. What a blocked screen leaves
+    between bursts is the job of the boundary's check and Back.
     A read that raises stops the watcher and is kept in `failed`: the observer then treats the test as it treats a dead
     log stream (unwatched, and the run blind after the test). `abandoned`: the observer gave up waiting for it.
     """
@@ -89,6 +97,7 @@ class _Watcher:
         self.done = threading.Event()
         self.cut = None
         self.failed = None
+        self.judging = False   # the first read after creation is buffer only: what was queued before the burst is not its
         self.abandoned = False
         self.notes = []
         self.buffer = []
@@ -101,11 +110,15 @@ class _Watcher:
                 self.step()
                 if not self.stopping:
                     self.sleep(WATCH_STEP_S)
+        except BaseException as error:  # not an `Exception` of the read (step keeps those): the thread is ending
+            self.failed = error
+            raise
         finally:
             self.done.set()
 
     def step(self):
         with self.lock:  # held across the read, so the boundary never takes the buffer between a read and its append
+            judge, self.judging = self.judging, True
             try:
                 lines = list(self.stream.lines())
             except Exception as error:  # the lines it read are carried by the stream; the observer reads `failed`
@@ -113,7 +126,7 @@ class _Watcher:
                 self.stopping = True
                 return
             self.buffer.extend(lines)
-        if self.cut is not None:
+        if self.cut is not None or not judge:
             return
         for row in lines:
             cls = self._blocked(row)
@@ -401,12 +414,13 @@ class Observer:
                 return None
 
         buffered = self._buffered(t, final)  # what the watchers read during the burst comes first
+        held = self._stream_held(t)  # a hung watcher is inside the stream: it is not thread-safe, read nothing from it
         try:
-            rows = buffered + (list(t.stream.lines()) if t.stream is not None else [])
+            rows = buffered + (list(t.stream.lines()) if t.stream is not None and not held else [])
         except Exception as error:  # the restart of a dead log failed: nothing more will be read for this test
             self._stream_stopped(t, error, final)
             try:  # the lines read before the failure are held by the stream: read them now, nothing stays only there
-                rows = buffered + list(t.stream.lines())
+                rows = buffered + ([] if held else list(t.stream.lines()))
             except Exception:
                 rows = buffered
         queued = []  # detections whose log window has not been taken yet
@@ -476,6 +490,9 @@ class Observer:
         watcher.abandoned = True
         self._stream_stopped(t, TimeoutError("log watcher did not stop within 2 s"), final)
 
+    def _stream_held(self, t):
+        return any(w.abandoned and not w.done.is_set() for w in t.lingering + ([t.watcher] if t.watcher else []))
+
     def _copy_notes(self, t, watcher):
         for note in watcher.notes:
             if note not in t.notes:
@@ -489,7 +506,8 @@ class Observer:
         t.dead = True
         self._blind = self._blind or final
         if first:
-            note = "log stream stopped: %s: %s" % (type(error).__name__, error)
+            shown = "%s: %s" % (type(error).__name__, error) if isinstance(error, Exception) else type(error).__name__
+            note = "log stream stopped: " + shown
             t.notes.append(note)
             self._emit("strata-error", test=t.id, detail=note)
 
@@ -505,8 +523,11 @@ class Observer:
                 self._stream_stopped(t, TimeoutError("log watcher holds its buffer"), final)
             else:
                 rows += taken
-            if watcher.failed is not None:
-                self._stream_stopped(t, watcher.failed, final)
+            failure = watcher.failed
+            if failure is None and watcher.done.is_set() and not watcher.stopping:  # it ended and nobody told it to
+                failure = RuntimeError("log watcher ended unexpectedly")
+            if failure is not None:
+                self._stream_stopped(t, failure, final)
             self._copy_notes(t, watcher)
             if not finished and watcher is not t.watcher:
                 kept.append(watcher)

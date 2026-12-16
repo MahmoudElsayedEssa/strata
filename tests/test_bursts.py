@@ -847,12 +847,40 @@ class CutBurstTest(unittest.TestCase):
         self.assertEqual((result["state"], result["reason"]), ("passed", None))
         self.assertEqual(r.events("strata-error"), [])
         self.assertEqual(result["bursts"][0]["cut"], self.CUT)
-        self.assertIn("aborted due to error", result["bursts"][0]["cutError"])  # Monkey's own error is not lost
-        self.assertLessEqual(len(result["bursts"][0]["cutError"]), 200)
+        self.assertNotIn("cutError", result["bursts"][0])  # what stopping Monkey leaves behind is expected
         self.assertNotIn("cut", result["bursts"][1])
-        self.assertNotIn("cutError", result["bursts"][1])
         self.assertEqual([e.get("cut") for e in r.events("burst")][:2], [self.CUT, None])
         self.assertEqual(calls[:2], [("burst_cut", "t1", 1), ("boundary", "t1", 1)])  # the boundary ran
+
+    def test_the_expected_results_of_a_stop_leave_no_cut_error(self):
+        for name, output in (("killed: no summary", "garbage"), ("did not finish", self.ABORTED),
+                             ("injected none", "Events injected: 0\n// Monkey finished\n")):
+            with self.subTest(name):
+                r = rig(self, events_planned=100, hooks=self.hooks(lambda n: self.CUT if n == 1 else None))
+                r.device.monkey_output = lambda run, script, output=output: output if run == 1 else None
+                result = r.run()
+                self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+                self.assertNotIn("cutError", result["bursts"][0])
+                self.assertEqual(r.events("strata-error"), [])
+
+    def test_a_real_error_of_a_cut_burst_is_kept_redacted_and_short(self):
+        from strata.monkey import MonkeyResult
+        for name, error, expected in (
+                ("not written", "the event list was not written to the device", "the event list was not written to the device"),
+                ("secret", "adb said Authorization: Bearer abc.def.ghi", "abc.def.ghi"),
+                ("long", "x" * 500, None)):
+            with self.subTest(name):
+                r = rig(self, events_planned=100, hooks=self.hooks(lambda n: self.CUT if n == 1 else None))
+                fake = MonkeyResult(1, True, None, None, error, "")
+                with mock.patch.object(monkey, "run", return_value=fake):
+                    result = r.run()
+                kept = result["bursts"][0]["cutError"]
+                self.assertLessEqual(len(kept), 200)
+                if name == "not written":
+                    self.assertEqual(kept, expected)
+                elif name == "secret":
+                    self.assertNotIn(expected, kept)
+                    self.assertIn("adb said", kept)
 
     def test_a_cut_burst_goes_on_to_measure_and_check_the_boundary(self):
         r = rig(self, events_planned=100, hooks=self.hooks(lambda n: self.CUT))
