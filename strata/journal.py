@@ -87,7 +87,7 @@ class Journal:
         if not self._exists(source):
             return []
         try:
-            return [Entry(**e) for e in json.loads(source.read_text())["entries"]]
+            return [Entry(**e) for e in json.loads(source.read_text(encoding="utf-8"))["entries"]]
         except (ValueError, KeyError, TypeError, OSError) as error:  # ValueError covers bad JSON and bad bytes
             raise Refused("The journal file %s cannot be read (%s: %s). It may hold changes still to be put back "
                           "on the device: fix the file or move it away, then try again. Strata does not delete it."
