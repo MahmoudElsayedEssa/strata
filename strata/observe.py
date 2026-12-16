@@ -15,7 +15,7 @@ said at every `boundary`, read again by `test_ended` (which then ends a test tha
 `backend`), and the next test is refused at `burst_started`. A test whose log cannot be read cannot be watched, so it
 is refused at `burst_started` too: no input is sent to a backend nobody is watching (answers: `{"abort", "signal"}`).
 The log counts as unreadable also once `LogStream.lines()` has raised (its restart failed: the stream is dead for the
-rest of the test). A test that sent no input on a production backend may still be marked `aborted` while a stop is
+rest of the test), or when a line broke the backend watch itself. A test that sent no input on a production backend may still be marked `aborted` while a stop is
 pending: conservative on purpose. A stop that no later test delivers is said in a result note and by `end_run()`.
 
 7m: `Observer` must come BEFORE `ManifestWriter` (and any part that answers `burst_started`) in `Hooks`: the manifest
@@ -239,7 +239,7 @@ class Observer:
             return
         if result.get("signal") != "backend":
             if result.get("state") in ("aborted", "error"):
-                note = "backend changed: %s (seen after the test had ended)" % self._stop["host"]
+                note = "backend changed: %s (not delivered by this test)" % self._stop["host"]
                 notes = result.setdefault("notes", [])
                 if note not in notes:
                     notes.append(note)
@@ -266,6 +266,8 @@ class Observer:
                 if kind not in failed:
                     failed.add(kind)
                     self._emit("strata-error", test=t.id, detail="log %s: %s: %s" % (kind, type(error).__name__, error))
+                if kind == "backend":  # a line the backend watch never saw: fail closed, the next burst does not tap
+                    t.dead = True
                 return None
 
         try:

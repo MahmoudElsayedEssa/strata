@@ -468,7 +468,7 @@ class WatchTest(unittest.TestCase):
         r.device.feeds[-1].pending.extend(fixture("http.txt")[4:])
         r.jobs.run()
         result = r.end("error", reason="Strata error: Monkey did not finish")
-        self.assertIn("backend changed: prod.example.com (seen after the test had ended)", result["notes"])
+        self.assertIn("backend changed: prod.example.com (not delivered by this test)", result["notes"])
         self.assertEqual(r.observer.end_run(), [{"kind": "backend", "class": "production", "host": "prod.example.com"}])
 
     def test_a_delivered_stop_leaves_no_note_and_nothing_for_end_run(self):
@@ -476,7 +476,7 @@ class WatchTest(unittest.TestCase):
         r.start()
         r.burst(1, fixture("http.txt")[4:], now="10:00:03.000")
         result = r.end("aborted", signal="backend")
-        self.assertNotIn("(seen after the test had ended)", " ".join(result.get("notes", [])))
+        self.assertNotIn("(not delivered by this test)", " ".join(result.get("notes", [])))
         self.assertEqual(r.observer.end_run(), [])
 
     def test_the_backend_is_watched_under_any_tag_for_production_but_not_for_test_hosts(self):
@@ -530,6 +530,39 @@ class UnwatchedTest(unittest.TestCase):
         r.device.stream = real
         r.start("t2")  # a new test has a new stream
         self.assertIsNone(r.observer.burst_started("t2", 1))
+
+    def test_a_line_that_breaks_the_backend_watch_aborts_the_next_burst(self):
+        rows = [line("10:00:01.000", "tick")] + fixture("http.txt")[4:]
+        for name, target in (("keep_line", "strata.observe.redact.keep_line"), ("watch.see", None)):
+            with self.subTest(step=name):
+                r = Rig(self)
+                r.start()
+                self.assertIsNone(r.observer.burst_started("t1", 1))
+                patch = (mock.patch(target, side_effect=RuntimeError("malformed")) if target else
+                         mock.patch.object(r.observer.watch, "see", side_effect=RuntimeError("malformed")))
+                with patch:
+                    r.burst(1, rows, now="10:00:05.000")
+                self.assertIn("malformed", " ".join(e["detail"] for e in r.events("strata-error")))
+                self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)  # fails closed, never taps unwatched
+                self.assertEqual(r.observer.burst_started("t1", 3), self.ABORT)
+
+    def test_a_production_line_read_before_a_failed_restart_is_still_seen(self):
+        r = Rig(self)
+        r.start()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+
+        def refuse(command):
+            raise OSError("adb gone")
+
+        r.device.stream = refuse
+        r.device.feeds[-1].pending.extend([line("10:00:01.000", "tick")] + fixture("http.txt")[4:])
+        r.jobs.run()  # the reader reads the lines, then the feed ends: the next read restarts it and fails
+        r.observer.measured("t1", 1, [PID])
+        self.assertEqual(r.observer.boundary("t1", 1), [])  # the batch is carried, nothing seen yet
+        self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)
+        result = r.end("passed")
+        self.assertEqual((result["state"], result["signal"]), ("aborted", "backend"))  # the carried line was read
+        self.assertEqual(result["reason"], "backend changed: prod.example.com")
 
     def test_a_watched_test_is_not_aborted(self):
         r = Rig(self)

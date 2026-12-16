@@ -200,6 +200,13 @@ class ScreenshotTest(Case):
         evidence.boundary(HOME, "home")
         self.assertEqual(evidence.notes, [])
 
+    def test_a_clock_with_a_trailing_dot_is_read_as_the_end_of_that_second_and_noted_once(self):
+        evidence = self.make()
+        self.device.answers[DATE_COMMAND] = "12-16 10:00:00."
+        self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
+        self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
+        self.assertEqual(evidence.notes, ["device clock has whole seconds only"])
+
     def test_a_clock_with_non_ascii_digits_is_not_read(self):
         evidence = self.make(keeper=self.keeper())
         evidence.add_log(log("10:00:06.000", "line"))
