@@ -14,6 +14,13 @@ SYSTEM_TAGS = ("ActivityTaskManager", "ActivityManager", "AndroidRuntime")
 _LINE = re.compile(
     r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(?P<pid>\d+)\s+\d+\s+[VDIWEF]\s+(?P<tag>\S+?)\s*:\s?(?P<msg>.*)$")
 
+# Device paths hold personal names (a file named after a user, a downloaded document): after the
+# app's own folders and the shared storage only the root stays. `/system/...` and `/data/app/...`
+# have no personal data and native frames need them, so they are left alone.
+PATH_MASK = "<path>"
+_APP_PATH = re.compile(
+    r"(?<![\w.~-])(?P<root>/data/user/[0-9]+/[\w.]+/|/data/data/[\w.]+/|/data/user_de/[0-9]+/[\w.]+/|"
+    r"/storage/emulated/[0-9]+/|/sdcard/)[^\s\"'()\[\],;<>]+")
 _COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
 _DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
 _REPLACED_WHOLE = [
@@ -45,9 +52,17 @@ _KEY_THEN_VALUE = re.compile(
     r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))+", re.I)
 
 
+def _mask_path(match):
+    """The root and the mask; a colon or dot that ends the sentence (`: No such file`) stays outside."""
+    rest = match.group(0)[len(match.group("root")):]
+    tail = rest[len(rest.rstrip(":.")):]
+    return match.group("root") + PATH_MASK + tail
+
+
 def redact(text, extra_patterns=()):
     """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
-    out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
+    out = _APP_PATH.sub(_mask_path, text)
+    out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
     out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
     for quoted in _QUOTED_VALUES:
         out = quoted.sub(lambda m: m.group("key") + REDACTED, out)

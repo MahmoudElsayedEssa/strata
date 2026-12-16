@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from strata import engine, ready, rules
+from strata.adb import DeviceTimeout
 from strata.device import AppFacts, DeviceFacts, read_app
 from strata.errors import Refused
 from strata.journal import STOP_MONKEY, Journal
@@ -138,6 +139,39 @@ class RefusalTest(unittest.TestCase):
         with self.assertRaises(Refused):  # not acknowledged
             r.run(backend_class="production")
         self.assertEqual(r.device.log, [])
+
+    def test_an_empty_plan_is_refused_before_the_device_is_touched(self):
+        r = rig(self, tests=[])
+        with self.assertRaises(Refused) as caught:
+            r.run()
+        self.assertIn("no tests", str(caught.exception))
+        self.assertEqual(r.device.log, [])
+        self.assertEqual(r.script.calls, [])
+
+    def test_a_lock_read_that_fails_is_a_refusal(self):
+        for name, error in (("timeout", DeviceTimeout("no answer")), ("ctrl-c", KeyboardInterrupt())):
+            with self.subTest(name):
+                r = rig(self)
+
+                def fail(error=error):
+                    raise error
+                r.device.on(ready.LOCK_COMMAND, fail)
+                with self.assertRaises(Refused) as caught:
+                    r.run()
+                self.assertTrue(str(caught.exception))
+                self.assertEqual(r.device.log, [ready.LOCK_COMMAND])
+                self.assertEqual(r.script.calls, [])
+                self.assertFalse((r.runlog.folder / "events.ndjson").exists() and r.events())
+
+    def test_refused_tests_are_ended_right_after_run_started(self):
+        r = rig(self, tests=make_tests(3, no_tap=(2,)))
+        seen = []
+        r.device.on(engine.BOOT_ID, lambda: seen.append([(e["type"], e.get("test")) for e in r.events()]))
+        run = r.run(backend_class="production", acknowledged=True, skip_refused=True)
+        self.assertEqual(seen[0], [("run-started", None), ("test-ended", "t1"), ("test-ended", "t3")])
+        ended = [e for e in r.events() if e["type"] == "test-ended" and e["test"] == "t1"]
+        self.assertEqual((ended[0]["state"], ended[0]["reason"]), ("notrun", rules.NOT_ALLOWED))
+        self.assertEqual(r.states(run)["t1"], ("notrun", rules.NOT_ALLOWED))
 
     def test_skip_refused_marks_tap_tests_not_run(self):
         r = rig(self, tests=make_tests(3, no_tap=(2,)))
@@ -672,6 +706,47 @@ class LogFailureTest(unittest.TestCase):
         run = r.run()
         self.assertEqual((run["status"], run["exitCode"]), ("completed", 0))
         self.assertIn("run log", [p["key"] for p in run["problems"]])
+
+
+class LateFailureTest(unittest.TestCase):
+    def test_a_strata_error_result_survives_a_failing_log(self):
+        def broken(session, test):
+            raise RuntimeError("engine bug")
+
+        class Interrupting(FailingLog):
+            def emit(self, kind, **fields):
+                if kind == "strata-error":
+                    raise KeyboardInterrupt()
+                self.inner.emit(kind, **fields)
+        for name, make in (("disk full", lambda r: FailingLog(r.runlog, 1)),
+                           ("ctrl-c in the emit", lambda r: Interrupting(r.runlog, 99))):
+            with self.subTest(name):
+                r = rig(self, tests=make_tests(1))
+                r.session.runlog = make(r)
+                run = r.run({"t1": broken})
+                self.assertEqual([t["id"] for t in run["tests"]], ["t1"])
+                self.assertEqual(run["tests"][0]["state"], "error")
+                self.assertIn("engine bug", run["tests"][0]["reason"])
+
+    def test_a_third_stop_while_the_log_is_closed_still_returns_the_summary(self):
+        class Closing(FailingLog):
+            def emit(self, kind, **fields):
+                if kind == "run-ended":
+                    raise KeyboardInterrupt()
+                self.inner.emit(kind, **fields)
+        r = rig(self, tests=make_tests(3))
+        r.session.runlog = Closing(r.runlog, 99)
+        calls = []
+
+        def stop():
+            calls.append(1)
+            return 1 if len(calls) >= 2 else 0  # t1 runs, then a stop request: t2 and t3 are not run
+        r.session.stop = stop
+        run = r.run()
+        self.assertEqual([t["id"] for t in run["tests"]], ["t1", "t2", "t3"])
+        self.assertEqual([t["state"] for t in run["tests"]], ["passed", "notrun", "notrun"])
+        self.assertEqual(run["status"], "stopped")
+
 
 
 class BootIdTest(unittest.TestCase):

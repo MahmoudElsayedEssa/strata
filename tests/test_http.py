@@ -51,6 +51,9 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(endpoint("GET", HOST + "/v1/a/7?x=1"), "GET /v1/a/{id}?x")
         self.assertEqual(endpoint("GET", ""), "GET /")
 
+    def test_a_version_like_segment_becomes_an_id(self):
+        self.assertEqual(endpoint("GET", "/v1.20.300/items"), "GET /{id}/items")
+
     def test_default_failed_is_the_one_the_profile_loader_uses(self):
         self.assertEqual(DEFAULT_FAILED, profile.DEFAULT_FAILED)
 
