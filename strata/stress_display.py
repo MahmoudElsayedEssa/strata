@@ -1,0 +1,172 @@
+"""Display stressors: rotation, large screen, dark mode, font size (FR-ST0, ST1, ST2, ST6, ST7).
+
+Every change goes through the journal; every effect is read back from the app's own window configuration.
+"""
+import re
+from typing import Optional
+
+SETTLE_S = 1.0
+CONFIG_COMMAND = ("dumpsys window windows | grep -A80 'Window{{.* {package}/' "
+                  "| grep -m6 -E 'mFrame=|Configuration|mAttrs'")
+UNREADABLE = "could not read the app's configuration"
+DEFAULT_SHORT_SIDE_PX = 1080  # only when the device facts have no size
+FONT_SCALES = (1.3, 1.5, 2.0)
+ROTATIONS = (90, 180, 270)
+NO_CONFIG = {"fontScale": None, "widthDp": None, "heightDp": None, "orientation": None, "night": None,
+             "rotation": None}
+
+
+def _find(pattern: str, text: str, kind=str):
+    found = re.search(pattern, text)
+    return kind(found.group(1)) if found else None
+
+
+def parse_config(text: str) -> dict:
+    """The app window's configuration from `CONFIG_COMMAND` output; all None when none is found."""
+    found = (re.search(r"mLastReportedConfiguration=\{[^\n]*", text)
+             or re.search(r"Configuration=\{[^\n]*", text))
+    if not found:
+        return dict(NO_CONFIG)
+    line = found.group(0)
+    return {"fontScale": _find(r"=\{(\d+(?:\.\d+)?)\s", line, float),
+            "widthDp": _find(r"\bw(\d+)dp", line, int),
+            "heightDp": _find(r"\bh(\d+)dp", line, int),
+            "orientation": _find(r"\b(land|port)\b", line),
+            "night": re.search(r"(?<![?\w])night\b", line) is not None,
+            "rotation": _find(r"mRotation=ROTATION_(\d+)", line, int)}
+
+
+def _read_config(session) -> dict:
+    return parse_config(session.device.shell(CONFIG_COMMAND.format(package=session.app.package)))
+
+
+def _result(name, label, values, effect, detail="", reopen=False):
+    return {"name": name, "label": label, "values": values, "effect": effect, "detail": detail,
+            "reopen": reopen, "killed": False}
+
+
+def _put_setting(session, namespace: str, name: str, value):
+    """Change one setting through the journal; an unset one is deleted again, never put back as "null"."""
+    original = session.device.shell(f"settings get {namespace} {name}")
+    restore = (f"settings delete {namespace} {name}" if original.strip() == "null"
+               else f"settings put {namespace} {name} {{original}}")
+    return session.journal.change(f"settings {namespace} {name}", read=f"settings get {namespace} {name}",
+                                  apply=f"settings put {namespace} {name} {value}", restore=restore)
+
+
+def _settle(session) -> dict:
+    session.sleep(SETTLE_S)
+    return _read_config(session)
+
+
+def _guarded(name, label, values, run):
+    """Run one stressor; a device problem is a failed result, never an exception (FR-K3)."""
+    try:
+        return run()
+    except Exception as error:  # DeviceTimeout or anything else from the device
+        return _result(name, label, values, "failed", f"{type(error).__name__}: {error}")
+
+
+def _rotation_pick(rng, facts):
+    return {"rotation": rng.choice(ROTATIONS)}
+
+
+def _rotation_apply(session, values):
+    degrees = int(values["rotation"])
+    label = f"rotation {degrees}"
+
+    def run():
+        before = _read_config(session)["rotation"]
+        _put_setting(session, "system", "accelerometer_rotation", 0)
+        _put_setting(session, "system", "user_rotation", degrees // 90)
+        after = _settle(session)["rotation"]
+        if after is None:
+            return _result("rotation", label, {"rotation": degrees}, "failed", UNREADABLE)
+        turned = after != before
+        return _result("rotation", label, {"rotation": degrees}, "applied" if turned else "no-effect",
+                       f"the app is at {after} degrees" if turned else f"the app stayed at {after} degrees")
+    return _guarded("rotation", label, {"rotation": degrees}, run)
+
+
+def _short_side(facts) -> int:
+    size = getattr(facts, "size_override", None) or getattr(facts, "size", None)
+    sides = re.findall(r"\d+", size or "")
+    return min(int(s) for s in sides[:2]) if len(sides) >= 2 else DEFAULT_SHORT_SIDE_PX
+
+
+def _large_pick(rng, facts):
+    return {"density": _short_side(facts) * 160 // 720}  # a window of 720dp on the short side
+
+
+def _large_apply(session, values):
+    density = int(values["density"])
+    label = f"large screen {density} dpi"
+    kept = {"density": density}
+
+    def run():
+        override = getattr(session.facts, "density_override", None)
+        restore = "wm density reset" if override is None else f"wm density {override}"
+        session.journal.change("wm density", read="wm density", apply=f"wm density {density}", restore=restore)
+        width = _settle(session)["widthDp"]
+        if width is None:
+            return _result("large_screen", label, kept, "failed", UNREADABLE)
+        wide = width >= 600
+        return _result("large_screen", label, kept, "applied" if wide else "no-effect", f"the window is {width}dp wide")
+    return _guarded("large_screen", label, kept, run)
+
+
+def _dark_pick(rng, facts):
+    return {"night": "toggle"}
+
+
+def _dark_apply(session, values):
+    wanted = values.get("night", "toggle")
+    label = f"dark mode {wanted}"
+
+    def run():
+        read = session.device.shell("cmd uimode night")
+        word = _find(r"Night mode:\s*(\w+)", read)
+        if word is None:
+            return _result("dark_mode", label, dict(values), "failed", "could not read the night mode")
+        target = ("no" if word == "yes" else "yes") if wanted == "toggle" else wanted
+        kept = {"night": target}
+        session.journal.change("uimode night", read="cmd uimode night", apply=f"cmd uimode night {target}",
+                               restore=f"cmd uimode night {word}")
+        night = _settle(session)["night"]
+        if night is None:
+            return _result("dark_mode", f"dark mode {target}", kept, "failed", UNREADABLE)
+        took = night == (target == "yes")
+        return _result("dark_mode", f"dark mode {target}", kept, "applied" if took else "no-effect",
+                       f"the app reports night {'on' if night else 'off'}")
+    return _guarded("dark_mode", label, dict(values), run)
+
+
+def _font_pick(rng, facts):
+    return {"fontScale": rng.choice(FONT_SCALES)}
+
+
+def _font_apply(session, values):
+    scale = float(values["fontScale"])
+    label = f"font {scale}"
+    kept = {"fontScale": scale}
+
+    def run():
+        _put_setting(session, "system", "font_scale", scale)
+        seen: Optional[float] = _settle(session)["fontScale"]
+        if seen is None:
+            return _result("font_size", label, kept, "failed", UNREADABLE)
+        took = seen == scale
+        return _result("font_size", label, kept, "applied" if took else "no-effect", f"the app reports font {seen}")
+    return _guarded("font_size", label, kept, run)
+
+
+def _stressor(pick, apply, display=False):
+    return {"pick": pick, "apply": apply, "undo": None, "display": display, "kills": False}
+
+
+STRESSORS = {
+    "rotation": _stressor(_rotation_pick, _rotation_apply, display=True),
+    "large_screen": _stressor(_large_pick, _large_apply, display=True),
+    "dark_mode": _stressor(_dark_pick, _dark_apply),
+    "font_size": _stressor(_font_pick, _font_apply),
+}

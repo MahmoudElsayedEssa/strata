@@ -1,0 +1,210 @@
+import random
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from strata import capabilities
+from strata.adb import DeviceTimeout
+from strata.device import AppFacts, DeviceFacts
+from strata.journal import Journal
+from strata.stress_display import CONFIG_COMMAND, SETTLE_S, STRESSORS, parse_config
+from tests.fakes import FakeDevice
+
+FIXTURES = Path(__file__).parent / "fixtures" / "device"
+SHOWN = FIXTURES / "written" / "stress-display"
+CONFIG = CONFIG_COMMAND.format(package="com.etisalat")
+
+
+def shown(name):
+    return (SHOWN / name).read_text(encoding="utf-8")
+
+
+class DisplayTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.device = FakeDevice(answers={CONFIG: shown("portrait.txt")})
+        self.slept = []
+        self.facts = DeviceFacts("S1", api=37, size="1280x2772", density=480)
+        self.session = SimpleNamespace(
+            device=self.device, journal=Journal(self.device, "S1", Path(tmp.name)),
+            app=AppFacts("com.etisalat", "88", 88, True, "com.etisalat/.Main"), facts=self.facts,
+            sleep=self.slept.append, clock=lambda: 0.0)
+
+    def apply(self, name, values):
+        return STRESSORS[name]["apply"](self.session, values)
+
+    def after(self, command, fixture):
+        self.device.on(command, lambda: self.device.answers.__setitem__(CONFIG, shown(fixture)))
+
+    def sent(self, command):
+        return self.device.log.index(command)
+
+
+class ParseTest(DisplayTest):
+    def test_app_configuration_is_read_from_the_recorded_window_dump(self):  # FR-ST2
+        text = (FIXTURES / "xiaomi-25080RABDG-api37" / "largescreen.txt").read_text(encoding="utf-8")
+        self.assertEqual(parse_config(text), {"fontScale": 1.5, "widthDp": 1706, "heightDp": 788,
+                                              "orientation": "land", "night": True, "rotation": 90})
+        self.assertEqual(parse_config(shown("portrait.txt"))["night"], False)
+        self.assertEqual(parse_config(shown("portrait.txt"))["rotation"], 0)
+
+    def test_unreadable_configuration_gives_none_and_a_failed_effect(self):  # FR-ST0
+        none = {"fontScale": None, "widthDp": None, "heightDp": None, "orientation": None, "night": None,
+                "rotation": None}
+        self.assertEqual(parse_config(""), none)
+        self.assertEqual(parse_config("nothing useful here"), none)
+        self.device.answers[CONFIG] = ""
+        result = self.apply("font_size", {"fontScale": 1.3})
+        self.assertEqual(result["effect"], "failed")
+        self.assertIn("could not read the app's configuration", result["detail"])
+
+
+class RotationTest(DisplayTest):
+    def setUp(self):
+        super().setUp()
+        self.device.settings.update({"system accelerometer_rotation": "1", "system user_rotation": "0"})
+
+    def test_rotation_locks_auto_rotate_then_sets_the_rotation_through_the_journal(self):  # FR-ST1, FR-S4
+        self.after("settings put system user_rotation 1", "landscape.txt")
+        result = self.apply("rotation", {"rotation": 90})
+        log = self.device.log
+        for name in ("accelerometer_rotation", "user_rotation"):
+            self.assertLess(self.sent(f"settings get system {name}"),
+                            [i for i, c in enumerate(log) if c.startswith(f"settings put system {name}")][0])
+        self.assertLess(self.sent("settings put system accelerometer_rotation 0"),
+                        self.sent("settings put system user_rotation 1"))
+        self.assertEqual(self.device.settings["system accelerometer_rotation"], "0")
+        self.assertEqual(self.device.settings["system user_rotation"], "1")
+        self.assertEqual({e.key: e.original for e in self.session.journal.pending()},
+                         {"settings system accelerometer_rotation": "1", "settings system user_rotation": "0"})
+        self.assertEqual((result["name"], result["label"], result["values"]), ("rotation", "rotation 90", {"rotation": 90}))
+        self.assertIn(SETTLE_S, self.slept)
+        self.assertEqual(self.session.journal.restore(), [])
+        self.assertEqual(self.device.settings["system accelerometer_rotation"], "1")
+        self.assertEqual(self.device.settings["system user_rotation"], "0")
+
+    def test_rotation_counts_only_when_the_app_turned(self):  # FR-ST0
+        self.after("settings put system user_rotation 3", "landscape.txt")
+        applied = self.apply("rotation", {"rotation": 270})
+        self.assertEqual(applied["effect"], "applied")
+        self.assertIn("settings put system user_rotation 3", self.device.log)
+        self.device.answers[CONFIG] = shown("portrait.txt")
+        locked = self.apply("rotation", {"rotation": 180})  # a portrait-locked screen stays as it is
+        self.assertEqual(locked["effect"], "no-effect")
+        for result in (applied, locked):
+            self.assertEqual(set(result), {"name", "label", "values", "effect", "detail", "reopen", "killed"})
+            self.assertFalse(result["killed"])
+
+    def test_an_unset_setting_is_deleted_again_not_put_back_as_null(self):  # FR-S4
+        del self.device.settings["system user_rotation"]
+        self.apply("rotation", {"rotation": 90})
+        self.assertEqual(self.session.journal.pending()[1].restore, "settings delete system user_rotation")
+
+
+class LargeScreenTest(DisplayTest):
+    def setUp(self):
+        super().setUp()
+        self.device.answers["wm density"] = "Physical density: 480"
+
+    def test_large_screen_density_gives_a_600dp_window(self):  # FR-ST2
+        values = STRESSORS["large_screen"]["pick"](random.Random(1), self.facts)
+        self.assertEqual(values, {"density": 284})  # 1280 * 160 // 720
+        self.facts.size_override = "1080x2400"
+        self.assertEqual(STRESSORS["large_screen"]["pick"](random.Random(1), self.facts), {"density": 240})
+        self.after("wm density 284", "tablet.txt")
+        result = self.apply("large_screen", values)
+        self.assertEqual((result["effect"], result["values"]), ("applied", {"density": 284}))
+        self.assertLess(self.sent("wm density"), self.sent("wm density 284"))
+        self.assertEqual(self.session.journal.pending()[0].restore, "wm density reset")
+        self.session.journal.restore()
+        self.assertIn("wm density reset", self.device.log)
+
+    def test_large_screen_restore_puts_back_an_existing_override(self):  # FR-S4
+        self.facts.density_override = 420
+        self.device.answers["wm density"] = "Physical density: 480\nOverride density: 420"
+        self.apply("large_screen", {"density": 284})
+        self.assertEqual(self.session.journal.pending()[0].restore, "wm density 420")
+        self.session.journal.restore()
+        self.assertIn("wm density 420", self.device.log[-3:])
+        self.assertNotIn("wm density reset", self.device.log)
+
+    def test_large_screen_on_a_window_under_600dp_is_no_effect(self):  # FR-ST0
+        result = self.apply("large_screen", {"density": 284})  # the app keeps its 411dp window
+        self.assertEqual(result["effect"], "no-effect")
+
+
+class DarkAndFontTest(DisplayTest):
+    def test_dark_mode_toggles_and_checks_the_app_configuration(self):  # FR-ST6
+        self.assertEqual(STRESSORS["dark_mode"]["pick"](random.Random(1), self.facts), {"night": "toggle"})
+        self.device.answers["cmd uimode night"] = "Night mode: no"
+        self.after("cmd uimode night yes", "night.txt")
+        result = self.apply("dark_mode", {"night": "toggle"})
+        self.assertIn("cmd uimode night yes", self.device.log)
+        self.assertEqual((result["effect"], result["values"]), ("applied", {"night": "yes"}))
+        self.session.journal.restore()
+        # the other way round: it was on, so it goes off
+        self.device.log.clear()
+        self.device.answers["cmd uimode night"] = "Night mode: yes"
+        self.device.answers[CONFIG] = shown("night.txt")
+        self.after("cmd uimode night no", "portrait.txt")
+        result = self.apply("dark_mode", {"night": "toggle"})
+        self.assertIn("cmd uimode night no", self.device.log)
+        self.assertEqual((result["effect"], result["values"]), ("applied", {"night": "no"}))
+        self.device.before.clear()  # the app keeps reporting night on: the change did not take
+        self.device.answers[CONFIG] = shown("night.txt")
+        self.assertEqual(self.apply("dark_mode", {"night": "no"})["effect"], "no-effect")
+
+    def test_dark_mode_restore_puts_back_the_original_word(self):  # FR-S4
+        self.device.answers["cmd uimode night"] = "Night mode: auto"
+        self.after("cmd uimode night yes", "night.txt")
+        self.apply("dark_mode", {"night": "toggle"})
+        self.assertEqual(self.session.journal.pending()[0].restore, "cmd uimode night auto")
+        self.session.journal.restore()
+        self.assertEqual(self.device.log[-2], "cmd uimode night auto")
+
+    def test_font_scale_is_set_and_checked(self):  # FR-ST7
+        self.device.settings["system font_scale"] = "1.0"
+        self.assertIn(STRESSORS["font_size"]["pick"](random.Random(3), self.facts)["fontScale"], (1.3, 1.5, 2.0))
+        self.after("settings put system font_scale 1.3", "font-1.3.txt")
+        result = self.apply("font_size", {"fontScale": 1.3})
+        self.assertEqual((result["effect"], result["label"]), ("applied", "font 1.3"))
+        self.assertEqual(self.session.journal.pending()[0].original, "1.0")
+        self.assertEqual(self.apply("font_size", {"fontScale": 2.0})["effect"], "no-effect")
+
+
+class ValuesTest(DisplayTest):
+    def test_values_come_from_the_rng_and_are_recorded(self):  # NFR-6, FR-F3
+        for name in STRESSORS:
+            first = STRESSORS[name]["pick"](random.Random(42), self.facts)
+            self.assertEqual(first, STRESSORS[name]["pick"](random.Random(42), self.facts))
+        self.assertIn(STRESSORS["rotation"]["pick"](random.Random(1), self.facts)["rotation"], (90, 180, 270))
+        self.device.settings["system user_rotation"] = "0"
+        result = self.apply("rotation", {"rotation": 270})
+        self.assertEqual(result["values"], {"rotation": 270})
+        self.assertEqual(self.device.settings["system user_rotation"], "3")  # recorded values are used as given
+
+    def test_device_timeout_during_a_stressor_is_failed_not_raised(self):  # FR-K3
+        def fail():
+            raise DeviceTimeout("adb timed out")
+        self.device.on("settings put system font_scale 1.3", fail)
+        result = self.apply("font_size", {"fontScale": 1.3})
+        self.assertEqual(result["effect"], "failed")
+        self.assertIn("adb timed out", result["detail"])
+        self.assertEqual((result["name"], result["values"]), ("font_size", {"fontScale": 1.3}))
+        self.device.on("wm density", fail)
+        self.assertEqual(self.apply("large_screen", {"density": 284})["effect"], "failed")
+
+    def test_names_and_flags_match_the_capabilities_table(self):  # FR-D5
+        known = {s["name"] for s in capabilities.STRESSORS}
+        self.assertEqual(set(STRESSORS), {"rotation", "large_screen", "dark_mode", "font_size"})
+        self.assertLessEqual(set(STRESSORS), known)
+        for name, stressor in STRESSORS.items():
+            self.assertEqual(stressor["display"], name in ("rotation", "large_screen"))
+            self.assertFalse(stressor["kills"])
+            self.assertIsNone(stressor["undo"])
+
+
+if __name__ == "__main__":
+    unittest.main()
