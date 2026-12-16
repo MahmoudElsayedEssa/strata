@@ -357,6 +357,45 @@ class LogStreamRestartTest(unittest.TestCase):
         self.assertTrue(device.made[0].stopped)
         self.assertTrue(device.made[1].stopped)  # begun after `stop()` ran: stopped at once
 
+    def test_a_stop_during_a_restart_that_fails_does_not_raise_or_carry(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+
+        class StoppedThenGone(ScriptedDevice):
+            owner = None
+
+            def stream(self, command):
+                if len(self.made) == 1:
+                    self.owner.stop()
+                    raise OSError("adb gone")
+                return super().stream(command)
+
+        device = StoppedThenGone([SlowReasonStream([a], ["gone"])])
+        stream = make(device)
+        device.owner = stream
+        self.assertEqual(list(stream.lines()), [])  # stopped: nothing to raise, nothing kept
+        self.assertEqual(stream._carry, [])
+        self.assertTrue(device.made[0].stopped)
+
+    def test_a_stream_that_cannot_be_stopped_at_once_is_no_failure(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+
+        class Stubborn(SlowReasonStream):
+            def stop(self):
+                raise RuntimeError("pipe closed")
+
+        class StoppedMidRestart(ScriptedDevice):
+            owner = None
+
+            def stream(self, command):
+                if len(self.made) == 1:
+                    self.owner.stop()
+                return super().stream(command)
+
+        device = StoppedMidRestart([SlowReasonStream([a], ["gone"]), Stubborn([], [None])])
+        stream = make(device)
+        device.owner = stream
+        self.assertEqual(list(stream.lines()), [a])  # the stubborn stream's stop failed: not raised, the line is given
+
     def test_a_restart_that_worked_leaves_nothing_for_stop_to_stop_twice(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
         device = ScriptedDevice([SlowReasonStream([a], ["gone"]), SlowReasonStream([], [None])])

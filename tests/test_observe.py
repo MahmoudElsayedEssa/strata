@@ -668,7 +668,7 @@ class UnwatchedTest(unittest.TestCase):
         with mock.patch.object(detectors.LogScanner, "feed", return_value=[object()]):  # not a detection
             r.burst(1, [line("10:00:01.000", "tick"), line("10:00:02.000", "tock")], now="10:00:05.000")
         details = " ".join(e["detail"] for e in r.events("strata-error"))
-        self.assertIn("AttributeError", details)
+        self.assertIn("TypeError", details)
         self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)
         r.end("aborted")
         r.start("t2")
@@ -691,12 +691,30 @@ class UnwatchedTest(unittest.TestCase):
         with mock.patch.object(detectors.LogScanner, "feed", feed):
             r.burst(1, rows, now="10:00:05.000")
         details = [e["detail"] for e in r.events("strata-error")]
-        self.assertEqual(details.count("log rows: AttributeError"), 1)  # once per drain
+        self.assertEqual(details.count("log rows: TypeError"), 1)  # once per drain
         self.assertFalse([d for d in details if d.startswith("finding")])  # the bad entry did not stay in `found`
         self.assertEqual(r.observer.burst_started("t1", 2),
                          {"abort": "backend changed: prod.example.com", "signal": "backend"})
         result = r.end("aborted")
-        self.assertEqual(result["notes"].count("backend watch failed on a log line: AttributeError"), 1)
+        self.assertEqual(result["notes"].count("log row failed: TypeError"), 1)
+        self.assertFalse([n for n in result["notes"] if n.startswith("backend watch failed")])  # it did not fail
+
+    def test_a_real_detection_of_a_row_survives_a_bad_entry_of_the_same_row(self):
+        crash_found = detectors.Detection("crash", "sig-1", APP_LINE, [APP_LINE], "10:00:01.000", PID, "boom")
+        r = Rig(self)
+        r.start()
+        with mock.patch.object(detectors.LogScanner, "feed", return_value=[crash_found]), \
+                mock.patch.object(HttpTracker, "feed", return_value=[object()]):
+            found = r.burst(1, [line("10:00:01.000", "tick")], now="10:00:05.000")
+        self.assertEqual([f["kind"] for f in found], ["crash"])  # recorded as before
+        self.assertEqual([f["kind"] for f in r.observer.findings.all()], ["crash"])
+        details = [e["detail"] for e in r.events("strata-error")]
+        self.assertEqual(details.count("log rows: TypeError"), 1)  # the bad entry is one strata-error
+        self.assertFalse([d for d in details if d.startswith("finding")])
+        self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)  # and the test stays fail-closed
+        result = r.end("aborted")
+        self.assertFalse([n for n in result["notes"] if n.startswith("backend watch failed")])
+        self.assertIn("log row failed: TypeError", result["notes"])
 
     def test_a_dead_stream_whose_error_cannot_be_printed_still_fails_closed(self):
         class Unprintable(Exception):
@@ -1109,6 +1127,21 @@ class WatcherTest(unittest.TestCase):
         r.observer._test.stream.lines = lambda: (_ for _ in ()).throw(OSError("adb gone"))
         watcher.step()  # the forced path fails to print too
         self.assertIsInstance(watcher.failed, OSError)
+
+    def test_a_burst_that_ends_without_burst_cut_leaves_no_stop_after_stopping(self):
+        for name in ("test ended", "next burst"):
+            with self.subTest(name):
+                r = self.rig()
+                watcher = self.watching(r, started(PIN))
+                self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+                if name == "test ended":
+                    r.end("aborted")  # no `burst_cut`, no boundary: the burst loop returned early
+                else:
+                    r.observer.burst_started("t1", 2)
+                self.assertTrue(watcher.stopping)
+                watcher.step()
+                watcher.step()
+                self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
 
     def test_a_read_that_fails_after_the_burst_is_over_sends_no_stop(self):
         r = self.rig()

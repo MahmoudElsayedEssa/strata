@@ -90,7 +90,7 @@ class _Watcher:
     """Reads the log stream while Monkey runs (FR-S9) and stops Monkey when a blocked screen of the app opens.
 
     It is the only thing that talks to the device during a burst, and it sends nothing but `STOP_MONKEY`: from the
-    first blocked line until the burst ends (`stopping`), once per read. The lines
+    first blocked line until the burst ends (`stopping`), once per step (one read, or no read after a failed one). The lines
     it reads wait in `buffer` until the boundary's drain takes them first, so none is lost, read twice or reordered.
     A line is watched for the app's own package only: another app's activity of the same name is not a blocked screen.
     The first read after the watcher is made is buffer only: the lines already in the stream (the Back press of the last
@@ -98,8 +98,8 @@ class _Watcher:
     judging them would cut a burst that has no Monkey yet. The boundary still scans them. A blocked screen already in
     front when a burst starts is left by the burst loop after `burst_started`, before Monkey (bursts `_leave_blocked`);
     the first read is made by the observer in `burst_started`, before Monkey starts, so every line Monkey causes is judged.
-    A read that raises stops the watcher and is kept in `failed`: the observer then treats the test as it treats a dead
-    log stream (unwatched, and the run blind after the test). When the read fails with a cut set, the watcher stays alive
+    A read that raises is kept in `failed`: the observer then treats the test as it treats a dead log stream (unwatched,
+    and the run blind after the test). With no cut the watcher ends. When the read fails with a cut set, the watcher stays alive
     without reading the stream again and sends `STOP_MONKEY` on every step until the observer sets `stopping`, so a Monkey
     that starts after the failure (the cut was set while the burst loop left the blocked screen) is stopped too: a dead
     stream fails closed within the burst. `abandoned`: the observer gave up waiting for it.
@@ -499,25 +499,29 @@ class Observer:
             found.extend(step("scanner", lambda: t.scanner.feed(row)) or [])
             if own:
                 found.extend(step("http", lambda: t.tracker.feed(row)) or [])
-            if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
+            added = found[mark:]
+            good = [detection for detection in added if isinstance(detection, detectors.Detection)]
+            found[mark:] = good  # a bad entry never stays in `found`; the real detections of the row do
+            if any(detection.kind in CRASH_KINDS for detection in good):
                 t.crash_seen = True
-            for detection in found[mark:]:
+            for detection in good:
                 key = (detection.kind, detection.signature)
                 if key not in self._windowed:  # a repeat of a finding takes no window: the first one is kept
                     self._windowed.add(key)
                     queued.append(detection)
             step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
+            if len(good) != len(added):  # after the row's real detections are kept: the test is still unwatched
+                bad = next(entry for entry in added if not isinstance(entry, detectors.Detection))
+                raise TypeError("not a detection: %s" % type(bad).__name__)
 
         broken = False
         for row in rows:
-            mark = len(found)
             try:  # one row that breaks something outside the steps costs that row only: the rows after it are read
                 read(row)
             except Exception as error:
-                del found[mark:]  # what the row added is not trusted: a bad entry would break the boundary again
                 t.dead = True
                 self._blind = self._blind or final
-                note = "backend watch failed on a log line: %s" % type(error).__name__
+                note = "log row failed: %s" % type(error).__name__
                 if note not in t.notes:
                     t.notes.append(note)
                 if not broken:
