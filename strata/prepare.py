@@ -12,7 +12,7 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from strata import adb, backend, capabilities, detectors, device as device_module, measure, redact, rules
 from strata.adb import DeviceTimeout
