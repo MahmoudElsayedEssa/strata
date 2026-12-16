@@ -27,7 +27,10 @@ def _search(pattern: str, text: str):
 
 
 def parse_gfxinfo(text: str) -> Optional[dict]:
-    """Figures of the first process in `dumpsys gfxinfo`; None when there are no frame counters."""
+    """Figures of the first process section in `dumpsys gfxinfo`; None when there are no frame counters.
+
+    Another process of the package (`pkg:name`) is not read; the Meter follows the main process only.
+    """
     total = _search(r"^\s*Total frames rendered:\s*(\d+)", text)
     janky = _search(r"^\s*Janky frames:\s*(\d+)(?:\s*\(([\d.]+)%\))?", text)
     if not total or not janky:
@@ -93,9 +96,18 @@ def parse_launch_ms(text: str) -> Optional[int]:
     return int(found.group(1)) if found and int(found.group(1)) > 0 else None
 
 
+def _stat_files(pids: Sequence[int]) -> str:
+    return " ".join(f"/proc/{int(pid)}/stat" for pid in pids) or "/dev/null"
+
+
+def start_command(package: str, pids: Sequence[int] = ()) -> str:
+    """The one shell call of a test start (NFR-3): reset the frame counters, read CPU ticks, read total PSS."""
+    return f"dumpsys gfxinfo {package} reset; echo {SEPARATOR}; cat {_stat_files(pids)}; echo {SEPARATOR}; dumpsys meminfo {package}"
+
+
 def boundary_command(package: str, pids: Sequence[int], pss: bool = False) -> str:
     """The one shell call of a burst boundary (NFR-3)."""
-    stat = " ".join(f"/proc/{pid}/stat" for pid in pids) or "/dev/null"
+    stat = _stat_files(pids)
     command = f"dumpsys gfxinfo {package}; echo {SEPARATOR}; cat {stat}; echo {SEPARATOR}; ps -A -o PID,RSS,NAME"
     if pss:
         command += f"; echo {SEPARATOR}; dumpsys meminfo {package}"
@@ -159,13 +171,15 @@ class Meter:
     def __init__(self, device, package: str, clk_tck: int = CLK_TCK):
         self.device = device
         self.package = package
-        self.clk_tck = clk_tck
+        self.clk_tck = clk_tck if clk_tck and clk_tck > 0 else CLK_TCK
         self._reset()
 
     def _reset(self) -> None:
         self._lives = []  # type: List[dict]
         self._current = None  # type: Optional[dict]
         self._ticks = {}  # type: Dict[int, int]
+        self._base = {}  # type: Dict[int, int]
+        self._start_failed = None  # type: Optional[str]
         self._last_pids = set()  # type: set
         self._cpu_lost = False
         self._events = 0
@@ -185,12 +199,21 @@ class Meter:
                 self._why[figure] = f"device call failed: {error}"
             return ""
 
-    def start_test(self) -> None:
-        """New test: reset the frame counters and read total PSS once."""
+    def start_test(self, pids: Sequence[int] = ()) -> None:
+        """New test: in one call reset the frame counters, read the starting CPU ticks of `pids` and total PSS.
+
+        CPU of a test is the ticks a process gained since this reading; a process first seen later counts from 0.
+        """
         self._reset()
         self._ran = True
-        self._ask(f"dumpsys gfxinfo {self.package} reset", ())
-        self._pss_start = parse_meminfo_pss(self._ask(f"dumpsys meminfo {self.package}", ("pssStartMb",)))
+        output = self._ask(start_command(self.package, pids), ("frames", "cpu", "pssStartMb"))
+        if "frames" in self._why:  # the call failed: no reset, no starting reading
+            self._start_failed = self._why["frames"]
+        parts = output.split(SEPARATOR)
+        parts += [""] * (3 - len(parts))
+        self._base = parse_proc_stat(parts[1])
+        self._last_pids = set(self._base)
+        self._pss_start = parse_meminfo_pss(parts[2])
         if self._pss_start is None:
             self._why.setdefault("pssStartMb", "total PSS not found in dumpsys meminfo")
 
@@ -229,6 +252,8 @@ class Meter:
         if (self._last_pids | set(pids)) - set(ticks):
             self._cpu_lost = True
         for pid, value in ticks.items():
+            if value < self._base.get(pid, 0):  # the pid was reused by a new process: count it from 0
+                del self._base[pid]
             self._ticks[pid] = max(value, self._ticks.get(pid, 0))
         self._last_pids = set(ticks)
 
@@ -280,17 +305,19 @@ class Meter:
         for life in lives:
             for ms, n in life["histogram"].items():
                 histogram[ms] = histogram.get(ms, 0) + n
-        for key, percent in _PERCENTILES:
-            out[key] = _percentile(histogram, percent)
+        if all(life["histogram"] for life in lives):  # percentiles of part of the frames would be wrong
+            for key, percent in _PERCENTILES:
+                out[key] = _percentile(histogram, percent)
         for key, _ in _CAUSES:
-            values = [life["causes"][key] for life in lives if life["causes"][key] is not None]
-            out["causes"][key] = sum(values) if values else None
+            values = [life["causes"][key] for life in lives]
+            out["causes"][key] = None if None in values else sum(values)
         return out
 
     def _cpu(self) -> dict:
         if not self._ticks:
             return {"seconds": None, "atLeast": False, "per1kEvents": None}
-        seconds = sum(self._ticks.values()) / self.clk_tck
+        gained = sum(value - self._base.get(pid, 0) for pid, value in self._ticks.items())
+        seconds = gained / self.clk_tck
         per_1k = seconds * 1000 / self._events if self._events > 0 else None
         return {
             "seconds": round(seconds, 2),
@@ -319,9 +346,17 @@ class Meter:
         ):
             if value is None:
                 notes[figure] = self._why.get(figure, "not read")
+        if frames["total"] is not None and frames["p50Ms"] is None:
+            notes["percentiles"] = "a process had no frame histogram, so percentiles are not available"
+        missing = [key for key, value in frames["causes"].items() if value is None]
+        if frames["total"] is not None and missing:
+            notes["causes"] = "not read in every process: " + ", ".join(missing)
         if frames["total"] == 0:
             notes["frames"] = "no frames were rendered, so the janky share is not available"
-        if cpu["seconds"] is not None and cpu["atLeast"]:
+        if self._start_failed:
+            notes["frames"] = f"{self._start_failed}; counters may include frames before the test"
+            notes["cpu"] = f"{self._start_failed}; no starting reading, CPU may include time before the test"
+        elif cpu["seconds"] is not None and cpu["atLeast"]:
             notes["cpu"] = "at least: a process ended during a burst and the rest of its CPU time was lost"
         if None in self._launches:
             notes["launchMs"] = self._why.get("launchMs", "launch time not available")

@@ -140,7 +140,9 @@ class MeterTest(unittest.TestCase):
         device = FakeDevice()
         meter = Meter(device, PACKAGE)
         meter.start_test()
-        self.assertIn(f"dumpsys gfxinfo {PACKAGE} reset", device.log)
+        self.assertEqual(len(device.log), 1)  # the reset, the starting CPU reading and the start PSS share one call (NFR-3)
+        self.assertTrue(device.log[0].startswith(f"dumpsys gfxinfo {PACKAGE} reset; "))
+        self.assertEqual(device.log[0], measure.start_command(PACKAGE, []))
 
     def test_start_test_forgets_the_last_test(self):
         meter, _ = meter_with(([1], joined(gfx_text(1, 100, 1, {10: 100})), False))
@@ -199,6 +201,105 @@ class MeterTest(unittest.TestCase):
         self.assertTrue(cpu["atLeast"])
         self.assertEqual(cpu["per1kEvents"], 30.95)
 
+    def test_cpu_counts_only_what_a_process_adds_during_the_test(self):
+        # FR-M2: /proc/<pid>/stat counts from process start, so the starting reading is taken away
+        start = measure.start_command(PACKAGE, [7])
+        device = FakeDevice(answers={start: joined("", stat_line(7, 4000, 1000), "")})
+        device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined("", stat_line(7, 4200, 1100), ps_text((7, 1000, PACKAGE)))
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7])
+        meter.boundary([7], 100)
+        cpu = meter.summary()["cpu"]
+        self.assertEqual(cpu["seconds"], 3.0)
+        self.assertFalse(cpu["atLeast"])
+        self.assertEqual(cpu["per1kEvents"], 30.0)
+        # the next test on the same process starts from where this one ended
+        device.answers[measure.start_command(PACKAGE, [7])] = joined("", stat_line(7, 4200, 1100), "")
+        device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined("", stat_line(7, 4250, 1150), ps_text((7, 1000, PACKAGE)))
+        meter.start_test([7])
+        meter.boundary([7], 100)
+        self.assertEqual(meter.summary()["cpu"]["seconds"], 1.0)
+
+    def test_a_process_first_seen_after_test_start_counts_from_zero(self):
+        # FR-M2
+        device = FakeDevice(answers={measure.start_command(PACKAGE, [7]): joined("", stat_line(7, 4000, 0), "")})
+        device.answers[measure.boundary_command(PACKAGE, [7, 8], pss=False)] = joined(
+            "", stat_line(7, 4100, 0) + "\n" + stat_line(8, 150, 50), ps_text((7, 1, PACKAGE))
+        )
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7])
+        meter.boundary([7, 8], 100)
+        cpu = meter.summary()["cpu"]
+        self.assertEqual(cpu["seconds"], 3.0)  # 100 ticks of pid 7 after the start, 200 ticks of pid 8 from zero
+        self.assertFalse(cpu["atLeast"])
+
+    def test_a_pid_that_fell_below_its_starting_value_was_reused_and_counts_from_zero(self):
+        device = FakeDevice(answers={measure.start_command(PACKAGE, [7]): joined("", stat_line(7, 4000, 0), "")})
+        device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined("", stat_line(7, 120, 30), "")
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7])
+        meter.boundary([7], 100)
+        self.assertEqual(meter.summary()["cpu"]["seconds"], 1.5)
+
+    def test_a_process_gone_at_the_first_boundary_marks_cpu_at_least(self):
+        device = FakeDevice(answers={measure.start_command(PACKAGE, [7, 8]): joined("", stat_line(7, 10, 0) + "\n" + stat_line(8, 10, 0), "")})
+        device.answers[measure.boundary_command(PACKAGE, [8], pss=False)] = joined("", stat_line(8, 60, 0), "")
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7, 8])
+        meter.boundary([8], 100)
+        cpu = meter.summary()["cpu"]
+        self.assertEqual(cpu["seconds"], 0.5)
+        self.assertTrue(cpu["atLeast"])
+
+    def test_a_failed_start_call_becomes_a_note_on_frames_and_cpu(self):
+        # FR-M1, FR-M2: the reset or the starting reading did not happen, so the figures may include earlier activity
+        device = FakeDevice()
+        device.on(measure.start_command(PACKAGE, [7]), lambda: (_ for _ in ()).throw(TimeoutError("reset refused")))
+        device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined(
+            gfx_text(7, 100, 1, {10: 100}), stat_line(7, 100, 0), ps_text((7, 1000, PACKAGE))
+        )
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7])
+        meter.boundary([7], 100)
+        notes = meter.summary()["notes"]
+        self.assertIn("reset refused", notes["frames"])
+        self.assertIn("reset refused", notes["cpu"])
+        self.assertIn("reset refused", notes["pssStartMb"])
+
+    def test_a_partial_histogram_gives_null_percentiles_and_a_note(self):
+        # schema metrics: null with a note, never percentiles of part of the frames
+        with_histogram = gfx_text(100, 1000, 10, {10: 900, 50: 100})
+        without = gfx_text(200, 400, 3, {})
+        meter, _ = meter_with(([100], joined(with_histogram), False), ([200], joined(without), False))
+        meter.boundary([100], 100)
+        meter.boundary([200], 100)
+        summary = meter.summary()
+        self.assertEqual(summary["frames"]["total"], 1400)
+        for key in ("p50Ms", "p90Ms", "p95Ms", "p99Ms"):
+            self.assertIsNone(summary["frames"][key])
+        self.assertTrue(summary["notes"]["percentiles"])
+
+    def test_a_cause_missing_in_one_process_life_is_null_with_a_note(self):
+        first = gfx_text(100, 1000, 10, {10: 1000}, Slow_UI_thread=4, Missed_Vsync=2)
+        second = gfx_text(200, 400, 3, {10: 400}, Slow_UI_thread=1)
+        meter, _ = meter_with(([100], joined(first), False), ([200], joined(second), False))
+        meter.boundary([100], 100)
+        meter.boundary([200], 100)
+        summary = meter.summary()
+        self.assertEqual(summary["frames"]["causes"]["slowUiThread"], 5)
+        self.assertIsNone(summary["frames"]["causes"]["missedVsync"])
+        self.assertIn("missedVsync", summary["notes"]["causes"])
+
+    def test_a_tick_rate_of_zero_falls_back_to_100(self):
+        meter, _ = meter_with(([31687], joined("", recorded("proc-stat.txt")), False), clk_tck=0)
+        meter.boundary([31687], 1000)
+        self.assertEqual(meter.summary()["cpu"]["seconds"], 108.78)
+
+    def test_pids_in_the_command_are_whole_numbers(self):
+        self.assertIn("cat /proc/12/stat", measure.boundary_command(PACKAGE, ["12"], pss=False))
+        with self.assertRaises(ValueError):
+            measure.boundary_command(PACKAGE, ["1; reboot"], pss=False)
+
     def test_cpu_uses_the_tick_rate_the_caller_gives(self):
         meter, _ = meter_with(([31687], joined("", recorded("proc-stat.txt")), False), clk_tck=1000)
         meter.boundary([31687], 1000)
@@ -227,7 +328,7 @@ class MeterTest(unittest.TestCase):
 
     def test_pss_at_test_start_and_at_a_boundary_that_asks_for_it(self):
         # FR-M3
-        device = FakeDevice(answers={f"dumpsys meminfo {PACKAGE}": recorded("meminfo.txt")})
+        device = FakeDevice(answers={measure.start_command(PACKAGE, []): joined("", "", recorded("meminfo.txt"))})
         meter = Meter(device, PACKAGE)
         meter.start_test()
         device.answers[measure.boundary_command(PACKAGE, [1], pss=True)] = joined("", "", "", recorded("meminfo.txt").replace("563032", "600000"))
