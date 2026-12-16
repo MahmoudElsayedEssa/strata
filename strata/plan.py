@@ -1,4 +1,5 @@
 """Plans: the grid of screens and recipes, plan files, checks, the estimate and the dry run (FR-C2, C3, C8, R8, U6)."""
+import copy
 import difflib
 import json
 import math
@@ -110,11 +111,11 @@ def _read_plan(path: Path):
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise Refused("%s: no plan file there." % path)
-    except (OSError, UnicodeDecodeError) as err:
+    except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
         raise Refused("%s: cannot read the plan (%s)." % (path, err))
     try:
         return json.loads(text)
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
         raise Refused("%s: the plan is not valid JSON (%s)." % (path, err))
 
 
@@ -131,11 +132,14 @@ def _check_keys(data, known, where):
             raise Refused("%s: %s: unknown key.%s" % (where, key, recipes.closest(str(key), known)))
 
 
-def _plan_recipe(raw, where, recipe_folder, plan_folder):
+def _plan_recipe(raw, where, recipe_folder, plan_folder, cache):
     if isinstance(raw, str):
-        if recipes.NAME.fullmatch(raw):
-            return recipes.load_recipe(raw, recipe_folder)
-        return recipes.load_recipe(str(plan_folder / raw), None)
+        if raw not in cache:  # a plan of many tests reads each recipe file once
+            if recipes.NAME.fullmatch(raw):
+                cache[raw] = recipes.load_recipe(raw, recipe_folder)
+            else:
+                cache[raw] = recipes.load_recipe(str(plan_folder / raw), None)
+        return copy.deepcopy(cache[raw])
     if isinstance(raw, dict):
         recipe = recipes.check_recipe(raw, where)
         recipe.setdefault("name", INLINE_NAME)
@@ -143,7 +147,7 @@ def _plan_recipe(raw, where, recipe_folder, plan_folder):
     raise Refused("%s: recipe must be a recipe name or a recipe object." % where)
 
 
-def _plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder, plan_folder):
+def _plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder, plan_folder, cache):
     here = "%s: tests[%d]" % (where, n - 1)
     if not isinstance(raw, dict):
         raise Refused("%s: must be an object." % here)
@@ -152,7 +156,7 @@ def _plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder, plan_fol
         if key not in raw:
             raise Refused("%s: %s: is missing and needed." % (here, key))
     entry = _screen(catalogue, raw["screen"], here)
-    recipe = _plan_recipe(raw["recipe"], here + ": recipe", recipe_folder, plan_folder)
+    recipe = _plan_recipe(raw["recipe"], here + ": recipe", recipe_folder, plan_folder, cache)
     if "maxMinutes" in raw:
         recipe = recipes.check_recipe({**recipe, "maxMinutes": raw["maxMinutes"]}, here)
     events = _events(raw["events"], here) if "events" in raw else recipe["events"]
@@ -178,12 +182,13 @@ def load_plan(name_or_path, profile, catalogue, rng=None, recipe_folder=recipes.
         raise Refused("%s: name: must be a text." % where)
     plan_seed = _seed(data["seed"], where) if "seed" in data else None
     minutes = data.get("maxMinutes")
-    if "maxMinutes" in data and (not recipes.is_number(minutes) or minutes <= 0):
-        raise Refused("%s: maxMinutes: must be a number above 0." % where)
+    if "maxMinutes" in data and not recipes.minutes_ok(minutes):
+        raise Refused("%s: maxMinutes: %s" % (where, recipes.MINUTES_PROBLEM))
     raw_tests = data.get("tests")
     if not isinstance(raw_tests, list) or not raw_tests:
         raise Refused("%s: tests: the plan has no tests." % where)
-    tests = [_plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder, path.parent)
+    cache = {}
+    tests = [_plan_test(n, raw, plan_seed, catalogue, rng, where, recipe_folder, path.parent, cache)
              for n, raw in enumerate(raw_tests, 1)]
     check_tests(tests)
     return {"name": name, "maxMinutes": minutes}, tests

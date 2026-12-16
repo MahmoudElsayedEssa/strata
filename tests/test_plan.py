@@ -3,6 +3,7 @@ import copy
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from strata import plan, recipes
@@ -159,6 +160,8 @@ class PlanFileTest(PlanCase):
             "recipe maxMinutes huge int": dict(base, tests=[dict(good, recipe={"maxMinutes": 10 ** 400})]),
             "events huge int": dict(base, tests=[dict(good, events=10 ** 400)]),
             "events over the limit": dict(base, tests=[dict(good, events=plan.MAX_EVENTS + 1)]),
+            "maxMinutes over a week": dict(base, maxMinutes=recipes.MAX_MINUTES + 1),
+            "test maxMinutes over a week": dict(base, tests=[dict(good, maxMinutes=recipes.MAX_MINUTES + 1)]),
             "seed too big": dict(base, seed=2 ** 53),
             "test seed too big": dict(base, tests=[dict(good, seed=2 ** 53)]),
         }
@@ -167,6 +170,14 @@ class PlanFileTest(PlanCase):
                 self.refused(self.write(data))
         with self.subTest("bad JSON"):
             self.refused(self.write("{nope"))
+        with self.subTest("nested too deep"):
+            self.assertIn("not valid JSON", self.refused(self.write("[" * 100000)))
+        with self.subTest("a NUL in the path"):
+            with self.assertRaises(Refused) as caught:
+                plan.load_plan("a\0b/p.json", self.profile, self.catalogue)
+            self.assertIn("p.json", str(caught.exception))
+        with self.subTest("maxMinutes message states the limit"):
+            self.assertIn("10080", self.refused(self.write(dict(base, maxMinutes=10 ** 400))))
         with self.subTest("missing file"):
             self.assertIn("nothing.json", self.refused(Path(tempfile.gettempdir()) / "strata-no-such" / "nothing.json"))
         with self.subTest("missing plan by name"):
@@ -198,6 +209,16 @@ class PlanFileTest(PlanCase):
         with self.assertRaises(Refused) as caught:
             plan.check_tests(tests + copy.deepcopy(tests))
         self.assertIn("t1", str(caught.exception))
+
+    def test_a_recipe_file_is_read_once_per_plan(self):
+        tests = [{"screen": "Home", "recipe": "taps", "seed": n} for n in range(50)]
+        path = self.write({"schema": "strata/1", "tests": tests})
+        with mock.patch.object(recipes, "_read", wraps=recipes._read) as read:
+            _, loaded = self.load(path)
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(len(loaded), 50)
+        loaded[0]["recipe"]["mix"]["tap"] = -5  # a change in one test must not leak into another
+        self.assertNotEqual(loaded[1]["recipe"]["mix"].get("tap"), -5)
 
     def test_a_relative_recipe_path_in_a_plan_is_read_from_the_plan_folder(self):
         tmp = tempfile.TemporaryDirectory()

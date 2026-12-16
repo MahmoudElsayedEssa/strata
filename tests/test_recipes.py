@@ -101,10 +101,21 @@ class CheckTest(RecipeCase):
             "maxMinutes huge int": {"maxMinutes": 10 ** 400},
             "weight huge int": {"mix": {"tap": 10 ** 400}},
             "chance huge int": {"stressors": {"rotation": 10 ** 400}},
+            "maxMinutes over a week": {"maxMinutes": recipes.MAX_MINUTES + 1},
+            "weight over the cap": {"mix": {"tap": recipes.MAX_WEIGHT + 1}},
+            "weights whose sum overflows": {"mix": {"tap": 1e308, "scroll": 1e308}},
         }
         for label, data in bad.items():
             with self.subTest(label):
                 self.refused(data)
+
+    def test_the_limits_are_stated_and_allowed(self):
+        self.assertIn("10080", self.refused({"maxMinutes": 10 ** 400}))
+        self.assertNotIn("above 0.", self.refused({"maxMinutes": 10 ** 400}))
+        self.assertIn("mix", self.refused({"mix": {"tap": 1e308, "scroll": 1e308}}))
+        ok = recipes.check_recipe({"maxMinutes": recipes.MAX_MINUTES,
+                                   "mix": {"tap": recipes.MAX_WEIGHT, "scroll": recipes.MAX_WEIGHT}}, "r.json")
+        self.assertEqual(ok["maxMinutes"], 10080)
 
     def test_non_finite_numbers_in_a_recipe_file_are_refused(self):
         for text in ("NaN", "Infinity", "-Infinity"):
@@ -160,6 +171,18 @@ class LoadTest(RecipeCase):
         with self.assertRaises(Refused) as caught:
             recipes.load_recipe("some\0folder/x.json", None)
         self.assertIn("x.json", str(caught.exception))
+
+    def test_a_file_nested_too_deep_is_refused_and_listed_under_problems(self):
+        folder = self.folder(deep="[" * 100000, fine={"events": 3})
+        with self.subTest("file"):
+            with self.assertRaises(Refused) as caught:
+                recipes.load_recipe("deep", folder)
+            self.assertIn("not valid JSON", str(caught.exception))
+        with self.subTest("listing"):
+            listing = recipes.list_recipes(folder)
+            self.assertEqual([r["name"] for r in listing["recipes"]], ["fine"])
+            self.assertEqual([p["file"] for p in listing["problems"]], ["deep.json"])
+            self.assertIn("not valid JSON", listing["problems"][0]["error"])
 
     def test_list_recipes_reports_the_files_it_could_not_use(self):
         folder = self.folder(zeta={"events": 3}, alpha={"events": 4}, bad={"burst": 0})
