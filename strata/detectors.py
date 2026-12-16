@@ -28,7 +28,12 @@ _ANR_HEADER = re.compile(r"^ANR in (?P<process>[^\s(]+)(?: \((?P<component>[^)]*
 _STRICT_HEADER = re.compile(r"^StrictMode \w*[Pp]olicy violation")
 _STRICT_CLASS = re.compile(r"(?P<name>[\w.$]+(?:Violation|Exception))\s*$")
 _STRICT_CLASS_LINE = re.compile(r"^(?P<name>[\w.$]*(?:Violation|Exception))\b")
-_HEAP_DUMP = re.compile(r"Dumping (?:the )?heap", re.I)
+_STRICT_MIDDLE = re.compile(r"[\w.$]+Violation")
+_HEAP_DUMP = re.compile(r"^Dumping (?:the )?heap\b", re.I)
+_LEAK_SECTION = re.compile(r"^(?:\d+ )?[A-Z][A-Z ]*[A-Z]$")
+_LEAK_BYTES = re.compile(r"^\d+ bytes? retained\b")
+_LEAK_UNDERLINE = re.compile(r"^│?\s*~+$")
+_LEAK_OBJECT = re.compile(r"^╰→\s*(?P<name>.*?)(?:\s+instance)?$")
 
 
 @dataclass
@@ -51,12 +56,24 @@ def parse_line(line) -> Optional[LogLine]:
     return LogLine(found["time"], int(found["pid"]), int(found["tid"]), found["level"], found["tag"], found["msg"])
 
 
+_DAYS_BEFORE = (0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335)  # a leap year: the log has no year
+YEAR_S = 366 * 86400.0
+
+
 def seconds(time):
+    """Seconds since 1 January of an unknown year. Compare two of them with `elapsed`, not by subtraction."""
     found = _TIME.match(time)
     if not found:
         return 0.0
     month, day, hour, minute, second, fraction = found.groups()
-    return (((int(month) * 31 + int(day)) * 24 + int(hour)) * 60 + int(minute)) * 60 + int(second) + int(fraction) / 10 ** len(fraction)
+    days = _DAYS_BEFORE[min(max(int(month), 1), 12) - 1] + int(day)
+    return ((days * 24 + int(hour)) * 60 + int(minute)) * 60 + int(second) + int(fraction) / 10 ** len(fraction)
+
+
+def elapsed(since, now):
+    """Seconds from one `seconds()` value to a later one; a log that passes 31 December goes on in January."""
+    delta = now - since
+    return delta + YEAR_S if delta < -YEAR_S / 2 else delta
 
 
 class _Open:
@@ -67,7 +84,9 @@ class _Open:
         self.lines = []
         self.component = None
         self.violation = None
-        self.pending_time = None
+        self.application = True
+        self.leak = None
+        self.preamble = None
 
     def add(self, line):
         self.last = seconds(line.time)
@@ -111,6 +130,27 @@ def _native_frame(found):
     return name + (" (%s)" % symbol if symbol else "")
 
 
+class _Leak:
+    def __init__(self, signature, time, lines):
+        self.signature = signature
+        self.time = time
+        self.lines = lines
+
+
+def _leak_frame(lines):
+    """The reference LeakCanary underlines with `~~~` (the likely cause), else the leaking object at `╰→`."""
+    for index, text in enumerate(lines):
+        if _LEAK_UNDERLINE.match(text) and index:
+            reference = re.sub(r"^[│\s↓]+", "", lines[index - 1])
+            if reference:
+                return reference
+    for text in lines:
+        found = _LEAK_OBJECT.match(text)
+        if found:
+            return found["name"]
+    return ""
+
+
 class LogScanner:
     """Feed log lines one at a time; each call returns the detections that just ended.
 
@@ -150,7 +190,7 @@ class LogScanner:
         found = []
         now = seconds(line.time)
         for key, block in list(self._open.items()):
-            if now - block.last > BLOCK_GAP_S:
+            if elapsed(block.last, now) > BLOCK_GAP_S:
                 found += self._close(key)
         return found
 
@@ -246,8 +286,8 @@ class LogScanner:
             found = self._start(key, line)
             block = self._open[key]
             block.add(line)
-            named = _STRICT_CLASS.search(line.msg)
-            block.violation = named["name"] if named else None
+            named = _STRICT_MIDDLE.search(line.msg) or _STRICT_CLASS.search(line.msg)
+            block.violation = named.group(0) if named else None
             return found
         block = self._open.get(key)
         if block:
@@ -270,36 +310,54 @@ class LogScanner:
     def _leakcanary_line(self, line):
         key = ("leak", line.pid)
         message = line.msg.strip()
-        if _HEAP_DUMP.search(message):
-            self.heap_dumped = True
-            self.analysis_running = True
+        if _HEAP_DUMP.match(message):
+            if self._mine(line.pid, message):
+                self.heap_dumped = True
+                self.analysis_running = True
             return []
         if "HEAP ANALYSIS" in message:
             self.analysis_running = False
-            self._open.pop(key, None)
+            found = self._close(key)
             if "RESULT" in message:
                 self._open[key] = _Open(line)
-            return []
+            return found
         block = self._open.get(key)
         if not block:
             return []
         block.last = seconds(line.time)
+        if not message:
+            return []
+        if set(message) <= {"="}:
+            block.preamble = None
+            return self._end_leak(block)
+        if _LEAK_SECTION.match(message):
+            found = self._end_leak(block)
+            block.application = "APPLICATION" in message
+            return found
+        if _LEAK_BYTES.match(message):
+            found = self._end_leak(block)
+            block.preamble = (line.time, message)
+            return found
         if message.startswith("Signature:"):
-            return self._leak_found(block, line, message[len("Signature:"):].strip())
-        if message and not set(message) <= {"="}:
-            block.pending_time = block.pending_time or line.time
-            block.lines.append(message)
+            found = self._end_leak(block)
+            first, block.preamble = block.preamble or (line.time, None), None
+            if block.application:
+                block.leak = _Leak(message[len("Signature:"):].strip(), first[0], [first[1]] if first[1] else [])
+            return found
+        if block.leak:
+            block.leak.lines.append(message)
         return []
 
-    def _leak_found(self, block, line, signature):
-        lines, time = block.lines, block.pending_time or line.time
-        block.lines, block.pending_time = [], None
-        text = "\n".join(lines)
-        if not signature or not self._mine(line.pid, text):
+    def _end_leak(self, block):
+        leak, block.leak = block.leak, None
+        if leak is None or not leak.signature or not self._mine(block.pid, "\n".join(leak.lines)):
             return []
-        names = re.search("(?:%s)[\\w.$]+" % "|".join(re.escape(prefix) for prefix in self.prefixes), text)
-        return [Detection("leak", signature, names.group(0) if names else "", lines[:MAX_STACK], time, line.pid,
+        return [Detection("leak", leak.signature, _leak_frame(leak.lines), leak.lines[:MAX_STACK], leak.time, block.pid,
                           "LeakCanary reported an application leak", approximate=True)]
+
+    def _finish_leak(self, block):
+        found = self._end_leak(block)
+        return found[0] if found else None
 
     _READERS = {
         "AndroidRuntime": _java_crash_line,
@@ -313,6 +371,7 @@ class LogScanner:
         "native-crash": _finish_native_crash,
         "anr": _finish_anr,
         "strictmode": _finish_strictmode,
+        "leak": _finish_leak,
     }
 
 
@@ -350,3 +409,4 @@ class LeakWait:
             self.timed_out = True
             return False
         return True
+

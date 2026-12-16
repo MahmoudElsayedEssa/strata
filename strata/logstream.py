@@ -11,13 +11,17 @@ its generation number is stale and its late lines are ignored.
 import queue
 import re
 import threading
+import time
 from collections import Counter
 
 from strata import redact
-from strata.detectors import BLOCK_GAP_S, parse_line, seconds
+from strata.detectors import BLOCK_GAP_S, elapsed, parse_line, seconds
 
 ANR_KEPT_PREFIXES = ("PID:", "Reason:", "Parent:", "Subject:", "Load:")
 TOMBSTONE_HOLD = 20
+REASON_WAIT_S = 2.0
+REASON_STEP_S = 0.1
+GENERIC_REASON = "the log command ended without an error"
 
 _ANR_HEADER = re.compile(r"^ANR in (?P<process>[^\s(]+)")
 _START_PROC = re.compile(r"^Start proc (?P<pid>\d+):(?P<process>[^/\s]+)/")
@@ -36,9 +40,11 @@ class _Ended:
 class LogStream:
     """`logcat -v threadtime` from a device time on, restarted from the last line when it dies."""
 
-    def __init__(self, device, start_time, spawn=_in_a_daemon_thread):
+    def __init__(self, device, start_time, spawn=_in_a_daemon_thread, sleep=time.sleep, clock=time.monotonic):
         self._device = device
         self._spawn = spawn
+        self._sleep = sleep
+        self._clock = clock
         self._start_time = start_time
         self._queue = queue.Queue()
         self._generation = 0
@@ -60,21 +66,42 @@ class LogStream:
         self._spawn(lambda: self._read(stream, generation))
 
     def _read(self, stream, generation):
+        reason = "the log reader stopped unexpectedly"
         try:
             for line in stream.lines():
                 self._queue.put((generation, line))
-            reason = stream.reason()
+            reason = self._reason_of(stream)
         except Exception as error:
             reason = "reading the log failed: %s" % error
-        self._queue.put((generation, _Ended(reason)))
+        finally:
+            self._queue.put((generation, _Ended(reason)))
+
+    def _reason_of(self, stream):
+        """The real stream answers None until its process is reaped: ask again, a little while, on the reader's thread."""
+        deadline = self._clock() + REASON_WAIT_S
+        reason = stream.reason()
+        while reason is None and not self._stopped and self._clock() < deadline:
+            self._sleep(REASON_STEP_S)
+            reason = stream.reason()
+        return reason
 
     def _restart(self):
-        reason = self._ended.reason
+        reason = self._ended.reason or GENERIC_REASON
         after = self._last_time or self._start_time
-        self.gaps.append({"after": after, "reason": reason or "the log command ended without an error"})
+        if self.gaps and self.gaps[-1]["after"] == after:
+            if self.gaps[-1]["reason"] == GENERIC_REASON and reason != GENERIC_REASON:
+                self.gaps[-1]["reason"] = reason
+        else:
+            self.gaps.append({"after": after, "reason": reason})
         self._ended = None
         self._skip_time, self._skip = self._last_time, Counter(self._given_at_last)
+        old = self._stream
         self._begin(after)
+        if old is not None:
+            try:
+                old.stop()
+            except Exception:
+                pass
 
     def lines(self):
         """The lines that arrived since the last call. Never waits for the device."""
@@ -106,12 +133,11 @@ class LogStream:
         if parsed is None:
             return False
         if self._skip_time is not None:
-            if parsed.time < self._skip_time:
-                return False
+            # `logcat -T` starts at the skip time: only lines at exactly that time can be repeats.
             if parsed.time == self._skip_time and self._skip[line] > 0:
                 self._skip[line] -= 1
                 return False
-            if parsed.time > self._skip_time:
+            if parsed.time != self._skip_time:
                 self._skip_time = None
         if parsed.time != self._last_time:
             self._last_time = parsed.time
@@ -204,7 +230,7 @@ class Keeper:
         window = self._anr
         if window is None or line.pid != window.pid:
             return False
-        if seconds(line.time) - window.last > BLOCK_GAP_S:
+        if elapsed(window.last, seconds(line.time)) > BLOCK_GAP_S:
             self._anr = None
             return False
         window.last = seconds(line.time)
@@ -216,7 +242,7 @@ class Keeper:
         if parsed.msg.startswith("*** ***"):
             self._tombstones[parsed.pid] = _Tombstone(parsed)
         state = self._tombstones.get(parsed.pid)
-        if state is not None and seconds(parsed.time) - state.last > BLOCK_GAP_S:
+        if state is not None and elapsed(state.last, seconds(parsed.time)) > BLOCK_GAP_S:
             del self._tombstones[parsed.pid]
             state = None
         if state is None:

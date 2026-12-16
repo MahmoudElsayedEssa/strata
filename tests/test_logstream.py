@@ -23,6 +23,26 @@ def inline(target):
     target()
 
 
+class Time:
+    """A clock that only moves when something sleeps: no real waiting in tests."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.slept = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.slept += seconds
+
+
+def make(device, time=None, **changes):
+    time = time or Time()
+    return LogStream(device, START, spawn=inline, clock=time.clock, sleep=time.sleep, **changes)
+
+
 def profile(**changes):
     base = {"http_patterns": dict(redact.DEFAULT_HTTP_PATTERNS), "http_tags": list(redact.HTTP_TAGS), "redact_patterns": []}
     base.update(changes)
@@ -32,7 +52,7 @@ def profile(**changes):
 class LogStreamTest(unittest.TestCase):
     def test_stream_starts_from_a_device_timestamp(self):
         device = FakeDevice(streams=[[]])
-        LogStream(device, START, spawn=inline)
+        make(device)
         self.assertEqual(device.log, ["stream logcat -v threadtime -T '12-16 10:00:00.000'"])
 
     def test_dead_stream_restarts_from_the_last_line_and_notes_the_gap(self):
@@ -41,7 +61,7 @@ class LogStreamTest(unittest.TestCase):
         c = log("12-16 10:00:02.000", 101, "App", "three")
         d = log("12-16 10:00:03.000", 100, "App", "four")
         device = FakeDevice(streams=[[a, b, c], [b, c, d]], reasons=["adb exited with code 1: device offline"])
-        stream = LogStream(device, START, spawn=inline)
+        stream = make(device)
         self.assertEqual(list(stream.lines()), [a, b, c, d])
         self.assertEqual(device.log[1], "stream logcat -v threadtime -T '12-16 10:00:02.000'")
         self.assertEqual(stream.gaps, [{"after": "12-16 10:00:02.000", "reason": "adb exited with code 1: device offline"}])
@@ -51,7 +71,7 @@ class LogStreamTest(unittest.TestCase):
         a = log("12-16 10:00:01.000", 100, "App", "one")
         b = log("12-16 10:00:02.000", 100, "App", "two")
         device = FakeDevice(streams=[[a], [a, b]])
-        stream = LogStream(device, START, spawn=inline)
+        stream = make(device)
         self.assertEqual(list(stream.lines()), [a, b])
         self.assertEqual(len(stream.gaps), 1)
         self.assertEqual(stream.gaps[0]["after"], "12-16 10:00:01.000")
@@ -60,7 +80,7 @@ class LogStreamTest(unittest.TestCase):
     def test_a_restart_that_finds_nothing_is_tried_again_at_the_next_read_only(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
         device = FakeDevice(streams=[[a]])
-        stream = LogStream(device, START, spawn=inline)
+        stream = make(device)
         self.assertEqual(list(stream.lines()), [a])
         self.assertEqual(sum(1 for entry in device.log if entry.startswith("stream ")), 2)
         self.assertEqual(list(stream.lines()), [])
@@ -93,7 +113,7 @@ class LogStreamTest(unittest.TestCase):
                 self.log.append("stream " + command)
                 return StuckStream()
 
-        stream = LogStream(StuckDevice(), START)
+        stream = LogStream(StuckDevice(), START, sleep=lambda seconds: None)
         self.addCleanup(release.set)
         self.assertTrue(reached.wait(10))
         self.assertEqual(list(stream.lines()), [first])
@@ -105,10 +125,135 @@ class LogStreamTest(unittest.TestCase):
     def test_after_stop_nothing_more_is_read_or_restarted(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
         device = FakeDevice(streams=[[a], [a]])
-        stream = LogStream(device, START, spawn=inline)
+        stream = make(device)
         stream.stop()
         self.assertEqual(list(stream.lines()), [])
         self.assertEqual(sum(1 for entry in device.log if entry.startswith("stream ")), 1)
+
+
+class SlowReasonStream:
+    """Like the real stream: reason() is None until the process has been reaped, a moment after the output ends."""
+
+    def __init__(self, lines, answers):
+        self._lines = list(lines)
+        self.answers = list(answers)
+        self.asked = 0
+        self.stopped = False
+
+    def lines(self):
+        yield from self._lines
+
+    def alive(self):
+        return False
+
+    def reason(self):
+        self.asked += 1
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+    def stop(self):
+        self.stopped = True
+
+
+class ScriptedDevice(FakeDevice):
+    def __init__(self, streams):
+        super().__init__()
+        self.scripted = list(streams)
+        self.made = []
+
+    def stream(self, command):
+        self.log.append("stream " + command)
+        stream = self.scripted.pop(0) if self.scripted else SlowReasonStream([], [None])
+        self.made.append(stream)
+        return stream
+
+
+class LogStreamRestartTest(unittest.TestCase):
+    def test_the_reader_waits_for_the_reason_the_real_stream_gives_late(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        first = SlowReasonStream([a], [None, None, "adb exited with code 1: device offline"])
+        time = Time()
+        device = ScriptedDevice([first, SlowReasonStream([a], ["x"])])
+        stream = make(device, time)
+        self.assertEqual(list(stream.lines()), [a])
+        self.assertEqual(stream.gaps, [{"after": "12-16 10:00:01.000", "reason": "adb exited with code 1: device offline"}])
+        self.assertGreater(time.slept, 0)
+        self.assertLess(time.slept, 1.0)
+
+    def test_the_wait_for_a_reason_is_bounded_and_the_gap_is_still_recorded(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        time = Time()
+        device = ScriptedDevice([SlowReasonStream([a], [None]), SlowReasonStream([a], ["x"])])
+        stream = make(device, time)
+        self.assertEqual(list(stream.lines()), [a])
+        self.assertEqual(len(stream.gaps), 1)
+        self.assertTrue(stream.gaps[0]["reason"])
+        self.assertGreaterEqual(time.slept, 2.0)
+        self.assertLess(time.slept, 2.5)
+
+    def test_a_reader_that_dies_for_any_reason_still_reports_the_end(self):
+        class Boom(BaseException):
+            pass
+
+        class Dying:
+            def lines(self):
+                raise Boom()
+                yield
+
+            def stop(self):
+                pass
+
+        def guarded(target):
+            try:
+                target()
+            except Boom:
+                pass
+
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        device = ScriptedDevice([Dying(), SlowReasonStream([a], [None])])
+        time = Time()
+        stream = LogStream(device, START, spawn=guarded, sleep=time.sleep, clock=time.clock)
+        self.assertEqual(list(stream.lines()), [a])
+        self.assertEqual(len(stream.gaps), 1)
+
+    def test_a_restart_over_new_year_does_not_drop_the_lines_after_midnight(self):
+        a = log("12-31 23:59:59.000", 100, "App", "one")
+        b = log("12-31 23:59:59.000", 101, "App", "two")
+        c = log("01-01 00:00:00.000", 100, "App", "three")
+        d = log("01-01 00:00:01.000", 100, "App", "four")
+        device = FakeDevice(streams=[[a, b], [a, b, c], [c, d]])
+        stream = make(device)
+        self.assertEqual(list(stream.lines()), [a, b, c])
+        self.assertEqual(device.log[1], "stream logcat -v threadtime -T '12-31 23:59:59.000'")
+        self.assertEqual(list(stream.lines()), [d])
+        self.assertEqual(device.log[2], "stream logcat -v threadtime -T '01-01 00:00:00.000'")
+
+    def test_the_skip_ends_at_the_first_line_with_another_time(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        b = log("12-16 10:00:02.000", 100, "App", "two")
+        device = FakeDevice(streams=[[a], [b, a]])
+        stream = make(device)
+        self.assertEqual(list(stream.lines()), [a, b, a])
+
+    def test_the_old_stream_is_stopped_when_it_is_replaced(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        device = ScriptedDevice([SlowReasonStream([a], ["gone"]), SlowReasonStream([], [None])])
+        stream = make(device)
+        stream.lines()
+        self.assertTrue(device.made[0].stopped)
+        self.assertFalse(device.made[1].stopped)
+
+    def test_gaps_after_the_same_line_are_one_gap(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        device = FakeDevice(streams=[[a]], reasons=["adb exited with code 1: device offline"])
+        stream = make(device)
+        for _ in range(4):
+            stream.lines()
+        self.assertEqual(stream.gaps, [{"after": "12-16 10:00:01.000", "reason": "adb exited with code 1: device offline"}])
+        b = log("12-16 10:00:09.000", 100, "App", "two")
+        device.streams.append([b])
+        stream.lines()
+        stream.lines()
+        self.assertEqual([gap["after"] for gap in stream.gaps], ["12-16 10:00:01.000", "12-16 10:00:09.000"])
 
 
 class KeeperTest(unittest.TestCase):
@@ -154,6 +299,15 @@ class KeeperTest(unittest.TestCase):
         stray = log(time, 4444, "ActivityManager", "PID: 99", "E")
         self.assertEqual([keeper.store(line) for line in (header, pid_line, reason)], [header, pid_line, reason])
         self.assertIsNone(keeper.store(stray))
+
+    def test_the_anr_window_works_across_new_year(self):
+        keeper = self.keeper()
+        header = log("12-31 23:59:59.900", 900, "ActivityManager", "ANR in com.etisalat", "E")
+        pid_line = log("01-01 00:00:00.500", 900, "ActivityManager", "PID: 31687", "E")
+        late = log("01-01 00:00:05.000", 900, "ActivityManager", "Parent: system", "E")
+        self.assertEqual(keeper.store(header), header)
+        self.assertEqual(keeper.store(pid_line), pid_line)
+        self.assertIsNone(keeper.store(late))
 
     def test_anr_of_another_package_is_not_kept(self):
         keeper = self.keeper()

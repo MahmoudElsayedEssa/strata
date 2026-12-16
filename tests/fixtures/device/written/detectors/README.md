@@ -8,4 +8,4 @@ These files were written from the documented format of each log source (`logcat 
 | `native-crash.txt` | `DEBUG` (tombstone) | `*** *** ***` header, `Build fingerprint`, `pid: ... >>> com.etisalat <<<`, `signal 11 (SIGSEGV)`, `backtrace:` with a system library frame first and the app's library second |
 | `anr.txt` | `ActivityManager` | `ANR in com.etisalat (...)`, `PID:`, `Reason:`, `Parent:`, `Load:`, CPU lines (one of them for another app) |
 | `strictmode.txt` | `StrictMode` | one disk-read violation with its frames, then an unrelated line |
-| `leakcanary.txt` | `LeakCanary` 2.x text | `Dumping heap`, `HEAP ANALYSIS RESULT`, `1 APPLICATION LEAKS`, a trace, `Signature: <hex>`; the 3.0-alpha format is unverified (spec item 8) |
+| `leakcanary.txt` | `LeakCanary` 2.x text | `Dumping the heap because ...`, `HEAP ANALYSIS RESULT`, `1 APPLICATION LEAKS`, then the leak in LeakCanary's own order: `<n> bytes retained by leaking objects`, `Signature: <hex>`, the trace (`┬───` to `╰→`, with `~~~` under the likely cause); then `1 LIBRARY LEAKS` with a second leak that must not be reported; the 3.0-alpha format is unverified (spec item 8) |
