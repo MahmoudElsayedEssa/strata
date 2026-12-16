@@ -1,4 +1,5 @@
 import random
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,7 @@ class DisplayTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
         self.device = FakeDevice(answers={CONFIG: shown("portrait.txt")})
         self.slept = []
         self.facts = DeviceFacts("S1", api=37, size="1280x2772", density=480)
@@ -98,9 +100,39 @@ class RotationTest(DisplayTest):
             self.assertFalse(result["killed"])
 
     def test_an_unset_setting_is_deleted_again_not_put_back_as_null(self):  # FR-S4
-        del self.device.settings["system user_rotation"]
+        class Deleting(FakeDevice):
+            def shell(self, command, timeout=30):
+                found = re.fullmatch(r"settings delete (\w+) (\S+)", command)
+                if found:
+                    self.log.append(command)
+                    self.settings.pop(f"{found.group(1)} {found.group(2)}", None)
+                    return ""
+                return super().shell(command, timeout)
+        device = Deleting(settings={"system accelerometer_rotation": "1"}, answers={CONFIG: shown("portrait.txt")})
+        self.session.device = device
+        self.session.journal = Journal(device, "S1", self.folder)
         self.apply("rotation", {"rotation": 90})
         self.assertEqual(self.session.journal.pending()[1].restore, "settings delete system user_rotation")
+        self.assertEqual(device.settings["system user_rotation"], "1")
+        self.assertEqual(self.session.journal.restore(), [])
+        self.assertNotIn("system user_rotation", device.settings)
+        self.assertEqual(device.settings["system accelerometer_rotation"], "1")
+
+    def test_a_rotation_that_cannot_be_read_before_is_failed_never_applied(self):  # FR-ST0
+        self.device.answers[CONFIG] = ""
+        self.device.on("settings put system user_rotation 1",
+                       lambda: self.device.answers.__setitem__(CONFIG, shown("portrait.txt")))
+        result = self.apply("rotation", {"rotation": 90})
+        self.assertEqual(result["effect"], "failed")
+        self.assertIn("could not read the app's configuration", result["detail"])
+
+    def test_a_replayed_rotation_outside_90_180_270_is_failed_before_any_device_change(self):  # FR-F3
+        for bad in (360, 45, 0, "x", None):
+            self.device.log.clear()
+            result = self.apply("rotation", {"rotation": bad})
+            self.assertEqual(result["effect"], "failed", bad)
+            self.assertEqual(self.device.log, [], bad)
+        self.assertEqual(self.session.journal.pending(), [])
 
 
 class LargeScreenTest(DisplayTest):
@@ -163,6 +195,28 @@ class DarkAndFontTest(DisplayTest):
         self.assertEqual(self.session.journal.pending()[0].restore, "cmd uimode night auto")
         self.session.journal.restore()
         self.assertEqual(self.device.log[-2], "cmd uimode night auto")
+
+    def test_a_replayed_night_word_other_than_toggle_yes_no_is_failed_before_any_command(self):  # FR-F3
+        self.device.answers["cmd uimode night"] = "Night mode: no"
+        for bad in ("auto; reboot", "custom", "", "YES", None):
+            self.device.log.clear()
+            result = self.apply("dark_mode", {"night": bad})
+            self.assertEqual(result["effect"], "failed", bad)
+            self.assertEqual(self.device.log, [], bad)
+        self.assertEqual(self.session.journal.pending(), [])
+        self.device.answers[CONFIG] = shown("night.txt")  # the allowed words still work
+        self.assertEqual(self.apply("dark_mode", {"night": "no"})["effect"], "no-effect")
+
+    def test_a_replayed_font_scale_or_density_out_of_range_is_failed_before_any_device_change(self):  # FR-F3
+        for bad in (0, -1.0, 99, "big", None, float("nan"), float("inf")):
+            self.device.log.clear()
+            self.assertEqual(self.apply("font_size", {"fontScale": bad})["effect"], "failed", bad)
+            self.assertEqual(self.device.log, [], bad)
+        for bad in (0, -5, 5, 5000, "dense", None):
+            self.device.log.clear()
+            self.assertEqual(self.apply("large_screen", {"density": bad})["effect"], "failed", bad)
+            self.assertEqual(self.device.log, [], bad)
+        self.assertEqual(self.session.journal.pending(), [])
 
     def test_font_scale_is_set_and_checked(self):  # FR-ST7
         self.device.settings["system font_scale"] = "1.0"
