@@ -93,10 +93,29 @@ class CheckTest(RecipeCase):
             "mix key": {"mix": {"kick": 1}},
             "negative weight": {"mix": {"tap": -1}},
             "events bool": {"events": True},
+            "maxMinutes NaN": {"maxMinutes": float("nan")},
+            "maxMinutes Infinity": {"maxMinutes": float("inf")},
+            "weight NaN": {"mix": {"tap": float("nan")}},
+            "weight Infinity": {"mix": {"tap": float("inf")}},
         }
         for label, data in bad.items():
             with self.subTest(label):
                 self.refused(data)
+
+    def test_non_finite_numbers_in_a_recipe_file_are_refused(self):
+        for text in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(text):
+                folder = self.folder(r='{"maxMinutes": %s}' % text)
+                with self.assertRaises(Refused) as caught:
+                    recipes.load_recipe(str(folder / "r.json"), None)
+                self.assertIn("maxMinutes", str(caught.exception))
+
+    def test_a_name_with_a_trailing_newline_is_not_a_name(self):
+        self.assertIsNone(recipes.NAME.fullmatch("taps\n"))
+        self.assertIsNotNone(recipes.NAME.fullmatch("taps"))
+        folder = self.folder(taps={"events": 5})
+        with self.assertRaises(Refused):
+            recipes.load_recipe("taps\n", folder)
 
     def test_a_no_tap_recipe_with_tap_weights_is_refused(self):
         self.refused({"noTap": True, "mix": {"scroll": 5, "tap": 1}})

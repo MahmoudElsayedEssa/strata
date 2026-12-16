@@ -69,9 +69,11 @@ class GridTest(PlanCase):
         same = plan.grid(self.catalogue, ["Home", "MyUsage"], ["taps"], seed=0, rng=given)
         self.assertEqual([t["seed"] for t in same], [0, 0])
         self.assertEqual(given.calls, 0)
-        for seed in (-1, True, "3"):
+        for seed in (-1, True, "3", 2 ** 53):
             with self.subTest(seed), self.assertRaises(Refused):
                 plan.grid(self.catalogue, ["Home"], ["taps"], seed=seed)
+        top = plan.grid(self.catalogue, ["Home"], ["taps"], seed=2 ** 53 - 1)
+        self.assertEqual(top[0]["seed"], plan.MAX_SEED)
 
     def test_unknown_screen_or_recipe_is_refused_naming_it(self):
         with self.assertRaises(Refused) as caught:
@@ -141,6 +143,12 @@ class PlanFileTest(PlanCase):
             "bad inline recipe": dict(base, tests=[dict(good, recipe={"burst": 0})]),
             "maxMinutes": dict(base, maxMinutes=0),
             "not an object": [1],
+            "no schema": {"tests": [good]},
+            "maxMinutes NaN": dict(base, maxMinutes=float("nan")),
+            "maxMinutes Infinity": dict(base, maxMinutes=float("inf")),
+            "test maxMinutes Infinity": dict(base, tests=[dict(good, maxMinutes=float("inf"))]),
+            "seed too big": dict(base, seed=2 ** 53),
+            "test seed too big": dict(base, tests=[dict(good, seed=2 ** 53)]),
         }
         for label, data in bad.items():
             with self.subTest(label):
@@ -161,6 +169,7 @@ class PlanFileTest(PlanCase):
             "seed text": lambda t: t.update(seed="1"),
             "seed bool": lambda t: t.update(seed=True),
             "seed negative": lambda t: t.update(seed=-1),
+            "seed too big": lambda t: t.update(seed=2 ** 53),
             "screen text": lambda t: t.update(screen="Home"),
             "recipe text": lambda t: t.update(recipe="taps"),
             "events 0": lambda t: t.update(events=0),
@@ -176,6 +185,20 @@ class PlanFileTest(PlanCase):
         with self.assertRaises(Refused) as caught:
             plan.check_tests(tests + copy.deepcopy(tests))
         self.assertIn("t1", str(caught.exception))
+
+    def test_a_relative_recipe_path_in_a_plan_is_read_from_the_plan_folder(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        (folder / "mine").mkdir()
+        slow = folder / "mine" / "slow.json"
+        slow.write_text(json.dumps({"throttleMs": 900}), encoding="utf-8")
+        for label, reference in (("relative", "mine/slow.json"), ("absolute", str(slow))):
+            with self.subTest(label):
+                (folder / "plan.json").write_text(json.dumps({"schema": "strata/1", "tests": [
+                    {"screen": "Home", "recipe": reference, "seed": 1}]}), encoding="utf-8")
+                _, tests = self.load(folder / "plan.json")
+                self.assertEqual((tests[0]["recipe"]["name"], tests[0]["recipe"]["throttleMs"]), ("slow", 900))
 
     def test_a_saved_plan_loads_back_to_the_same_tests(self):
         header, tests = self.load(PLANS / "two-tests.json")
@@ -246,6 +269,23 @@ class DryRunTest(PlanCase):
         self.assertIn("bigtext", report["captureNotes"][0])
         self.assertEqual(report["refused"], [])
         self.assertEqual(report["skipped"], [])
+
+    def test_dry_run_with_captures_off_says_reduced_evidence(self):
+        tests = plan.grid(self.catalogue, ["Home"], ["bigtext"], seed=1)
+        report = plan.dry_run(tests, "test", False, [], captures_off=True)
+        self.assertEqual(len(report["captureNotes"]), 1)
+        self.assertIn("--no-captures", report["captureNotes"][0])
+        self.assertNotIn("takes a capture at every burst", report["captureNotes"][0])
+        default = plan.dry_run(tests, "test", False, [])
+        self.assertIn("takes a capture at every burst", default["captureNotes"][0])
+
+    def test_dry_run_takes_a_recipe_without_a_name(self):
+        tests = plan.grid(self.catalogue, ["Home"], ["sweep", "taps"], seed=1)
+        for t in tests:
+            del t["recipe"]["name"]
+        report = plan.dry_run(tests, "production", True, [])
+        self.assertEqual(report["tests"][0]["recipe"], "custom")
+        self.assertEqual(report["refused"][0]["recipe"], "custom")
 
     def test_a_production_backend_without_the_flag_is_refused_like_a_run(self):
         tests = plan.grid(self.catalogue, ["Home"], ["sweep"], seed=1)
