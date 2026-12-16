@@ -1,0 +1,16 @@
+{
+  "name": "largescreen",
+  "description": "Taps while the display size changes to a large screen and back.",
+  "noTap": false,
+  "events": 600,
+  "burst": 60,
+  "throttleMs": 250,
+  "mix": {
+    "tap": 60,
+    "scroll": 35,
+    "back": 5
+  },
+  "stressors": {
+    "large_screen": 0.5
+  }
+}

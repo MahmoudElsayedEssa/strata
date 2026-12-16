@@ -1,0 +1,17 @@
+{
+  "name": "rotate",
+  "description": "Taps with rotation and large-screen switches.",
+  "noTap": false,
+  "events": 600,
+  "burst": 60,
+  "throttleMs": 250,
+  "mix": {
+    "tap": 60,
+    "scroll": 35,
+    "back": 5
+  },
+  "stressors": {
+    "rotation": 0.5,
+    "large_screen": 0.3
+  }
+}

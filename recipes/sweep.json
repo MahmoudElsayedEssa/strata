@@ -1,0 +1,23 @@
+{
+  "name": "sweep",
+  "description": "Opens and scrolls each screen, then applies every stressor once.",
+  "noTap": true,
+  "events": 120,
+  "burst": 20,
+  "throttleMs": 600,
+  "mix": {
+    "scroll": 85,
+    "back": 15
+  },
+  "stressors": {
+    "rotation": 1,
+    "large_screen": 1,
+    "process_death": 1,
+    "background": 1,
+    "dark_mode": 1,
+    "font_size": 1,
+    "offline": 1,
+    "permission_revoke": 1
+  },
+  "stressorOrder": "each"
+}

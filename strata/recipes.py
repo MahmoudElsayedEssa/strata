@@ -1,0 +1,146 @@
+"""Recipes: the built-in files, the checks on a recipe and its digest (FR-C8, FR-I7, FR-R8, FR-R5)."""
+import difflib
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Optional
+
+from strata import stress_app, stress_display
+from strata.errors import Refused
+
+RECIPES = Path(__file__).resolve().parent.parent / "recipes"
+BUILT_IN = ("taps", "fast", "restore", "offline", "rotate", "largescreen", "bigtext", "chaos", "sweep")
+MIX_KEYS = ("tap", "doubleTap", "longPress", "scroll", "fling", "pinch", "back", "text")
+MAX_BURST = 500
+KEYS = ("name", "description", "noTap", "events", "burst", "throttleMs", "mix", "stressors", "stressorOrder",
+        "stay", "markerEvery", "maxMinutes", "capturesEveryBurst")
+NO_TAP_MIX = ("scroll", "back")
+NAME = re.compile(r"^[a-z0-9_-]+$")
+DEFAULTS = {"noTap": False, "events": 1000, "burst": 100, "throttleMs": 250, "markerEvery": 10,
+            "stressorOrder": "random"}
+
+
+def _fail(where, key, problem):
+    raise Refused("%s: %s: %s" % (where, key, problem))
+
+
+def closest(key, known):
+    near = difflib.get_close_matches(key, known, n=1, cutoff=0.6)
+    return ' Did you mean "%s"?' % near[0] if near else " Known: %s." % ", ".join(known)
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _whole(data, where, key, low, high):
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        _fail(where, key, "must be a whole number from %d to %d." % (low, high))
+    return value
+
+
+def _mix(value, where):
+    if not isinstance(value, dict):
+        _fail(where, "mix", "must be an object of weights.")
+    for key, weight in value.items():
+        if key not in MIX_KEYS:
+            _fail(where, "mix." + str(key), "unknown kind of event." + closest(str(key), MIX_KEYS))
+        if not _number(weight) or weight < 0:
+            _fail(where, "mix." + key, "must be a weight of 0 or more.")
+    return dict(value)
+
+
+def _stressors(value, where):
+    if not isinstance(value, dict):
+        _fail(where, "stressors", "must be an object of chances.")
+    known = sorted({**stress_display.STRESSORS, **stress_app.STRESSORS})
+    for name, chance in value.items():
+        if name not in known:
+            _fail(where, "stressors." + str(name),
+                  "Strata cannot apply this stressor." + closest(str(name), known))
+        if not _number(chance) or not 0 <= chance <= 1:
+            _fail(where, "stressors." + name, "a chance must be a number from 0 to 1.")
+    return dict(value)
+
+
+def _choice(data, where, key, options):
+    if data[key] not in options:
+        _fail(where, key, "must be %s." % " or ".join('"%s"' % o for o in options))
+
+
+def check_recipe(data, where) -> dict:
+    """The recipe with its defaults filled, or a refusal naming `where` and the key."""
+    if not isinstance(data, dict):
+        raise Refused("%s: a recipe must be a JSON object." % where)
+    for key in data:
+        if key not in KEYS:
+            _fail(where, key, "unknown key." + closest(str(key), KEYS))
+    recipe = {**DEFAULTS, "mix": {}, "stressors": {}, **data}
+    if "name" in data and not (isinstance(data["name"], str) and data["name"]):
+        _fail(where, "name", "must be a text.")
+    if "description" in data and not isinstance(data["description"], str):
+        _fail(where, "description", "must be a text.")
+    for key in ("noTap", "capturesEveryBurst"):
+        if key in recipe and not isinstance(recipe[key], bool):
+            _fail(where, key, "must be true or false.")
+    _whole(recipe, where, "events", 1, 1000000)
+    _whole(recipe, where, "burst", 1, MAX_BURST)
+    _whole(recipe, where, "throttleMs", 0, 10000)
+    _whole(recipe, where, "markerEvery", 1, 1000000)
+    recipe["mix"] = _mix(recipe["mix"], where)
+    recipe["stressors"] = _stressors(recipe["stressors"], where)
+    _choice(recipe, where, "stressorOrder", ("random", "each"))
+    if "stay" in recipe:
+        _choice(recipe, where, "stay", ("stay", "roam"))
+    if "maxMinutes" in recipe and (not _number(recipe["maxMinutes"]) or recipe["maxMinutes"] <= 0):
+        _fail(where, "maxMinutes", "must be a number above 0.")
+    taps = sorted(k for k, weight in recipe["mix"].items() if weight and k not in NO_TAP_MIX)
+    if recipe["noTap"] and taps:
+        _fail(where, "mix", "a recipe with noTap true may only weigh %s; remove %s."
+              % (" and ".join(NO_TAP_MIX), ", ".join(taps)))
+    return recipe
+
+
+def _read(path: Path) -> dict:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise Refused("%s: no recipe file there. Built-in recipes: %s." % (path, ", ".join(BUILT_IN)))
+    except (OSError, UnicodeDecodeError) as err:
+        raise Refused("%s: cannot read the recipe (%s)." % (path, err))
+    try:
+        data = json.loads(text)
+    except ValueError as err:
+        raise Refused("%s: the recipe is not valid JSON (%s)." % (path, err))
+    return check_recipe(data, str(path))
+
+
+def load_recipe(name_or_path, folder=RECIPES) -> dict:
+    """A name like `taps` is `<folder>/taps.json`; anything else is a path."""
+    text = str(name_or_path)
+    if folder is not None and NAME.match(text):
+        path = Path(folder) / (text + ".json")
+    else:
+        path = Path(text)
+    recipe = _read(path)
+    recipe.setdefault("name", path.stem)
+    return recipe
+
+
+def list_recipes(folder=RECIPES) -> dict:
+    found, problems = [], []
+    for path in sorted(Path(folder).glob("*.json")):
+        try:
+            found.append(load_recipe(str(path), None))
+        except Refused as err:
+            problems.append({"file": path.name, "error": str(err)})
+    return {"recipes": sorted(found, key=lambda r: r["name"]), "problems": problems}
+
+
+def digest(recipe: dict) -> str:
+    """16 hex characters over the recipe's content; the description does not count."""
+    content = {k: v for k, v in recipe.items() if k != "description"}
+    text = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]

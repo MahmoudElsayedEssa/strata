@@ -1,0 +1,10 @@
+{
+  "schema": "strata/1",
+  "name": "checkout",
+  "seed": 7,
+  "maxMinutes": 30,
+  "tests": [
+    {"screen": "MyUsage", "recipe": "taps", "events": 300},
+    {"screen": "PayBill", "recipe": {"name": "gentle", "events": 50, "burst": 25, "mix": {"scroll": 1}}, "seed": 99, "maxMinutes": 5}
+  ]
+}
