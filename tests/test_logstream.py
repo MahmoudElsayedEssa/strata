@@ -2,6 +2,8 @@ import threading
 import unittest
 from pathlib import Path
 
+from collections import Counter
+
 from strata import redact
 from strata.logstream import Keeper, LogStream
 from tests.fakes import FakeDevice
@@ -395,6 +397,7 @@ class LogStreamRestartTest(unittest.TestCase):
         stream = make(device)
         device.owner = stream
         self.assertEqual(list(stream.lines()), [a])  # the stubborn stream's stop failed: not raised, the line is given
+        self.assertEqual(stream._old_streams, [])
 
     def test_a_restart_that_worked_leaves_nothing_for_stop_to_stop_twice(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
@@ -416,6 +419,45 @@ class LogStreamRestartTest(unittest.TestCase):
         stream.lines()
         stream.lines()
         self.assertEqual([gap["after"] for gap in stream.gaps], ["12-16 10:00:01.000", "12-16 10:00:09.000"])
+
+    def test_a_stream_can_start_where_another_stopped_without_repeats(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        b = log("12-16 10:00:01.000", 100, "App", "two")
+        c = log("12-16 10:00:01.000", 100, "App", "three")
+        d = log("12-16 10:00:02.000", 100, "App", "four")
+        first = make(FakeDevice(streams=[[a, b]]))
+        self.assertEqual(list(first.lines()), [a, b])
+        position = first.position()
+        self.assertEqual(position, ("12-16 10:00:01.000", Counter([a, b])))
+        device = FakeDevice(streams=[[a, b, c, d]])
+        time = Time()
+        second = LogStream(device, position[0], spawn=inline, clock=time.clock, sleep=time.sleep, skip=position)
+        self.assertEqual(device.log[0], "stream logcat -v threadtime -T '12-16 10:00:01.000'")  # started where the first stopped
+        self.assertEqual(list(second.lines()), [c, d])  # a and b were given before; c is a third line of that time
+        self.assertEqual(position[1], Counter([a, b]))  # the skip is copied: the first stream's counts are not used up
+
+    def test_position_is_none_before_any_line(self):
+        stream = make(FakeDevice(streams=[[]]))
+        self.assertIsNone(stream.position())
+
+    def test_position_is_the_last_time_and_a_copy_of_what_was_given_then(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        b = log("12-16 10:00:02.000", 100, "App", "two")
+        stream = make(FakeDevice(streams=[[a, b]]))
+        stream.lines()
+        time, counts = stream.position()
+        self.assertEqual((time, counts), ("12-16 10:00:02.000", Counter([b])))
+        counts[b] += 5
+        self.assertEqual(stream.position()[1], Counter([b]))
+
+    def test_a_stream_that_resumed_and_read_nothing_keeps_the_position_it_resumed_from(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        position = ("12-16 10:00:01.000", Counter([a]))
+        time = Time()
+        stream = LogStream(FakeDevice(streams=[[a]]), position[0], spawn=inline, clock=time.clock, sleep=time.sleep,
+                           skip=position)
+        self.assertEqual(list(stream.lines()), [])
+        self.assertEqual(stream.position(), position)  # a third test that sees no line still starts where the first stopped
 
 
 class KeeperTest(unittest.TestCase):

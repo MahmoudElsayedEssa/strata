@@ -716,6 +716,20 @@ class UnwatchedTest(unittest.TestCase):
         self.assertFalse([n for n in result["notes"] if n.startswith("backend watch failed")])
         self.assertIn("log row failed: TypeError", result["notes"])
 
+    def test_a_result_that_cannot_be_read_keeps_the_real_detections_of_its_row(self):
+        crash_found = detectors.Detection("crash", "sig-1", APP_LINE, [APP_LINE], "10:00:01.000", PID, "boom")
+        r = Rig(self)
+        r.start()
+        with mock.patch.object(detectors.LogScanner, "feed", return_value=[crash_found, object()]), \
+                mock.patch.object(HttpTracker, "feed", return_value=5):  # true, and not a list
+            found = r.burst(1, [line("10:00:01.000", "tick")], now="10:00:05.000")
+        self.assertEqual([f["kind"] for f in found], ["crash"])
+        self.assertIn(("crash", "sig-1"), r.observer._windowed)  # the real detection got its bookkeeping too
+        details = [e["detail"] for e in r.events("strata-error")]
+        self.assertEqual(details.count("log rows: TypeError"), 1)
+        self.assertFalse([d for d in details if d.startswith("finding")])  # the bad entry did not stay in `found`
+        self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)  # the test stays fail-closed
+
     def test_a_dead_stream_whose_error_cannot_be_printed_still_fails_closed(self):
         class Unprintable(Exception):
             def __str__(self):
@@ -800,6 +814,284 @@ class UnwatchedTest(unittest.TestCase):
         r.end()
         r.start("t2")
         self.assertIsNone(r.observer.burst_started("t2", 1))
+
+
+class GapTest(unittest.TestCase):
+    """7z22: the next test's log starts where the last one stopped; what was logged in between is read, backend first."""
+
+    FIRST = line("10:00:01.000", "tick")
+    TICK = line("10:00:06.000", "later tick")
+    STOP = {"abort": "backend changed: prod.example.com", "signal": "backend"}
+
+    @staticmethod
+    def prod(time="10:00:03.000", pid=PID):
+        return line(time, "--> POST https://prod.example.com/api/pay", "okhttp.OkHttpClient", pid=pid, level="D")
+
+    def first_test(self, r):
+        r.start()
+        r.burst(1, [self.FIRST], now="10:00:02.000")
+        return r.end()
+
+    def second_test(self, r, gap, before_burst=True):
+        """t2 starts at 10:00:05.000; `gap` is what its stream gives. With `before_burst` the stream has them at once."""
+        r.at("10:00:05.000")
+        r.start("t2")
+        if before_burst:
+            r.device.feeds[-1].pending.extend(gap)
+            r.jobs.run()
+
+    def streams(self, r):
+        return [entry for entry in r.device.log if entry.startswith("stream ")]
+
+    def test_lines_between_two_tests_reach_the_backend_watch(self):
+        for name, before_burst in (("read at the first burst_started", True), ("read at the first boundary", False)):
+            with self.subTest(name):
+                r = Rig(self)
+                self.first_test(r)
+                self.second_test(r, [self.FIRST, self.prod()], before_burst)
+                self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:01.000'")
+                if before_burst:
+                    self.assertEqual(r.observer.burst_started("t2", 1), self.STOP)
+                else:
+                    self.assertIsNone(r.observer.burst_started("t2", 1))  # nothing read yet: as at any burst
+                    r.device.feeds[-1].pending.extend([self.FIRST, self.prod()])
+                    r.jobs.run()
+                    r.observer.measured("t2", 1, [PID])
+                    self.assertEqual([a["kind"] for a in r.observer.boundary("t2", 1)], ["backend"])
+                    self.assertEqual(r.observer.burst_started("t2", 2), self.STOP)
+                self.assertEqual(r.end("aborted", signal="backend")["signal"], "backend")
+
+    def test_a_gap_line_of_a_process_started_in_the_gap_is_still_the_apps_own(self):
+        r = Rig(self)
+        self.first_test(r)
+        start = line("10:00:02.500", "Start proc 4242:com.etisalat/u0a234 for activity {com.etisalat/.Main}",
+                     "ActivityManager", pid=900)
+        self.second_test(r, [start, self.prod("10:00:03.000", pid=4242)])
+        self.assertEqual(r.observer.burst_started("t2", 1), self.STOP)
+
+    def test_a_gap_line_of_the_apps_old_process_is_still_the_apps_own(self):
+        r = Rig(self)
+        self.first_test(r)  # t1 saw PID at its boundary: the new test's keeper has not seen any process yet
+        self.second_test(r, [self.prod("10:00:03.000", pid=PID)])
+        self.assertEqual(r.observer.burst_started("t2", 1), self.STOP)
+
+    def test_lines_between_two_tests_are_not_findings_of_the_next_test(self):
+        gap = crash("10:00:03.000") + [line("10:00:03.500", "gap tick")]
+        with self.subTest("read at the first burst_started"):
+            r = Rig(self)
+            self.first_test(r)
+            self.second_test(r, gap)
+            self.assertIsNone(r.observer.burst_started("t2", 1))
+            found = r.burst(1, [self.TICK], now="10:00:07.000", test_id="t2")
+            self.assertEqual(found, [])
+        with self.subTest("read at the first boundary"):
+            r = Rig(self)
+            self.first_test(r)
+            self.second_test(r, gap, before_burst=False)
+            found = r.burst(1, gap + [self.TICK], now="10:00:07.000", test_id="t2")
+            self.assertEqual(found, [])
+        result = r.end()
+        self.assertEqual(result["findingIds"], [])
+        self.assertEqual(result["state"], "passed")
+        self.assertEqual(r.observer.findings.all(), [])
+
+    def test_a_crash_after_the_next_tests_start_is_still_its_finding(self):
+        r = Rig(self)
+        self.first_test(r)
+        self.second_test(r, [crash("10:00:03.000")[0], line("10:00:03.100", "gap")])  # a gap line that is not a crash
+        r.observer.burst_started("t2", 1)
+        found = r.burst(1, crash("10:00:06.000") + [line("10:00:12.000", "tick")], now="10:00:13.000", test_id="t2")
+        self.assertEqual([f["kind"] for f in found], ["crash"])
+
+    def test_the_gap_ends_at_the_first_line_at_or_after_the_start(self):
+        r = Rig(self)
+        self.first_test(r)
+        self.second_test(r, [line("10:00:04.999", "gap"), line("10:00:05.000", "at the start")])
+        r.observer.burst_started("t2", 1)
+        self.assertEqual(r.observer._test.last_time, "12-16 10:00:04.999")  # that read stops at the line of the test itself
+        self.assertEqual(r.observer._test.gap_until, "12-16 10:00:05.000")
+        r.observer.boundary("t2", 1)
+        self.assertIsNone(r.observer._test.gap_until)
+        self.assertEqual(r.observer._test.last_time, "12-16 10:00:05.000")
+
+    def test_an_unparsed_row_in_the_gap_is_skipped(self):
+        r = Rig(self)
+        self.first_test(r)
+        self.second_test(r, ["--------- beginning of main", line("10:00:03.000", "gap")])
+        self.assertIsNone(r.observer.burst_started("t2", 1))
+        self.assertEqual(r.observer._test.gap_until, "12-16 10:00:05.000")  # still no line at or after the start
+        self.assertEqual(r.observer._test.last_time, "12-16 10:00:03.000")
+
+    def test_no_resume_after_a_dead_test(self):
+        for name in ("a step of the backend watch failed", "the stream stopped"):
+            with self.subTest(name):
+                r = Rig(self)
+                r.start()
+                if name.startswith("a step"):
+                    with mock.patch.object(r.observer.watch, "see", side_effect=RuntimeError("boom")):
+                        r.burst(1, [self.FIRST], now="10:00:02.000")
+                else:
+                    r.observer.burst_started("t1", 1)
+                    r.observer._stream_stopped(r.observer._test, OSError("gone"), False)
+                self.assertTrue(r.observer._test.dead)
+                r.end("aborted")
+                self.second_test(r, [], before_burst=False)
+                self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:05.000'")  # as before
+                self.assertIsNone(getattr(r.observer._test, "gap_until", None))
+
+    def test_a_resume_later_than_the_start_is_dropped(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:06.000", "tick")], now="10:00:07.000")
+        r.end()
+        r.at("10:00:05.000")  # the device clock went back between the tests
+        r.start("t2")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:05.000'")
+        self.assertIsNone(r.observer._test.gap_until)
+
+    def test_a_resume_is_dropped_across_the_year_change(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, ["12-31 23:59:59.000 %5d %5d I App: tick" % (PID, PID)], now="23:59:59.500")
+        r.end()
+        r.device.answers[DATE_COMMAND] = "01-01 00:00:02.000000000"
+        r.start("t2")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '01-01 00:00:02.000'")
+        self.assertIsNone(r.observer._test.gap_until)
+
+    def test_a_resume_is_never_used_across_a_year_change_in_either_direction(self):
+        for last, start in (("01-02", "11-30"), ("02-20", "12-17"), ("01-05", "10-01"), ("12-30", "01-02")):
+            with self.subTest(last=last, start=start):
+                r = Rig(self)
+                r.start()
+                r.burst(1, ["%s 10:00:06.000 %5d %5d I App: tick" % (last, PID, PID)], now="10:00:07.000")
+                r.end()
+                r.device.answers[DATE_COMMAND] = "%s 10:00:08.000000000" % start
+                r.start("t2")
+                self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '%s 10:00:08.000'" % start)
+                self.assertIsNone(r.observer._test.gap_until)
+
+    def test_a_resume_at_the_start_or_the_day_before_is_used(self):
+        for last, start in (("12-16 10:00:05.000", "12-16 10:00:05"), ("12-15 23:59:58.000", "12-16 00:00:01"),
+                            ("12-31 23:59:58.000", "12-31 23:59:59")):
+            with self.subTest(last=last, start=start):
+                r = Rig(self)
+                r.start()
+                r.burst(1, ["%s %5d %5d I App: tick" % (last, PID, PID)], now="10:00:07.000")
+                r.end()
+                r.device.answers[DATE_COMMAND] = "%s.000000000" % start if "." not in start else start
+                r.start("t2")
+                self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '%s'" % last)
+                self.assertIsNotNone(r.observer._test.gap_until)
+
+    def test_a_final_drain_that_failed_hands_nothing_on(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [self.FIRST], now="10:00:02.000")
+        with mock.patch.object(r.observer, "_buffered", side_effect=RuntimeError("boom")):
+            r.end()
+        r.at("10:00:05.000")
+        r.start("t2")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:05.000'")
+        self.assertIsNone(r.observer._test.gap_until)
+
+    def test_rows_still_held_back_hand_nothing_on(self):
+        r = Rig(self)
+        self.first_test(r)
+        self.second_test(r, [line("10:00:05.500", "own")])
+        r.observer.burst_started("t2", 1)  # the row of t2 itself is kept back in `held`
+        self.assertTrue(r.observer._test.held)
+        r.observer._test.drained = True  # even a test that says it drained must not hand on rows it never read
+        r.observer._drop_test()
+        r.at("10:00:09.000")
+        r.start("t3")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:09.000'")
+
+    def test_the_carried_pids_are_the_apps_only_during_the_gap(self):
+        r = Rig(self)
+        self.first_test(r)
+        self.second_test(r, [self.FIRST])
+        self.assertIsNone(r.observer.burst_started("t2", 1))
+        self.assertNotIn(PID, r.observer._test.keeper.pids)  # never in the test's own keeper
+        r.device.feeds[-1].pending.extend([line("10:00:06.000", "tick"), self.prod("10:00:07.000")])
+        r.jobs.run()
+        self.assertEqual(r.observer.boundary("t2", 1), [])  # no `measured`: PID is not the app's now
+        self.assertIsNone(r.observer._test.gap_until)
+        self.assertEqual(r.observer._test.gap_pids, set())
+
+    def test_a_process_started_in_the_gap_stays_out_of_the_tests_keeper(self):
+        r = Rig(self)
+        self.first_test(r)
+        start = line("10:00:02.500", "Start proc 4242:com.etisalat/u0a234 for activity {com.etisalat/.Main}",
+                     "ActivityManager", pid=900)
+        self.second_test(r, [start])
+        r.observer.burst_started("t2", 1)
+        self.assertNotIn(4242, r.observer._test.keeper.pids)
+
+    def test_a_clock_without_fractions_leaves_its_whole_second_in_the_gap(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.device.answers[DATE_COMMAND] = "12-16 10:00:05"
+        r.start("t2")
+        r.device.feeds[-1].pending.extend([self.prod("10:00:05.400")])
+        r.jobs.run()
+        self.assertEqual(r.observer.burst_started("t2", 1), self.STOP)  # in the second the clock could not tell apart
+        self.assertEqual(r.observer._test.gap_until, "12-16 10:00:05.000")
+
+    def test_a_resume_is_kept_for_the_test_after_one_that_had_no_clock(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.device.answers[DATE_COMMAND] = ""
+        r.start("t2")  # no stream at all
+        r.end("aborted")
+        r.at("10:00:09.000")
+        r.start("t3")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:01.000'")
+
+    def test_a_resume_is_kept_when_the_stream_cannot_be_made(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.at("10:00:05.000")
+        with mock.patch("strata.observe.LogStream", side_effect=OSError("adb gone")):
+            with self.assertRaises(OSError):
+                r.observer.test_started(dict(r.test, id="t2"), r.runlog.test_folder("t2"))
+        r.start("t3")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:01.000'")
+
+    def test_the_resume_is_used_up_by_the_next_test(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.at("10:00:05.000")
+        r.start("t2")  # resumes from t1
+        r.observer.burst_started("t2", 1)
+        r.device.feeds[-1].pending.append(self.TICK)
+        r.jobs.run()
+        r.observer.measured("t2", 1, [PID])
+        r.observer.boundary("t2", 1)
+        r.end()
+        r.at("10:00:09.000")
+        r.start("t3")  # resumes from the last line t2 read, not from t1's
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:06.000'")
+
+    def test_a_test_that_read_nothing_hands_on_the_position_it_started_from(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.at("10:00:05.000")
+        r.start("t2")  # no line at all
+        r.end()
+        r.at("10:00:09.000")
+        r.start("t3")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:01.000'")
+
+    def test_the_kept_leak_stream_hands_on_its_position(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [LeakWaitTest.DUMP], now="10:00:02.000")  # the analysis is still running: t1's stream is kept
+        r.end()
+        r.at("10:00:05.000")
+        r.start("t2")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:01.000'")
+        self.assertEqual(r.observer._test.gap_until, "12-16 10:00:05.000")
 
 
 class DeathTest(unittest.TestCase):
@@ -998,6 +1290,47 @@ def started(cls, package=PACKAGE, time="10:00:01.000"):
 
 def displayed(cls, package=PACKAGE, time="10:00:01.500"):
     return line(time, "Displayed %s/%s for user 0: +1s52ms" % (package, cls), "ActivityTaskManager", 2259)
+
+
+class GapWatcherTest(unittest.TestCase):
+    """7z22 with a burst watcher: the lines the first `burst_started` read and kept back still reach the boundary."""
+
+    def test_the_lines_kept_back_by_the_gap_read_reach_the_boundary_before_the_watchers(self):
+        r = Rig(self, profile_=profile(blocked_screens=[PIN]))
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.end()
+        r.at("10:00:05.000")
+        r.start("t2")
+        seen = []
+        r.observer._test.evidence.add_log = seen.append
+        gap, own, later = line("10:00:03.000", "gap"), line("10:00:05.500", "own"), line("10:00:06.000", "later")
+        r.device.feeds[-1].pending.extend([gap, own])
+        r.jobs.run()
+        self.assertIsNone(r.observer.burst_started("t2", 1))  # reads the gap line, keeps `own` back, starts the watcher
+        self.assertEqual(seen, [])
+        watcher = r.jobs.watched[-1]
+        r.device.feeds[-1].pending.append(later)
+        r.jobs.run()
+        watcher.step()
+        r.observer.burst_cut("t2", 1)
+        r.observer.measured("t2", 1, [PID])
+        r.observer.boundary("t2", 1)
+        self.assertEqual(seen, [own, later])  # in order, the gap line never evidence
+        self.assertIsNone(r.observer._test.gap_until)
+
+    def test_a_production_line_in_the_gap_stops_the_test_before_its_watcher_starts(self):
+        r = Rig(self, profile_=profile(blocked_screens=[PIN]))
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.end()
+        r.at("10:00:05.000")
+        r.start("t2")
+        made = len(r.jobs.watched)
+        r.device.feeds[-1].pending.append(GapTest.prod())
+        r.jobs.run()
+        self.assertEqual(r.observer.burst_started("t2", 1), GapTest.STOP)
+        self.assertEqual(len(r.jobs.watched), made)  # none for t2
 
 
 class WatcherTest(unittest.TestCase):
