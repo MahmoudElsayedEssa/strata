@@ -16,14 +16,22 @@ ENVIRONMENT = (
 )
 
 
+# Null is an answer here, not "unknown": no emulator snapshot was loaded (docs/schema.md `start`).
+NULL_IS_A_VALUE = (("start", "snapshot"),)
+
+
 def replay_command(target, run_id, until_first=False):
     """`strata replay <F-NNNN|tN> --run <runId> [--until-first]`; step 7 parses it."""
     return "strata replay %s --run %s%s" % (target, run_id, " --until-first" if until_first else "")
 
 
 def _lookup(manifest, section, key):
+    """(value, known): known when the key is there and not null (a manifest writes null for unknown)."""
     value = (manifest or {}).get(section)
-    return value.get(key) if isinstance(value, dict) else None, isinstance(value, dict) and key in value
+    found = value.get(key) if isinstance(value, dict) else None
+    if (section, key) in NULL_IS_A_VALUE:
+        return found, isinstance(value, dict) and key in value
+    return found, found is not None
 
 
 def replay_class(recorded, current, lists_changed=()):
@@ -32,20 +40,25 @@ def replay_class(recorded, current, lists_changed=()):
     `recorded` is the manifest; `current` has the same sections for the device and app now. `lists_changed` is
     a list of sentences, one per change made to the event lists (for example rescaled to another screen size);
     any of them makes the replay `best-effort`. Without that, a difference in the environment gives
-    `same-input` (the lists are sent unchanged) and none gives `same-input-env`. A field the other side does not
-    know is not a difference.
+    `same-input` (the lists are sent unchanged) and none gives `same-input-env`. A key missing or null on either
+    side was not compared: it is listed as `<section>.<key> not compared` and the class is at most `same-input`.
     """
     differs = list(lists_changed or ())
     changes = []
     for section, key in ENVIRONMENT:
         before, known_before = _lookup(recorded, section, key)
         now, known_now = _lookup(current, section, key)
-        if known_before and known_now and before != now:
+        if not (known_before and known_now):
+            changes.append("%s.%s not compared" % (section, key))
+        elif before != now:
             changes.append("%s.%s: %s -> %s" % (section, key, before, now))
     screen_before = ((recorded or {}).get("start") or {}).get("screen") or {}
     screen_now = ((current or {}).get("start") or {}).get("screen") or {}
-    if "id" in screen_before and "id" in screen_now and screen_before["id"] != screen_now["id"]:
-        changes.append("start.screen.id: %s -> %s" % (screen_before["id"], screen_now["id"]))
+    id_before, id_now = screen_before.get("id"), screen_now.get("id")
+    if id_before is None or id_now is None:
+        changes.append("start.screen.id not compared")
+    elif id_before != id_now:
+        changes.append("start.screen.id: %s -> %s" % (id_before, id_now))
     if differs:
         return "best-effort", differs + changes
     if changes:
@@ -67,36 +80,54 @@ class Findings:
         """Record one detection; the same kind and signature again only raises the count (FR-F1).
 
         `event` is the position in the test (FR-I2), `after` the stressor applied just before, `evidence` the
-        `{capture, log}` of the first occurrence (later ones keep the first).
+        evidence of the first occurrence (every key kept; later ones keep the first). The signature and the frame
+        are redacted before they group and before they are stored. A repeat also moves `last`.
+
+        Take evidence (`capture_for`, the UI dump) only when `is_new(finding["id"])`: a repeat would overwrite the
+        first picture or write one nothing refers to.
         """
-        key = (detection.kind, detection.signature)
+        signature = redact(detection.signature, self._patterns)
+        key = (detection.kind, signature)
+        position = {"test": test, "burst": burst, "event": event, "time": detection.time}
         finding = self._by_key.get(key)
         if finding is not None:
             finding["count"] += 1
             if test not in finding["tests"]:
                 finding["tests"].append(test)
+            finding["last"] = position
             return finding
         identifier = "F-%04d" % self._next
         self._next += 1
         finding = {
             "id": identifier,
             "kind": detection.kind,
-            "signature": detection.signature,
-            "frame": detection.frame,
+            "signature": signature,
+            "frame": redact(detection.frame, self._patterns),
             "stack": [redact(line, self._patterns) for line in detection.stack],
             "count": 1,
             "tests": [test],
             "first": {"test": test, "burst": burst, "event": event, "after": after,
                       "approximate": bool(detection.approximate), "time": detection.time},
+            "last": dict(position),
             "history": {"state": "new"},
-            "evidence": {"capture": None, "log": []},
+            "evidence": {"capture": None, "log": [], "logOmitted": 0},
             "replay": {"command": replay_command(identifier, self.run_id, until_first=True),
                        "class": "same-input-env", "differs": [], "reproduced": {"times": 0, "of": 0}},
         }
         if evidence:
-            finding["evidence"].update({k: evidence[k] for k in ("capture", "log") if k in evidence})
+            finding["evidence"].update(evidence)
         self._by_key[key] = finding
         self._order.append(finding)
+        return finding
+
+    def is_new(self, identifier):
+        """True while the finding was seen once: call it right after `add`, before the next detection."""
+        return self._need(identifier)["count"] == 1
+
+    def _need(self, identifier):
+        finding = self.get(identifier)
+        if finding is None:
+            raise KeyError("no finding %s" % identifier)
         return finding
 
     def get(self, identifier):
@@ -107,7 +138,7 @@ class Findings:
 
     def set_evidence(self, identifier, capture=None, log=None, **more):
         """Complete a finding's evidence later (the log window ends 5 s after it)."""
-        finding = self.get(identifier)
+        finding = self._need(identifier)
         if capture is not None:
             finding["evidence"]["capture"] = capture
         if log is not None:
@@ -117,5 +148,5 @@ class Findings:
 
     def set_replay(self, identifier, cls, differs, times, of):
         """What a replay showed: its class, what differed, and how often the finding came back."""
-        replay = self.get(identifier)["replay"]
+        replay = self._need(identifier)["replay"]
         replay.update({"class": cls, "differs": list(differs), "reproduced": {"times": times, "of": of}})
