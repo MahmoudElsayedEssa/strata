@@ -251,6 +251,30 @@ class HttpTagTest(unittest.TestCase):
         lines = [request("https://stg.etisalat.eg/a"), ANALYTICS + "--> GET https://tracker.unlisted.example.test/c"]
         self.assertEqual(classify(lines, self.profile).cls, "unknown")
 
+    def test_a_redirect_to_a_production_host_stops_the_watch(self):
+        watch = BackendWatch(classify([request("https://stg.etisalat.eg/a")], self.profile), self.profile)
+        self.assertEqual(watch.cls, "test")
+        self.assertIsNone(watch.see(request("https://stg.etisalat.eg/login")))
+        self.assertEqual(watch.see(response("https://mab.etisalat.com.eg/Saytar/rest/x")), "stop")
+        self.assertEqual(watch.cls, "production")
+        self.assertEqual(watch.trigger, ("mab.etisalat.com.eg", "production"))
+
+    def test_a_production_host_under_an_analytics_tag_stops_the_watch(self):
+        watch = BackendWatch(classify([request("https://stg.etisalat.eg/a")], self.profile), self.profile)
+        self.assertEqual(watch.see(ANALYTICS + "<-- 200 OK https://mab.etisalat.com.eg/x (5ms)"), "stop")
+        self.assertEqual(watch.cls, "production")
+
+    def test_an_unlisted_host_in_a_non_http_line_is_said_in_the_note(self):
+        said = "An unlisted host was seen in a log line that is not an HTTP client line; it still counts."
+        stray = ANALYTICS + "--> GET https://tracker.unlisted.example.test/c"
+        backend = classify([request("https://stg.etisalat.eg/a"), stray], self.profile)
+        self.assertEqual(backend.cls, "unknown")
+        self.assertIn(said, backend.note)
+        self.assertIn("not seen", backend.note)
+        self.assertNotIn(said, classify([request("https://stg.etisalat.eg/a")], self.profile).note)
+        self.assertNotIn(said, classify([request("https://tracker.unlisted.example.test/c"), stray], self.profile).note)
+        self.assertIn(said, classify([ANALYTICS + "--> GET https://mab.etisalat.com.eg/x"], self.profile).note)
+
     def test_a_test_host_from_a_non_http_tag_next_to_an_http_one_adds_no_evidence(self):
         lines = [request("https://stg.etisalat.eg/a"), ANALYTICS + "--> GET https://stg2.etisalat.eg/c"]
         self.profile["hosts"]["test"] = ["stg.etisalat.eg", "stg2.etisalat.eg"]
