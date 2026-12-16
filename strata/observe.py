@@ -49,6 +49,7 @@ CLOCK_UNREADABLE = "log not read for this test: device clock unreadable"
 UNWATCHED = "log not readable: the backend cannot be watched"
 WATCH_STEP_S = 0.2   # the watcher reads the log stream this often while Monkey runs
 WATCH_JOIN_S = 2.0   # `burst_cut` waits this long for the watcher to stop
+WATCH_TAKE_S = 0.5   # the boundary waits this long for a watcher's buffer; a watcher stuck in a read never gives it
 KILLING_STRESSORS = ("process_death", "permission_revoke")
 CRASH_KINDS = ("crash", "native-crash", "anr")
 
@@ -77,6 +78,8 @@ class _Watcher:
     It is the only thing that talks to the device during a burst, and it sends nothing but one `STOP_MONKEY`. The lines
     it reads wait in `buffer` until the boundary's drain takes them first, so none is lost, read twice or reordered.
     A line is watched for the app's own package only: another app's activity of the same name is not a blocked screen.
+    A read that raises stops the watcher and is kept in `failed`: the observer then treats the test as it treats a dead
+    log stream (unwatched, and the run blind after the test). `abandoned`: the observer gave up waiting for it.
     """
 
     def __init__(self, stream, device, package, blocked, sleep):
@@ -85,6 +88,8 @@ class _Watcher:
         self.started = False
         self.done = threading.Event()
         self.cut = None
+        self.failed = None
+        self.abandoned = False
         self.notes = []
         self.buffer = []
         self.lock = threading.Lock()
@@ -103,7 +108,8 @@ class _Watcher:
         with self.lock:  # held across the read, so the boundary never takes the buffer between a read and its append
             try:
                 lines = list(self.stream.lines())
-            except Exception:  # the stream is dead: the boundary's drain meets that itself, the watcher just stops
+            except Exception as error:  # the lines it read are carried by the stream; the observer reads `failed`
+                self.failed = error
                 self.stopping = True
                 return
             self.buffer.extend(lines)
@@ -116,8 +122,13 @@ class _Watcher:
                 return
 
     def take(self):
-        with self.lock:
+        """The buffered lines, or None when the lock is not got in `WATCH_TAKE_S`: a read is stuck, never wait for it."""
+        if not self.lock.acquire(timeout=WATCH_TAKE_S):
+            return None
+        try:
             taken, self.buffer = self.buffer, []
+        finally:
+            self.lock.release()
         return taken
 
     def _blocked(self, row):
@@ -135,6 +146,8 @@ class _Watcher:
             return None
 
     def _stop_monkey(self, cls):
+        if self.stopping:  # the burst is over: Monkey is gone, and the next burst's Monkey must not be hit
+            return
         self.cut = "blocked screen %s opened" % cls  # set first: a failing stop is still a cut burst
         try:
             self.device.shell(journal_module.STOP_MONKEY)
@@ -189,8 +202,8 @@ class Observer:
 
     def test_started(self, test, folder):
         self._unwatched = test.get("id")  # cleared only once the log of this test is really being read
+        self._drop_test()  # first: a watcher that hangs there leaves the run blind for this test
         blind, self._blind = self._blind, False  # a test after a blind end is refused (so it ends); the next is clean
-        self._drop_test()
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
         patterns = dict(redact.DEFAULT_HTTP_PATTERNS)
@@ -243,11 +256,8 @@ class Observer:
         t.watcher = None
         t.lingering.append(watcher)  # its buffer is drained at the boundary, then it is dropped (once it is done)
         watcher.stopping = True
-        if watcher.started and not watcher.done.is_set() and not watcher.done.wait(WATCH_JOIN_S):
-            self._emit("strata-error", test=t.id, detail="log watcher did not stop within 2 s")
-        for note in watcher.notes:
-            if note not in t.notes:
-                t.notes.append(note)
+        self._join(t, watcher, final=False)
+        self._copy_notes(t, watcher)
         return watcher.cut
 
     def measured(self, test_id, n, pids):
@@ -290,7 +300,7 @@ class Observer:
             self._end_backend(result)
             return
         try:
-            self._halt_watchers(t)
+            self._halt_watchers(t, join=True)
             found = []
             self._guard(t, "log", lambda: self._drain(t, found, final=True))
             self._end_backend(result)  # before anything that can fail
@@ -390,17 +400,11 @@ class Observer:
                         t.notes.append(note)
                 return None
 
-        buffered = self._buffered(t)  # what the watchers read during the burst comes first
+        buffered = self._buffered(t, final)  # what the watchers read during the burst comes first
         try:
             rows = buffered + (list(t.stream.lines()) if t.stream is not None else [])
         except Exception as error:  # the restart of a dead log failed: nothing more will be read for this test
-            if not t.stream_failed:
-                note = "log stream stopped: %s: %s" % (type(error).__name__, error)
-                t.stream_failed = True
-                t.notes.append(note)
-                self._emit("strata-error", test=t.id, detail=note)
-            t.dead = True
-            self._blind = self._blind or final
+            self._stream_stopped(t, error, final)
             try:  # the lines read before the failure are held by the stream: read them now, nothing stays only there
                 rows = buffered + list(t.stream.lines())
             except Exception:
@@ -446,6 +450,9 @@ class Observer:
 
     def _watch(self, t):
         """Start the watcher of this burst (FR-S9). Without it the burst is simply not watched for a blocked screen."""
+        if t.watcher is not None:  # the last burst was never cut: its buffer is still taken, from `lingering`
+            t.lingering.append(t.watcher)
+            t.watcher = None
         self._halt_watchers(t)
         watcher = _Watcher(t.stream, self.device, self.package, self.profile["blocked_screens"], self._sleep)
         try:
@@ -455,17 +462,52 @@ class Observer:
             return
         t.watcher = watcher
 
-    def _halt_watchers(self, t):
+    def _halt_watchers(self, t, join=False, final=True):
+        """Tell every watcher to stop; with `join`, wait for each (at most `WATCH_JOIN_S`) and fail closed on a hung one."""
         for watcher in t.lingering + ([t.watcher] if t.watcher is not None else []):
             watcher.stopping = True
+            if join:
+                self._join(t, watcher, final)
 
-    def _buffered(self, t):
-        """The lines the watchers hold, oldest watcher first. A watcher that is done, or that never began, and has been
-        emptied is dropped; one that is stuck stays, so the lines it reads later are still taken."""
+    def _join(self, t, watcher, final):
+        """Wait up to `WATCH_JOIN_S` for a watcher to end. One that does not leaves the test unwatched (fail closed)."""
+        if watcher.abandoned or not watcher.started or watcher.done.is_set() or watcher.done.wait(WATCH_JOIN_S):
+            return
+        watcher.abandoned = True
+        self._stream_stopped(t, TimeoutError("log watcher did not stop within 2 s"), final)
+
+    def _copy_notes(self, t, watcher):
+        for note in watcher.notes:
+            if note not in t.notes:
+                t.notes.append(note)
+
+    def _stream_stopped(self, t, error, final):
+        """The log cannot be read for the rest of this test (its stream died, or a watcher failed or hung): fail closed.
+        The flags are set before any message is made; the note and the `strata-error` come once per test."""
+        first = not t.stream_failed
+        t.stream_failed = True
+        t.dead = True
+        self._blind = self._blind or final
+        if first:
+            note = "log stream stopped: %s: %s" % (type(error).__name__, error)
+            t.notes.append(note)
+            self._emit("strata-error", test=t.id, detail=note)
+
+    def _buffered(self, t, final=False):
+        """The lines the watchers hold, oldest watcher first; their notes are copied. A watcher that failed, or whose
+        buffer cannot be got without waiting, leaves the test unwatched. A watcher that is done or never began is
+        dropped once emptied; one that is still running stays, so the lines it reads later are still taken."""
         rows, kept = [], []
         for watcher in t.lingering + ([t.watcher] if t.watcher is not None else []):
             finished = not watcher.started or watcher.done.is_set()  # read before the take: a done watcher adds no more
-            rows += watcher.take()
+            taken = watcher.take()
+            if taken is None:
+                self._stream_stopped(t, TimeoutError("log watcher holds its buffer"), final)
+            else:
+                rows += taken
+            if watcher.failed is not None:
+                self._stream_stopped(t, watcher.failed, final)
+            self._copy_notes(t, watcher)
             if not finished and watcher is not t.watcher:
                 kept.append(watcher)
         t.lingering = kept
@@ -587,7 +629,7 @@ class Observer:
     def _drop_test(self):
         t, self._test = self._test, None
         if t is not None:
-            self._halt_watchers(t)
+            self._halt_watchers(t, join=True)
             try:
                 t.evidence.end_test()
             finally:

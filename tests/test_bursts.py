@@ -847,7 +847,10 @@ class CutBurstTest(unittest.TestCase):
         self.assertEqual((result["state"], result["reason"]), ("passed", None))
         self.assertEqual(r.events("strata-error"), [])
         self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+        self.assertIn("aborted due to error", result["bursts"][0]["cutError"])  # Monkey's own error is not lost
+        self.assertLessEqual(len(result["bursts"][0]["cutError"]), 200)
         self.assertNotIn("cut", result["bursts"][1])
+        self.assertNotIn("cutError", result["bursts"][1])
         self.assertEqual([e.get("cut") for e in r.events("burst")][:2], [self.CUT, None])
         self.assertEqual(calls[:2], [("burst_cut", "t1", 1), ("boundary", "t1", 1)])  # the boundary ran
 

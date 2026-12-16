@@ -1,5 +1,7 @@
 import json
 import struct
+import threading
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -870,10 +872,6 @@ class EndTest(unittest.TestCase):
         self.assertEqual(r.observer.end_run(), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 PIN = "com.etisalat.view.pin.PinActivity"
 
 
@@ -1009,23 +1007,179 @@ class WatcherTest(unittest.TestCase):
         wait.assert_not_called()
         self.assertEqual(r.events("strata-error"), [])
 
-    def test_a_watcher_that_does_not_stop_is_a_strata_error_and_its_lines_still_reach_the_boundary(self):
+    # -- a watcher that fails or hangs fails closed (7n-1 round 2) ------------------------------
+
+    def stuck(self, r):
+        """A real watcher thread that is stuck inside `stream.lines()` while it holds its lock; released at cleanup."""
+        entered, release = threading.Event(), threading.Event()
+
+        def lines():
+            if threading.current_thread() is threading.main_thread():
+                return []  # only the watcher's thread is stuck; the real stream never waits for the device
+            entered.set()
+            release.wait(10)
+            return []
+
+        threads = []
+
+        def spawn(target):
+            if isinstance(getattr(target, "__self__", None), observe._Watcher):
+                thread = threading.Thread(target=target, daemon=True)
+                threads.append(thread)
+                thread.start()
+            else:
+                r.jobs.jobs.append(target)
+
+        self.addCleanup(lambda: [thread.join(5) for thread in threads])
+        self.addCleanup(release.set)
+        r.observer._test.stream.lines = lines
+        r.observer._spawn = spawn
+        patches = (mock.patch.object(observe, "WATCH_JOIN_S", 0.05), mock.patch.object(observe, "WATCH_TAKE_S", 0.05))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return entered
+
+    def test_a_watcher_whose_stream_restart_fails_leaves_the_test_unwatched(self):
         r = self.rig()
         seen = []
         r.observer._test.evidence.add_log = seen.append
         self.assertIsNone(r.observer.burst_started("t1", 1))
+        real = r.device.stream
+
+        def refuse(command):
+            raise OSError("adb gone")
+
+        r.device.stream = refuse
+        row = line("10:00:01.000", "tick")
+        r.device.feeds[-1].pending.append(row)
+        r.jobs.run()  # the reader reads the line and the feed ends: the watcher's next read restarts it, and fails
         watcher = r.jobs.watched[-1]
-        watcher.started = True  # a thread that is stuck inside `step` and never sets `done`
-        with mock.patch.object(watcher.done, "wait", return_value=False) as wait:
-            self.assertIsNone(r.observer.burst_cut("t1", 1))
-        wait.assert_called_once_with(observe.WATCH_JOIN_S)
-        self.assertTrue(any("log watcher did not stop within 2 s" in e["detail"] for e in r.events("strata-error")))
-        late = line("10:00:04.000", "late")
-        r.device.feeds[-1].pending.append(late)
+        watcher.step()
+        self.assertIsInstance(watcher.failed, OSError)
+        self.assertIsNone(r.observer.burst_cut("t1", 1))
+        r.observer.measured("t1", 1, [PID])
+        self.assertEqual(r.observer.boundary("t1", 1), [])
+        self.assertEqual(seen, [row])  # the line the failed read carried still reaches the boundary, once
+        abort = {"abort": UNWATCHED, "signal": None}
+        self.assertEqual(r.observer.burst_started("t1", 2), abort)
+        self.assertEqual(r.observer.burst_started("t1", 3), abort)
+        stopped = [e for e in r.events("strata-error") if "log stream stopped" in e["detail"]]
+        self.assertEqual(len(stopped), 1)
+        self.assertIn("adb gone", stopped[0]["detail"])
+        result = r.end("aborted")
+        self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
+        r.device.stream = real
+        r.start("t2")  # the run is blind: t2 is refused once, with a fresh stream
+        self.assertEqual(r.observer.burst_started("t2", 1), abort)
+        r.end("aborted")
+        r.start("t3")
+        self.assertIsNone(r.observer.burst_started("t3", 1))
+
+    def test_a_watcher_that_fails_in_the_last_burst_leaves_the_run_blind_once(self):
+        r = self.rig()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+
+        def refuse(command):
+            raise OSError("adb gone")
+
+        r.device.stream = refuse
+        r.device.feeds[-1].pending.append(line("10:00:01.000", "tick"))
         r.jobs.run()
-        watcher.step()  # it wakes up and reads one more time
+        r.jobs.watched[-1].step()
+        r.end("passed")  # no `burst_cut`, no boundary: only the last drain sees the failed watcher
+        r.device.stream = Device.stream.__get__(r.device)
+        r.start("t2")
+        self.assertEqual(r.observer.burst_started("t2", 1), {"abort": UNWATCHED, "signal": None})
+        r.end("aborted")
+        r.start("t3")
+        self.assertIsNone(r.observer.burst_started("t3", 1))
+
+    def test_a_production_line_read_by_the_watcher_is_still_a_backend_stop(self):
+        r = self.rig()
+        self.watching(r, *fixture("http.txt")[4:])
+        self.assertIsNone(r.observer.burst_cut("t1", 1))
+        r.at("10:00:03.000")
+        r.observer.measured("t1", 1, [PID])
+        stop = [{"kind": "backend", "class": "production", "host": "prod.example.com"}]
+        self.assertEqual(r.observer.boundary("t1", 1), stop)
+        self.assertEqual(r.observer.burst_started("t1", 2),
+                         {"abort": "backend changed: prod.example.com", "signal": "backend"})
+
+    def test_a_test_that_ends_without_burst_cut_still_reads_what_its_watcher_read(self):
+        r = self.rig()
+        seen = []
+        r.observer._test.evidence.add_log = seen.append
+        row = line("10:00:01.000", "tick")
+        watcher = self.watching(r, row)
+        r.end("aborted")
+        self.assertEqual(seen, [row])
+        self.assertTrue(watcher.stopping)
+
+    def test_a_watcher_that_was_never_cut_is_not_lost_when_the_next_burst_starts(self):
+        r = self.rig()
+        seen = []
+        r.observer._test.evidence.add_log = seen.append
+        row = line("10:00:01.000", "tick")
+        first = self.watching(r, row)
+        self.assertIsNone(r.observer.burst_started("t1", 2))  # burst 1 was never cut
+        self.assertTrue(first.stopping)
+        self.assertIsNot(r.jobs.watched[-1], first)
+        self.assertIsNone(r.observer.burst_cut("t1", 2))
+        r.observer.measured("t1", 2, [PID])
+        r.observer.boundary("t1", 2)
+        self.assertEqual(seen, [row])
+
+    def test_a_watcher_that_hangs_makes_the_test_fail_closed_and_never_blocks_the_boundary(self):
+        r = self.rig()
+        entered = self.stuck(r)
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+        self.assertTrue(entered.wait(5))
+        began = time.monotonic()
+        self.assertIsNone(r.observer.burst_cut("t1", 1))  # waits WATCH_JOIN_S, then gives up
+        r.observer.measured("t1", 1, [PID])
+        r.observer.boundary("t1", 1)  # its buffer is locked by the stuck read: no waiting for it
+        self.assertLess(time.monotonic() - began, 2.0)
+        self.assertTrue(any("log watcher did not stop within 2 s" in e["detail"] for e in r.events("strata-error")))
+        self.assertEqual(r.observer.burst_started("t1", 2), {"abort": UNWATCHED, "signal": None})
+        result = r.end("aborted")
+        self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
+        r.start("t2")  # blind: refused once
+        self.assertEqual(r.observer.burst_started("t2", 1), {"abort": UNWATCHED, "signal": None})
+
+    def test_a_watcher_still_running_when_the_test_ends_without_burst_cut_leaves_the_run_blind(self):
+        r = self.rig()
+        entered = self.stuck(r)
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+        self.assertTrue(entered.wait(5))
+        result = r.end("aborted")
+        self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
+        r.start("t2")
+        self.assertEqual(r.observer.burst_started("t2", 1), {"abort": UNWATCHED, "signal": None})
+
+    def test_a_watcher_that_was_told_to_stop_sends_no_stop(self):
+        r = self.rig()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+        watcher = r.jobs.watched[-1]
+        watcher.stopping = True
+        r.device.feeds[-1].pending.append(started(PIN))
+        r.jobs.run()
+        watcher.step()
+        self.assertNotIn(STOP_MONKEY, r.device.log)
+        self.assertIsNone(r.observer.burst_cut("t1", 1))
+
+    def test_the_notes_of_a_watcher_reach_the_result_even_without_burst_cut(self):
+        r = self.rig()
+
+        def broken():
+            raise OSError("adb gone")
+
+        r.device.on(STOP_MONKEY, broken)
+        self.watching(r, started(PIN))
+        r.observer.measured("t1", 1, [PID])
         r.observer.boundary("t1", 1)
-        self.assertEqual(seen, [late])
+        result = r.end()
+        self.assertTrue(any("adb gone" in note for note in result.get("notes", [])))
 
     def test_a_route_inside_one_activity_is_not_seen(self):
         """FR-S9's limit: only a new activity is seen; a fragment or a route inside the app's own activity is not."""
@@ -1033,3 +1187,7 @@ class WatcherTest(unittest.TestCase):
         self.watching(r, line("10:00:01.000", "Displayed fragment PinFragment", "FragmentManager", PID))
         self.assertNotIn(STOP_MONKEY, r.device.log)
         self.assertIsNone(r.observer.burst_cut("t1", 1))
+
+
+if __name__ == "__main__":
+    unittest.main()
