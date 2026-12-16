@@ -77,15 +77,25 @@ def _invalid(name, label, values, why):
 
 
 def _whole(value) -> Optional[int]:
+    """A replayed whole number (rotation, density): an int, or a string of 1 to 6 digits; anything else None.
+
+    The digit cap keeps `int()` from raising on a huge string (FR-K3).
+    """
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
         return value
-    return int(value) if isinstance(value, str) and re.fullmatch(r"\d+", value) else None
+    return int(value) if isinstance(value, str) and re.fullmatch(r"\d{1,6}", value) else None
 
 
 def _number(value) -> Optional[float]:
+    """A replayed font scale: a JSON number only, never a string (a recorded scale is a number, so "1.3" is refused).
+
+    The range is checked before `float()`, so a huge whole number is refused, not an OverflowError (FR-K3).
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not isinstance(value, float) and not -1e6 < value < 1e6:
         return None
     return float(value) if math.isfinite(value) else None
 
@@ -123,7 +133,8 @@ def _short_side(facts) -> int:
 
 
 def _large_pick(rng, facts):
-    return {"density": _short_side(facts) * 160 // 720}  # a window of 720dp on the short side
+    density = _short_side(facts) * 160 // 720  # a window of 720dp on the short side
+    return {"density": min(max(density, DENSITY_RANGE[0]), DENSITY_RANGE[1])}
 
 
 def _large_apply(session, values):
@@ -135,7 +146,7 @@ def _large_apply(session, values):
     kept = {"density": density}
 
     def run():
-        override = getattr(session.facts, "density_override", None)
+        override = session.facts.density_override
         restore = "wm density reset" if override is None else f"wm density {override}"
         session.journal.change("wm density", read="wm density", apply=f"wm density {density}", restore=restore)
         width = _settle(session)["widthDp"]

@@ -272,7 +272,7 @@ class MeterTest(unittest.TestCase):
         self.assertTrue(cpu["atLeast"])
 
     def test_package_name_is_checked_before_it_reaches_a_shell_string(self):
-        # NFR-3: the name goes into a shell string 
+        # NFR-3: the name goes into a shell string
         for bad in ("com.x; rm -r /", "com", "com.x\n", "1com.x", "", "com..x", "$(id).x", "com.x\u0661"):
             with self.subTest(package=bad):
                 with self.assertRaises(ValueError) as caught:
@@ -284,14 +284,14 @@ class MeterTest(unittest.TestCase):
         Meter(FakeDevice(), "com.etisalat_testing.x1")
 
     def test_app_pids_come_from_one_ps_call(self):
-        # FR-M2: pids for the start call come from one ps 
+        # FR-M2: pids for the start call come from one ps
         device = FakeDevice(answers={"ps -A -o PID,RSS,NAME": ps_text((11, 5, PACKAGE), (12, 5, PACKAGE + ":remote"), (13, 5, PACKAGE + ".other"), (14, 5, "x"))})
         self.assertEqual(sorted(measure.app_pids(device, PACKAGE)), [11, 12])
         self.assertEqual(device.log, ["ps -A -o PID,RSS,NAME"])
         self.assertEqual(measure.app_pids(FakeDevice(), PACKAGE), [])
 
     def test_meter_remembers_the_pids_of_the_last_boundary(self):
-        # FR-M3: the pids of the last boundary 
+        # FR-M3: the pids of the last boundary
         meter, _ = meter_with(([1, 2], joined("", "", ps_text((9, 5, PACKAGE + ":remote"), (3, 5, PACKAGE), (4, 5, "x"))), False))
         self.assertEqual(meter.pids, [])
         meter.boundary([1, 2], 10)
@@ -304,6 +304,36 @@ class MeterTest(unittest.TestCase):
         device.on(measure.boundary_command(PACKAGE, [1], pss=False), lambda: (_ for _ in ()).throw(TimeoutError("no answer")))
         meter.boundary([1], 10)
         self.assertEqual(meter.pids, [3, 9])
+
+    def test_a_ps_that_worked_but_shows_no_process_of_the_app_clears_the_pids(self):
+        # FR-M3: the app died; rows of other apps prove the call worked, so the old pids are gone
+        meter, device = meter_with(([1], joined("", "", ps_text((3, 5, PACKAGE), (9, 5, PACKAGE + ":remote"))), False))
+        meter.boundary([1], 10)
+        self.assertEqual(meter.pids, [3, 9])
+        device.answers[measure.boundary_command(PACKAGE, [1], pss=False)] = joined("", "", ps_text((4, 5, "x"), (5, 5, "y")))
+        meter.boundary([1], 10)
+        self.assertEqual(meter.pids, [])
+
+    def test_a_ps_without_a_well_formed_row_keeps_the_pids_seen_before(self):
+        # NFR-3: empty or garbled output is a failed call, not proof that the app is gone
+        meter, device = meter_with(([1], joined("", "", ps_text((3, 5, PACKAGE))), False))
+        meter.boundary([1], 10)
+        for text in ("", "PID RSS NAME", "ps: not found\nsomething odd"):
+            device.answers[measure.boundary_command(PACKAGE, [1], pss=False)] = joined("", "", text)
+            meter.boundary([1], 10)
+            self.assertEqual(meter.pids, [3], text)
+
+    def test_an_unreadable_start_time_with_ticks_below_the_life_seen_last_is_a_new_life(self):
+        # FR-M2: pid reused and its start time unreadable: 30 < 150 cannot be the old life; count it from 0, at least
+        device = FakeDevice(answers={measure.start_command(PACKAGE, [7]): joined("", stat_line(7, 100, 0, start=5), "")})
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7])
+        for stat in (stat_line(7, 150, 0, start=5), stat_line(7, 30, 0, start="x")):
+            device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined("", stat, "")
+            meter.boundary([7], 10)
+        cpu = meter.summary()["cpu"]
+        self.assertEqual(cpu["seconds"], 0.8)  # 50 ticks of the old life after the start plus 30 of the new one
+        self.assertTrue(cpu["atLeast"])
 
     def test_a_start_time_that_cannot_be_read_keeps_the_life_seen_last(self):
         # FR-M2: a start time that is None at a boundary is the same life as before, not a new process with all its ticks
@@ -318,7 +348,7 @@ class MeterTest(unittest.TestCase):
         self.assertFalse(cpu["atLeast"])
 
     def test_a_failed_boundary_call_keeps_device_call_failed_in_the_notes(self):
-        # NFR-3: a failed call says why 
+        # NFR-3: a failed call says why
         device = FakeDevice()
         device.on(measure.boundary_command(PACKAGE, [5], pss=True), lambda: (_ for _ in ()).throw(TimeoutError("no answer")))
         meter = Meter(device, PACKAGE)

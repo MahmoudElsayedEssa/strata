@@ -84,16 +84,20 @@ def parse_proc_stat(text: str) -> Dict[int, int]:
     return {pid: ticks for pid, (_, ticks) in parse_proc_lives(text).items()}
 
 
-def parse_ps_rss(text: str, package: str) -> Dict[int, int]:
-    """`{pid: RSS in KB}` for the package's own processes (`pkg` and `pkg:name`) in `ps -A -o PID,RSS,NAME`."""
-    found = {}
+def _ps_rows(text: str) -> Dict[int, Tuple[int, str]]:
+    """`{pid: (RSS in KB, name)}` for every well-formed row of `ps -A -o PID,RSS,NAME`; the header and noise are skipped."""
+    rows = {}
     for line in text.splitlines():
         fields = line.split()
-        if len(fields) != 3 or not (fields[0].isdigit() and fields[1].isdigit()):
-            continue
-        if fields[2] == package or fields[2].startswith(package + ":"):
-            found[int(fields[0])] = int(fields[1])
-    return found
+        if len(fields) == 3 and fields[0].isdigit() and fields[1].isdigit():
+            rows[int(fields[0])] = (int(fields[1]), fields[2])
+    return rows
+
+
+def parse_ps_rss(text: str, package: str) -> Dict[int, int]:
+    """`{pid: RSS in KB}` for the package's own processes (`pkg` and `pkg:name`) in `ps -A -o PID,RSS,NAME`."""
+    return {pid: rss for pid, (rss, name) in _ps_rows(text).items()
+            if name == package or name.startswith(package + ":")}
 
 
 def app_pids(device, package: str) -> List[int]:
@@ -276,15 +280,20 @@ class Meter:
             self._cpu_lost = True
         for pid, (start, value) in lives.items():
             known = self._life.get(pid)
+            new_life = False
             if start is None:
                 start = known  # unreadable now: the life seen last, not a new process that counts all its ticks
+                last = max(self._ticks.get((pid, known), 0), self._base.get((pid, known), 0))
+                if known is not None and value < last:  # ticks only grow: this is a reused pid of unknown start
+                    start, new_life = None, True
+                    self._cpu_lost = True
             if start is not None and known is not None and start != known:
                 self._cpu_lost = True  # the pid is a new process: the old one keeps its ticks, the new one counts from 0
             key = (pid, start)
             if value < self._base.get(key, 0):  # no start time to tell: it fell, so the pid was reused; count from 0
                 del self._base[key]
             self._ticks[key] = max(value, self._ticks.get(key, 0))
-            if start is not None or pid not in self._life:
+            if start is not None or pid not in self._life or new_life:
                 self._life[pid] = start
         self._last_pids = set(lives)
 
@@ -292,7 +301,9 @@ class Meter:
         rows = parse_ps_rss(text, self.package)
         if not rows:
             self._why.setdefault("rssPeakMb", "no process of the package in ps")
-            return None
+            if _ps_rows(text):  # ps worked and the app is not in it: it died, its old pids are gone
+                self._pids = []
+            return None  # no row at all: the call failed, the pids seen before stay
         self._pids = sorted(rows)
         mb = _mb(sum(rows.values()))
         self._rss.append(mb)
@@ -300,7 +311,11 @@ class Meter:
 
     @property
     def pids(self) -> List[int]:
-        """Sorted pids of the package in the `ps` of the last boundary; [] before one."""
+        """Sorted pids of the package in the last `ps` that showed any process; [] before one.
+
+        A `ps` with rows but none of the package (the app died) sets []; a `ps` with no well-formed row at all
+        (the call failed) keeps the pids seen before.
+        """
         return list(self._pids)
 
     def record_launch(self, am_start_output: str) -> None:
