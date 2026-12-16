@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import device as device_module, engine, events, history, manifests, observe, plan, prepare, report, runfolder
+from strata import (device as device_module, engine, events, history, manifests, observe, plan, prepare, report,
+                    results, runfolder)
 from strata import runner
 from strata.errors import Refused
 from strata.detectors import Detection
@@ -945,6 +946,158 @@ class EndOfRunTest(RunCase):
         data = self.results_of(outcome)
         self.assertEqual((data["status"], data["exitCode"]), ("completed", 0))
         self.assertIsNotNone(data["endedAt"])
+
+
+    # -- round 2: the device is only touched while this run holds its lock ----------------------
+
+    def live_holder(self):
+        """Another live run holds the device with a journaled change; returns its journal file and bytes."""
+        self.device.settings["system font_scale"] = "1.0"
+        journal = Journal(self.device, EMULATOR_SERIAL, self.journal)
+        journal.change("font", read="settings get system font_scale", apply="settings put system font_scale 1.5",
+                       restore="settings put system font_scale {original}")
+        DeviceLock(EMULATOR_SERIAL, "run-x", self.locks, alive=lambda pid: True).acquire()
+        self.device.log.clear()
+        files = sorted(self.journal.glob("*.json"))
+        self.assertEqual(len(files), 1)
+        return files[0], files[0].read_bytes()
+
+    def assert_untouched(self, file, before):
+        sent = [line for line in self.device.log if "put" in line or "pkill" in line or "force-stop" in line]
+        self.assertEqual(sent, [])
+        self.assertEqual(file.read_bytes(), before)
+        self.assertEqual(len(self.locks_left()), 1)  # the other run's lock is still there
+
+    def test_a_failure_before_the_lock_never_touches_the_device_of_a_live_run(self):
+        file, before = self.live_holder()
+        with mock.patch.object(results, "app_block", side_effect=RuntimeError("boom")):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(), alive=lambda pid: True))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"], outcome.exit_code),
+                         ("interrupted", 3, True, 3))
+        self.assertEqual(data["reason"], "Strata failed: RuntimeError: boom")
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assert_untouched(file, before)
+
+    def test_a_second_ctrl_c_before_the_lock_never_touches_the_device_of_a_live_run(self):
+        file, before = self.live_holder()
+        with mock.patch.object(results, "app_block", side_effect=KeyboardInterrupt()):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(), alive=lambda pid: True))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"]), ("stopped", 3, True))
+        self.assert_untouched(file, before)
+
+    def test_a_take_device_that_was_interrupted_says_strata_restore_and_exits_4(self):
+        for name, error in (("a failure", RuntimeError("boom")), ("a second Ctrl-C", KeyboardInterrupt())):
+            with self.subTest(name):
+                self.cold(log_line(50, APP_PID, request(STAGING)))
+                file, before = self.live_holder()
+                with mock.patch.object(prepare, "take_device", side_effect=error):
+                    outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(), alive=lambda pid: True))
+                data = self.results_of(outcome)
+                self.assertEqual((data["exitCode"], data["restored"], outcome.exit_code), (4, False, 4))
+                self.assertIn("strata restore", json.dumps(data["problems"]))
+                self.assertEqual(self.event_types(outcome)[-1]["exitCode"], 4)
+                self.assert_untouched(file, before)
+                for left in self.locks_left():
+                    left.unlink()
+                file.unlink()
+
+    # -- round 2: the fallbacks and the guards of the closing -----------------------------------
+
+    def test_a_results_build_that_fails_still_writes_the_tests_and_findings(self):
+        with self.end_run_adding(self.leak("t1")), \
+                mock.patch.object(results, "build", side_effect=RuntimeError("bad build")):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], outcome.exit_code), ("completed", 1, 1))
+        self.assertEqual([t["id"] for t in data["tests"]], ["t1"])
+        self.assertEqual(len(data["findings"]), 1)
+        self.assertIn("results: RuntimeError: bad build", [e["detail"] for e in data["stratErrors"]])
+        self.assertTrue((outcome.folder / "report.html").exists())
+
+    def test_a_results_build_that_fails_with_a_bad_context_writes_a_plain_results(self):
+        class Undeepcopyable:
+            def __deepcopy__(self, memo):
+                raise RuntimeError("no copy")
+
+            def __repr__(self):
+                return "{}"
+
+        with mock.patch.object(results, "build", side_effect=RuntimeError("bad build")), \
+                mock.patch.object(results, "refused", side_effect=RuntimeError("bad refused")), \
+                mock.patch.object(results, "device_block", return_value=Undeepcopyable()):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], outcome.exit_code), ("completed", 0, 0))
+        self.assertEqual([t["id"] for t in data["tests"]], ["t1"])
+        self.assertTrue(data["stratErrors"])
+        self.assertEqual(self.locks_left(), [])
+
+    def test_a_ctrl_c_during_the_closing_never_escapes_run(self):
+        def findings_read(observer):
+            observer.findings.all = mock.Mock(side_effect=KeyboardInterrupt())
+            return []
+
+        for name, patcher in (
+                ("report.write", mock.patch.object(report, "write", side_effect=KeyboardInterrupt())),
+                ("history.update", mock.patch.object(history, "update", side_effect=KeyboardInterrupt())),
+                ("the findings read", mock.patch.object(observe.Observer, "end_run", findings_read)),
+                ("the writer removal", mock.patch.object(runner, "_drop_writers", side_effect=KeyboardInterrupt()))):
+            with self.subTest(name):
+                self.cold(log_line(50, APP_PID, request(STAGING)))
+                with patcher:
+                    outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+                data = self.results_of(outcome)
+                self.assertEqual((data["status"], data["exitCode"]), ("completed", 0))
+                self.assertEqual([t["id"] for t in data["tests"]], ["t1"])
+                self.assertEqual(self.locks_left(), [])
+
+    def test_a_ctrl_c_while_building_the_early_summary_or_the_refusal_never_escapes_run(self):
+        production = [log_line(50, APP_PID, request(PRODUCTION))]
+        with self.subTest("refusal"):
+            self.cold(*production)
+            with mock.patch.object(results, "refused", side_effect=KeyboardInterrupt()):
+                outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+            data = self.results_of(outcome)
+            self.assertEqual((data["status"], data["exitCode"]), ("refused", 2))
+        with self.subTest("early summary"):
+            self.cold(log_line(50, APP_PID, request(STAGING)))
+            with mock.patch.object(prepare, "cold_start", side_effect=RuntimeError("boom")), \
+                    mock.patch.object(engine, "blank_result", side_effect=KeyboardInterrupt()):
+                outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+            data = self.results_of(outcome)
+            self.assertEqual((data["status"], data["exitCode"]), ("interrupted", 3))
+
+    def test_an_interrupt_after_tests_ran_keeps_their_results_and_says_stopped_at_once(self):
+        with mock.patch.object(engine, "run_plan", side_effect=self.run_then_interrupt):
+            outcome = runner.run(self.two_tests(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual(data["reason"], "stopped at once")
+        self.assertEqual((data["status"], data["exitCode"]), ("stopped", 3))
+        self.assertEqual([(t["id"], t["state"]) for t in data["tests"]], [("t1", "passed"), ("t2", "notrun")])
+        self.assertEqual(data["tests"][1]["reason"], "not run: stopped")
+
+    def run_then_interrupt(self, session, tests, *args, **kwargs):
+        """Runs t1 for real, then lets a `KeyboardInterrupt` escape as one that came late."""
+        session.runlog.emit("run-started", runId="run-x", tests=len(tests))
+        kwargs["run_test"](session, tests[0])
+        raise KeyboardInterrupt
+
+    def test_a_strata_error_line_shows_the_home_folder_as_a_tilde_at_a_path_boundary(self):
+        lines = []
+        recording = mock.Mock()
+        recording.emit = lambda *args, **fields: lines.append(fields)
+        with mock.patch.object(os.path, "expanduser", return_value="/home/zed"):
+            into = []
+            runner._strata_error(recording, into, "report",
+                                 OSError("cannot write /home/zed/runs/a.html, not /home/zedx/b or /srv/home/zed/c"))
+        self.assertEqual(into[0]["detail"], "report: OSError: cannot write ~/runs/a.html, not /home/zedx/b or /srv/home/zed/c")
+        self.assertEqual(lines[0]["detail"], into[0]["detail"])
+        with mock.patch.object(os.path, "expanduser", return_value="/"):
+            into = []
+            runner._strata_error(recording, into, "report", OSError("cannot write /runs/a.html"))
+        self.assertIn("/runs/a.html", into[0]["detail"])
 
 
 class GivenRecipesTest(RunCase):

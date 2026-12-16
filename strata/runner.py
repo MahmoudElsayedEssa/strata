@@ -13,6 +13,7 @@ import dataclasses
 import datetime
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -326,9 +327,17 @@ def _guarded(action):
         pass
 
 
+def _home_as_tilde(text):
+    """The home folder shown as `~`, only where it is a whole path start (a shareable report keeps these lines)."""
+    home = os.path.expanduser("~")
+    if len(home) <= 1:
+        return text
+    return re.sub(r"(?<![\w.~/-])" + re.escape(home) + r"(?![\w-])(?!\.\w)", "~", text)
+
+
 def _strata_error(recording, into, part, error):
     """A part of the end of a run failed (FR-K3): one `strata-error` event and one line in `into` (the `stratErrors`)."""
-    detail = "%s: %s: %s" % (part, type(error).__name__, error)
+    detail = "%s: %s: %s" % (part, type(error).__name__, _home_as_tilde(str(error)))
     _guarded(lambda: recording.emit("strata-error", test=None, detail=detail))
     if not any(item.get("test") is None and item.get("detail") == detail for item in into):  # a writer may have it
         into.append({"test": None, "detail": detail, "t": None})
@@ -404,8 +413,12 @@ def _close(options, env, recording, folder, run_id, context, tests, started_at, 
             changes = [item for item in observer.end_run() if isinstance(item, dict) and item.get("kind") == "backend"]
         except (Exception, KeyboardInterrupt) as error:
             _strata_error(recording, errors, "end of run", error)
-    _drop_writers(recording)  # b
-    findings = observer.findings.all() if observer is not None else []
+    _guarded(lambda: _drop_writers(recording))  # b
+    try:
+        findings = observer.findings.all() if observer is not None else []
+    except (Exception, KeyboardInterrupt) as error:
+        findings = []
+        _strata_error(recording, errors, "end of run", error)
     try:
         _late_findings(summary, findings)  # c
         if changes:  # d
@@ -418,24 +431,52 @@ def _close(options, env, recording, folder, run_id, context, tests, started_at, 
             notes.append(report.CAPTURE_NOTE)
     except (Exception, KeyboardInterrupt) as error:
         _strata_error(recording, errors, "end of run", error)
-    try:  # f
-        data = results.build(run_id, folder.name, context, tests, findings, summary, errors, started_at,
-                             _now_text(env))
-    except (Exception, KeyboardInterrupt) as error:  # the run still ends with the exit code it had
-        data = results.refused(run_id, folder.name, context, summary.get("reason"), started_at=started_at)
-        data.update({"status": summary["status"], "exitCode": summary["exitCode"], "restored": summary["restored"],
-                     "stratErrors": list(errors), "problems": summary.get("problems") or []})
-        _strata_error(recording, data["stratErrors"], "results", error)
+    data = _build_data(recording, run_id, folder, context, tests, findings, summary, errors, started_at, env)  # f
     _save(folder, data, recording)
     _publish(options, env, recording, folder, data)
     return data
 
 
-def _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared, observer, error):
-    """A second Ctrl-C or a Strata failure before `run_plan` returned: restore the journal, say so, write the report."""
-    problems = []
-    restored = True
-    if prepared is not None:
+def _plain_results(run_id, folder, context, summary, findings, errors, started_at, ended_at):
+    """The last resort when `results.build` and `results.refused` both fail: a dict that only needs the summary."""
+    return {"schema": results.SCHEMA, "runId": run_id, "folder": folder.name, "status": summary["status"],
+            "reason": summary.get("reason"), "exitCode": summary["exitCode"], "restored": summary["restored"],
+            "startedAt": started_at, "endedAt": ended_at, "device": None, "app": None, "backend": None,
+            "plan": {"name": None, "tests": len(summary["tests"])}, "tests": list(summary["tests"]),
+            "findings": list(findings), "skipped": [], "notes": [], "stratErrors": list(errors),
+            "problems": list(summary.get("problems") or [])}
+
+
+def _build_data(recording, run_id, folder, context, tests, findings, summary, errors, started_at, env):
+    """f: `results.build`; failing that, the same summary on the refused frame; failing that, a plain dict."""
+    ended_at = _now_text(env)
+    try:
+        return results.build(run_id, folder.name, context, tests, findings, summary, errors, started_at, ended_at)
+    except (Exception, KeyboardInterrupt) as error:
+        _strata_error(recording, errors, "results", error)
+    try:
+        data = results.refused(run_id, folder.name, context, summary.get("reason"), started_at=started_at)
+        data.update({"status": summary["status"], "exitCode": summary["exitCode"], "restored": summary["restored"],
+                     "stratErrors": list(errors), "problems": list(summary.get("problems") or []),
+                     "findings": list(findings), "endedAt": ended_at})
+        try:
+            data["tests"] = [results.test_entry(result, None) for result in summary["tests"]]
+        except (Exception, KeyboardInterrupt):
+            data["tests"] = list(summary["tests"])
+        return data
+    except (Exception, KeyboardInterrupt):
+        return _plain_results(run_id, folder, context, summary, findings, errors, started_at, ended_at)
+
+
+def _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared, held, taking, observer,
+                 ended, error):
+    """A second Ctrl-C or a Strata failure before `run_plan` returned: restore the journal, say so, write the report.
+
+    The device is touched only while this run holds its lock (`held`): without it another live run may own the
+    journal, so nothing is sent. A run interrupted inside `take_device` may have started putting leftovers back
+    (`taking`): it says so and exits 4."""
+    problems, restored = [], True
+    if held is not None and prepared is not None:
         try:
             problems = [dataclasses.asdict(problem) for problem in prepared.journal.restore()]
             restored = not problems and not prepared.journal.pending()
@@ -443,13 +484,26 @@ def _ended_early(options, env, recording, folder, run_id, context, tests, starte
             restored = False
             problems.append({"key": "journal", "expected": "restored",
                              "actual": "restore failed: %s: %s" % (type(failure).__name__, failure)})
+    elif taking:
+        restored = False
+        problems.append({"key": "journal", "expected": "restored",
+                         "actual": "Strata stopped while changes from an earlier run were being put back; run "
+                                   "`strata restore` when no other run is using the device."})
     if isinstance(error, KeyboardInterrupt):
-        status, reason, why = "stopped", "stopped at once before the first test", engine.NOT_RUN_STOPPED
+        status, why = "stopped", engine.NOT_RUN_STOPPED
+        reason = "stopped at once" if observer is not None else "stopped at once before the first test"
     else:
-        status, reason, why = "interrupted", "Strata failed: %s: %s" % (type(error).__name__, error), engine.NOT_RUN_FAILED
+        status, why = "interrupted", engine.NOT_RUN_FAILED
+        reason = "Strata failed: %s: %s" % (type(error).__name__, _home_as_tilde(str(error)))
+    entries = []
+    for test in tests:
+        try:
+            state, said = ended.get(test["id"], ("notrun", why))
+            entries.append(engine.blank_result(test, state, said))
+        except (Exception, KeyboardInterrupt):
+            entries.append({"id": test.get("id"), "state": "notrun", "reason": why, "findingIds": []})
     summary = {"runId": run_id, "status": status, "reason": reason, "exitCode": 3 if restored else 4,
-               "restored": restored, "tests": [engine.blank_result(test, "notrun", why) for test in tests],
-               "problems": problems}
+               "restored": restored, "tests": entries, "problems": problems}
     _guarded(lambda: recording.emit("run-ended", status=status, exitCode=summary["exitCode"]))
     return _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, None)
 
@@ -492,6 +546,8 @@ def run(options, env=None, tests=None):
     recording = recorder.Recorder(runlog, [printer])
     stop = control.StopSource(folder)
     held = put_back = prepared = observer = results_writer = None
+    taking = False  # inside `take_device`: its leftover restore may have started
+    ended = {}  # test id -> (state, reason) of the tests whose `test-ended` came
     context = {"startedAt": started_at}
     data = None
     try:
@@ -514,6 +570,7 @@ def run(options, env=None, tests=None):
                 "notes": [redact.redaction_note()] + ([prepared.policy.report_note()] if prepared.policy.report_note()
                                                       else []) + captures.notes_before_run(_capture_needs(tests),
                                                                                            options.no_captures)})
+            taking = True
             held = prepare.take_device(prepared, run_id, lock_folder=env.lock_folder, alive=env.alive)
             prepare.ask_consent(prepared, tests, yes=options.yes, interactive=env.interactive and not options.from_request,
                                 json_mode=options.json, ask=env.ask, folder=env.consent_folder)
@@ -532,6 +589,8 @@ def run(options, env=None, tests=None):
             recording.add(results_writer)
             recording.add(manifest_writer)
             recording.add(observer.on_event)
+            recording.add(lambda record: ended.update(
+                {record.get("test"): (record.get("state"), record.get("reason"))}) if record.get("type") == "test-ended" else None)
             hooks = recorder.Hooks(observer, manifest_writer, report=lambda test_id, detail: recording.emit(
                 "strata-error", test=test_id, detail=detail))
             session = engine.Session(
@@ -544,11 +603,11 @@ def run(options, env=None, tests=None):
                 skip_refused=options.skip_refused, max_minutes=meta["maxMinutes"], run_id=run_id,
                 run_test=env.run_test)
         except Refused as error:  # NotRestored too
-            _drop_writers(recording)  # as on the success path
+            _guarded(lambda: _drop_writers(recording))  # as on the success path
             data = _refused(options, env, recording, printer, folder, run_id, context, error, started_at)
         except (Exception, KeyboardInterrupt) as error:  # a second Ctrl-C, or a Strata bug: nothing escapes `run`
             data = _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared,
-                                observer, error)
+                                held, taking, observer, ended, error)
         else:
             data = _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer,
                           results_writer)
@@ -563,7 +622,13 @@ def _refused(options, env, recording, printer, folder, run_id, context, error, s
     _guarded(lambda: recording.emit("run-ended", status="refused", exitCode=code, reason=str(error)))
     if not options.json:
         _guarded(lambda: env.write_error("strata: %s\n" % error))
-    data = results.refused(run_id, folder.name, context, str(error), exit_code=code, started_at=started_at)
+    summary = {"status": "refused", "reason": str(error), "exitCode": code, "restored": code != 4, "tests": [],
+               "problems": []}
+    try:
+        data = results.refused(run_id, folder.name, context, str(error), exit_code=code, started_at=started_at)
+    except (Exception, KeyboardInterrupt) as failure:
+        data = _plain_results(run_id, folder, context, summary, [], [], started_at, started_at)
+        _strata_error(recording, data["stratErrors"], "results", failure)
     _save(folder, data, recording)
     _publish(options, env, recording, folder, data)
     return data
