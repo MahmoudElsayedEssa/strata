@@ -1,0 +1,1003 @@
+{
+ "schema": "strata/1",
+ "runId": "run-20261216-1403",
+ "folder": "2026-12-16_14-03",
+ "status": "completed",
+ "exitCode": 1,
+ "restored": true,
+ "startedAt": "2026-12-16T14:03:11",
+ "endedAt": "2026-12-16T14:41:55",
+ "device": {
+  "serial": "emulator-5554",
+  "model": "Pixel 8",
+  "manufacturer": "Google",
+  "android": "15",
+  "api": 35,
+  "abi": "arm64-v8a",
+  "emulator": true,
+  "connection": "usb",
+  "screen": {
+   "widthPx": 1080,
+   "heightPx": 2400,
+   "density": 420
+  },
+  "battery": {
+   "level": 100,
+   "tempC": 25.0
+  }
+ },
+ "app": {
+  "package": "com.etisalat_testing",
+  "versionName": "37.6.0",
+  "versionCode": 10789,
+  "buildType": "debug",
+  "flavor": "staging",
+  "debuggable": true
+ },
+ "backend": {
+  "class": "test",
+  "decidedAt": "14:02:09",
+  "evidence": [
+   {
+    "host": "stg.etisalat.eg",
+    "kind": "test",
+    "calls": 14
+   },
+   {
+    "host": "10.195.5.179",
+    "kind": "test",
+    "calls": 2
+   },
+   {
+    "host": "analytics.etisalat.eg",
+    "kind": "neutral",
+    "calls": 3
+   }
+  ],
+  "notSeen": "Calls from web views, Flutter and image loading are not seen."
+ },
+ "plan": {
+  "name": "smoke",
+  "tests": 6
+ },
+ "tests": [
+  {
+   "id": "t1",
+   "n": 1,
+   "screen": {
+    "id": "MyUsage",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "taps",
+    "noTap": false
+   },
+   "seed": 1469,
+   "events": {
+    "planned": 1000,
+    "sent": 1000
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 963241554,
+     "events": 100,
+     "rssMb": 230
+    },
+    {
+     "n": 2,
+     "seed": 1268097255,
+     "events": 100,
+     "rssMb": 228
+    },
+    {
+     "n": 3,
+     "seed": 842923942,
+     "events": 100,
+     "rssMb": 227
+    },
+    {
+     "n": 4,
+     "seed": 661259195,
+     "events": 100,
+     "rssMb": 233
+    },
+    {
+     "n": 5,
+     "seed": 632547627,
+     "events": 100,
+     "rssMb": 236
+    },
+    {
+     "n": 6,
+     "seed": 1444712648,
+     "events": 100,
+     "rssMb": 239
+    },
+    {
+     "n": 7,
+     "seed": 1807553358,
+     "events": 100,
+     "rssMb": 245
+    },
+    {
+     "n": 8,
+     "seed": 331300697,
+     "events": 100,
+     "rssMb": 254
+    },
+    {
+     "n": 9,
+     "seed": 1194508358,
+     "events": 100,
+     "rssMb": 252
+    },
+    {
+     "n": 10,
+     "seed": 1138914116,
+     "events": 100,
+     "rssMb": 260
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 9263,
+     "jankyPct": 8.2,
+     "p50Ms": 7.2,
+     "p90Ms": 25.6,
+     "p95Ms": 35.8,
+     "p99Ms": 86.7,
+     "causes": {
+      "slowUiThread": 44,
+      "slowDraw": 21,
+      "highInputLatency": 0
+     }
+    },
+    "cpu": {
+     "seconds": 37.3,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 222,
+     "rssPeakMb": 335,
+     "pssEndMb": 299
+    },
+    "launchMs": [
+     945,
+     717,
+     715,
+     851
+    ],
+    "noise": [],
+    "http": {
+     "requests": 85,
+     "errors": 5,
+     "latencyP50Ms": 240,
+     "latencyP90Ms": 1050,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t2",
+   "n": 2,
+   "screen": {
+    "id": "AccountHistory",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "restore",
+    "noTap": false
+   },
+   "seed": 19050,
+   "events": {
+    "planned": 800,
+    "sent": 800
+   },
+   "state": "found",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 231490901,
+     "events": 80,
+     "rssMb": 257
+    },
+    {
+     "n": 2,
+     "seed": 1809684645,
+     "events": 80,
+     "rssMb": 254
+    },
+    {
+     "n": 3,
+     "seed": 464626126,
+     "events": 80,
+     "rssMb": 261,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     },
+     "findings": [
+      "F-0007"
+     ],
+     "recovery": true
+    },
+    {
+     "n": 4,
+     "seed": 921564530,
+     "events": 80,
+     "rssMb": 264,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 5,
+     "seed": 600920422,
+     "events": 80,
+     "rssMb": 266
+    },
+    {
+     "n": 6,
+     "seed": 1600379419,
+     "events": 80,
+     "rssMb": 264
+    },
+    {
+     "n": 7,
+     "seed": 2128164978,
+     "events": 80,
+     "rssMb": 262,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 8,
+     "seed": 882683449,
+     "events": 80,
+     "rssMb": 272,
+     "findings": [
+      "F-0007"
+     ],
+     "recovery": true
+    },
+    {
+     "n": 9,
+     "seed": 1013369822,
+     "events": 80,
+     "rssMb": 266
+    },
+    {
+     "n": 10,
+     "seed": 1510175705,
+     "events": 80,
+     "rssMb": 266,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 7291,
+     "jankyPct": 14.9,
+     "p50Ms": 7.2,
+     "p90Ms": 23.6,
+     "p95Ms": 37.4,
+     "p99Ms": 88.7,
+     "causes": {
+      "slowUiThread": 64,
+      "slowDraw": 5,
+      "highInputLatency": 7
+     }
+    },
+    "cpu": {
+     "seconds": 32.4,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 205,
+     "rssPeakMb": 295,
+     "pssEndMb": 230
+    },
+    "launchMs": [
+     786,
+     713,
+     924
+    ],
+    "noise": [
+     "heap-dump"
+    ],
+    "http": {
+     "requests": 51,
+     "errors": 1,
+     "latencyP50Ms": 227,
+     "latencyP90Ms": 1124,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": [
+    "F-0007"
+   ]
+  },
+  {
+   "id": "t3",
+   "n": 3,
+   "screen": {
+    "id": "SubscribedServices",
+    "confirmed": "unconfirmed"
+   },
+   "recipe": {
+    "name": "rotate",
+    "noTap": false
+   },
+   "seed": 42135,
+   "events": {
+    "planned": 600,
+    "sent": 600
+   },
+   "state": "found",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 165209835,
+     "events": 60,
+     "rssMb": 255
+    },
+    {
+     "n": 2,
+     "seed": 865545,
+     "events": 60,
+     "rssMb": 264
+    },
+    {
+     "n": 3,
+     "seed": 1517524927,
+     "events": 60,
+     "rssMb": 267
+    },
+    {
+     "n": 4,
+     "seed": 1519856770,
+     "events": 60,
+     "rssMb": 275,
+     "escaped": "Wi-Fi was turned off by input and put back"
+    },
+    {
+     "n": 5,
+     "seed": 2006157619,
+     "events": 60,
+     "rssMb": 273,
+     "stressor": {
+      "name": "rotation",
+      "label": "Rotation",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 6,
+     "seed": 1607658023,
+     "events": 60,
+     "rssMb": 279,
+     "findings": [
+      "F-0008"
+     ],
+     "recovery": true
+    },
+    {
+     "n": 7,
+     "seed": 262125237,
+     "events": 60,
+     "rssMb": 273,
+     "stressor": {
+      "name": "rotation",
+      "label": "Rotation",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 8,
+     "seed": 548482306,
+     "events": 60,
+     "rssMb": 282
+    },
+    {
+     "n": 9,
+     "seed": 1577462469,
+     "events": 60,
+     "rssMb": 287
+    },
+    {
+     "n": 10,
+     "seed": 2037987251,
+     "events": 60,
+     "rssMb": 290,
+     "stressor": {
+      "name": "rotation",
+      "label": "Rotation",
+      "effect": "applied",
+      "detail": null
+     }
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 5611,
+     "jankyPct": 11.3,
+     "p50Ms": 9.7,
+     "p90Ms": 18.0,
+     "p95Ms": 27.8,
+     "p99Ms": 119.0,
+     "causes": {
+      "slowUiThread": 87,
+      "slowDraw": 15,
+      "highInputLatency": 5
+     }
+    },
+    "cpu": {
+     "seconds": 29.0,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 206,
+     "rssPeakMb": 283,
+     "pssEndMb": 299
+    },
+    "launchMs": [
+     649,
+     809
+    ],
+    "noise": [],
+    "http": {
+     "requests": 116,
+     "errors": 5,
+     "latencyP50Ms": 183,
+     "latencyP90Ms": 1042,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": [
+    "F-0008",
+    "F-0010"
+   ]
+  },
+  {
+   "id": "t4",
+   "n": 4,
+   "screen": {
+    "id": "Recharge",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "taps",
+    "noTap": false
+   },
+   "seed": 56765,
+   "events": {
+    "planned": 1000,
+    "sent": 0
+   },
+   "state": "aborted",
+   "reason": "Screen did not open: not eligible for this line (postpaid)",
+   "bursts": [],
+   "metrics": null,
+   "findingIds": []
+  },
+  {
+   "id": "t5",
+   "n": 5,
+   "screen": {
+    "id": "PayBill",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "offline",
+    "noTap": false
+   },
+   "seed": 58524,
+   "events": {
+    "planned": 800,
+    "sent": 800
+   },
+   "state": "found",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 1208155866,
+     "events": 80,
+     "rssMb": 232
+    },
+    {
+     "n": 2,
+     "seed": 1914437232,
+     "events": 80,
+     "rssMb": 232
+    },
+    {
+     "n": 3,
+     "seed": 1889099928,
+     "events": 80,
+     "rssMb": 235
+    },
+    {
+     "n": 4,
+     "seed": 2043960071,
+     "events": 80,
+     "rssMb": 230
+    },
+    {
+     "n": 5,
+     "seed": 862434139,
+     "events": 80,
+     "rssMb": 234,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     },
+     "findings": [
+      "F-0009"
+     ]
+    },
+    {
+     "n": 6,
+     "seed": 161163240,
+     "events": 80,
+     "rssMb": 245
+    },
+    {
+     "n": 7,
+     "seed": 1875138819,
+     "events": 80,
+     "rssMb": 249
+    },
+    {
+     "n": 8,
+     "seed": 1076265378,
+     "events": 80,
+     "rssMb": 249
+    },
+    {
+     "n": 9,
+     "seed": 1624480541,
+     "events": 80,
+     "rssMb": 260
+    },
+    {
+     "n": 10,
+     "seed": 1723531849,
+     "events": 80,
+     "rssMb": 263
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 7328,
+     "jankyPct": 9.7,
+     "p50Ms": 9.1,
+     "p90Ms": 22.8,
+     "p95Ms": 29.9,
+     "p99Ms": 92.0,
+     "causes": {
+      "slowUiThread": 40,
+      "slowDraw": 28,
+      "highInputLatency": 1
+     }
+    },
+    "cpu": {
+     "seconds": 37.9,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 222,
+     "rssPeakMb": 308,
+     "pssEndMb": 238
+    },
+    "launchMs": [
+     856
+    ],
+    "noise": [],
+    "http": {
+     "requests": 72,
+     "errors": 0,
+     "latencyP50Ms": 147,
+     "latencyP90Ms": 474,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": [
+    "F-0009"
+   ]
+  },
+  {
+   "id": "t6",
+   "n": 6,
+   "screen": {
+    "id": "settings",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "restore",
+    "noTap": false
+   },
+   "seed": 3432,
+   "events": {
+    "planned": 800,
+    "sent": 800
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 914731697,
+     "events": 80,
+     "rssMb": 221
+    },
+    {
+     "n": 2,
+     "seed": 1423053292,
+     "events": 80,
+     "rssMb": 230
+    },
+    {
+     "n": 3,
+     "seed": 1400251162,
+     "events": 80,
+     "rssMb": 239,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 4,
+     "seed": 736887289,
+     "events": 80,
+     "rssMb": 246,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 5,
+     "seed": 1716796299,
+     "events": 80,
+     "rssMb": 255
+    },
+    {
+     "n": 6,
+     "seed": 995927168,
+     "events": 80,
+     "rssMb": 260
+    },
+    {
+     "n": 7,
+     "seed": 1069655256,
+     "events": 80,
+     "rssMb": 255
+    },
+    {
+     "n": 8,
+     "seed": 1692566037,
+     "events": 80,
+     "rssMb": 250
+    },
+    {
+     "n": 9,
+     "seed": 813867934,
+     "events": 80,
+     "rssMb": 257
+    },
+    {
+     "n": 10,
+     "seed": 343526193,
+     "events": 80,
+     "rssMb": 252
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 7564,
+     "jankyPct": 6.1,
+     "p50Ms": 8.7,
+     "p90Ms": 23.9,
+     "p95Ms": 27.3,
+     "p99Ms": 87.2,
+     "causes": {
+      "slowUiThread": 88,
+      "slowDraw": 32,
+      "highInputLatency": 8
+     }
+    },
+    "cpu": {
+     "seconds": 29.1,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 217,
+     "rssPeakMb": 337,
+     "pssEndMb": 296
+    },
+    "launchMs": [
+     767,
+     669
+    ],
+    "noise": [],
+    "http": {
+     "requests": 125,
+     "errors": 4,
+     "latencyP50Ms": 173,
+     "latencyP90Ms": 1122,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  }
+ ],
+ "findings": [
+  {
+   "id": "F-0007",
+   "kind": "crash",
+   "signature": "NullPointerException: getConsumption() on a null object reference",
+   "frame": "at com.etisalat.view.consumption.ConsumptionActivity.onResume(ConsumptionActivity.kt:212)",
+   "stack": [
+    "java.lang.NullPointerException: Attempt to invoke virtual method 'getConsumption()' on a null object reference",
+    "at com.etisalat.view.consumption.ConsumptionActivity.onResume(ConsumptionActivity.kt:212)",
+    "at android.app.Instrumentation.callActivityOnResume(Instrumentation.java:1531)",
+    "at android.app.Activity.performResume(Activity.java:8735)"
+   ],
+   "count": 2,
+   "tests": [
+    "t2"
+   ],
+   "first": {
+    "test": "t2",
+    "burst": 3,
+    "event": 241,
+    "after": "Process death"
+   },
+   "history": {
+    "state": "new"
+   },
+   "evidence": {
+    "capture": {
+     "state": "kept",
+     "offsetS": 1.2,
+     "screen": "Account history"
+    },
+    "log": [
+     "14:09:31.204 I ActivityTaskManager: START u0 {cmp=com.etisalat_testing/com.etisalat.view.consumption.ConsumptionActivity}",
+     "14:09:31.877 E AndroidRuntime: FATAL EXCEPTION: main",
+     "14:09:31.877 E AndroidRuntime: Process: com.etisalat_testing, PID: 18842",
+     "14:09:31.878 E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke virtual method 'getConsumption()' on a null object reference",
+     "14:09:31.902 I ActivityManager: Process com.etisalat_testing (pid 18842) has died: fg TOP"
+    ]
+   },
+   "replay": {
+    "command": "strata replay F-0007 --until-first",
+    "class": "same-input",
+    "differs": [],
+    "reproduced": {
+     "times": 2,
+     "of": 2
+    }
+   }
+  },
+  {
+   "id": "F-0008",
+   "kind": "anr",
+   "signature": "ANR in MainActivity: Input dispatching timed out (5001 ms)",
+   "frame": "at com.etisalat.mvvm.presentation.screens.home.MainActivity.onConfigurationChanged(MainActivity.kt:418)",
+   "stack": [
+    "Input dispatching timed out (Waiting to send key event because the focused window has not finished processing all of the input events)",
+    "at com.etisalat.mvvm.presentation.screens.home.MainActivity.onConfigurationChanged(MainActivity.kt:418)"
+   ],
+   "count": 1,
+   "tests": [
+    "t3"
+   ],
+   "first": {
+    "test": "t3",
+    "burst": 6,
+    "event": 537,
+    "after": "Large screen"
+   },
+   "history": {
+    "state": "seen",
+    "seenCount": 4,
+    "firstRun": "run-20261212-1630"
+   },
+   "evidence": {
+    "capture": {
+     "state": "withheld",
+     "reason": "OTP screen is in no_capture_screens"
+    },
+    "log": [
+     "14:21:02.114 E ActivityManager: ANR in com.etisalat_testing (com.etisalat_testing/com.etisalat.mvvm.presentation.screens.home.MainActivity)",
+     "14:21:02.114 E ActivityManager: Reason: Input dispatching timed out (5001 ms)"
+    ]
+   },
+   "replay": {
+    "command": "strata replay F-0008 --until-first",
+    "class": "same-input-env",
+    "differs": [],
+    "reproduced": {
+     "times": 1,
+     "of": 3
+    }
+   }
+  },
+  {
+   "id": "F-0009",
+   "kind": "http-loop",
+   "signature": "GET /Saytar/rest/profile/reload called 14 times in 10 s",
+   "frame": "after network came back",
+   "stack": [],
+   "count": 3,
+   "tests": [
+    "t5"
+   ],
+   "first": {
+    "test": "t5",
+    "burst": 5,
+    "event": 388,
+    "after": "Network off"
+   },
+   "history": {
+    "state": "quiet",
+    "quietRuns": 3
+   },
+   "evidence": {
+    "capture": {
+     "state": "kept",
+     "offsetS": 0.4,
+     "screen": "Pay bill"
+    },
+    "log": [
+     "14:33:10.001 I okhttp.OkHttpClient: --> GET https://stg.etisalat.eg/Saytar/rest/profile/reload h2",
+     "… 13 more in 9.6 s"
+    ]
+   },
+   "replay": {
+    "command": "strata replay F-0009 --until-first",
+    "class": "best-effort",
+    "differs": [
+     "Android version (14 then, 15 now)"
+    ],
+    "reproduced": {
+     "times": 0,
+     "of": 1
+    }
+   }
+  },
+  {
+   "id": "F-0010",
+   "kind": "leak",
+   "signature": "SubscribedServicesFragment leaked: retained by RxBus subscriber",
+   "frame": "com.etisalat.utils.RxBus.subscribers → SubscribedServicesFragment",
+   "stack": [],
+   "count": 1,
+   "tests": [
+    "t3"
+   ],
+   "first": {
+    "test": "t3",
+    "burst": null,
+    "event": null,
+    "after": null,
+    "approximate": "first seen during test 3"
+   },
+   "history": {
+    "state": "uncovered",
+    "since": "2026-12-10"
+   },
+   "evidence": {
+    "capture": {
+     "state": "off",
+     "reason": "Leaks have no picture"
+    },
+    "log": [
+     "14:24:48.330 D LeakCanary: 1 APPLICATION LEAKS",
+     "14:24:48.331 D LeakCanary: ├─ com.etisalat.utils.RxBus instance"
+    ]
+   },
+   "replay": {
+    "command": "strata replay t3 --run run-20261216-1403",
+    "class": "same-input",
+    "differs": [],
+    "reproduced": {
+     "times": 0,
+     "of": 0
+    }
+   }
+  }
+ ],
+ "skipped": [
+  {
+   "stressor": "language",
+   "reason": "Needs a per-app language the app doesn't follow (spec item 16)"
+  }
+ ],
+ "notes": [
+  "Text evidence is redacted on a best-effort basis.",
+  "Captures show a logged-in account."
+ ],
+ "stratErrors": []
+}

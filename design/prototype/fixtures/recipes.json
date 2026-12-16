@@ -1,0 +1,156 @@
+{
+ "schema": "strata/1",
+ "recipes": [
+  {
+   "name": "sweep",
+   "noTap": true,
+   "description": "Opens and scrolls each screen, then applies every stressor once.",
+   "events": 120,
+   "burst": 20,
+   "throttleMs": 600,
+   "mix": {
+    "scroll": 85,
+    "back": 15
+   },
+   "stressors": {
+    "rotation": 1,
+    "largescreen": 1,
+    "processdeath": 1,
+    "background": 1,
+    "darkmode": 1,
+    "font": 1,
+    "language": 1,
+    "network": 1,
+    "permission": 1
+   }
+  },
+  {
+   "name": "taps",
+   "noTap": false,
+   "description": "Random taps and swipes at a human pace.",
+   "events": 1000,
+   "burst": 100,
+   "throttleMs": 250,
+   "mix": {
+    "tap": 60,
+    "scroll": 30,
+    "pinch": 5,
+    "back": 5
+   },
+   "stressors": {}
+  },
+  {
+   "name": "fast",
+   "noTap": false,
+   "description": "Taps with no pause. Finds double-tap and tap-while-loading bugs.",
+   "events": 2000,
+   "burst": 200,
+   "throttleMs": 0,
+   "mix": {
+    "tap": 85,
+    "scroll": 10,
+    "back": 5
+   },
+   "stressors": {}
+  },
+  {
+   "name": "restore",
+   "noTap": false,
+   "description": "Taps, then process death, background and theme changes.",
+   "events": 800,
+   "burst": 80,
+   "throttleMs": 250,
+   "mix": {
+    "tap": 60,
+    "scroll": 35,
+    "back": 5
+   },
+   "stressors": {
+    "processdeath": 0.4,
+    "background": 0.3,
+    "darkmode": 0.25
+   }
+  },
+  {
+   "name": "rotate",
+   "noTap": false,
+   "description": "Taps with rotation and large-screen switches.",
+   "events": 600,
+   "burst": 60,
+   "throttleMs": 250,
+   "mix": {
+    "tap": 60,
+    "scroll": 35,
+    "back": 5
+   },
+   "stressors": {
+    "rotation": 0.5,
+    "largescreen": 0.3
+   }
+  },
+  {
+   "name": "offline",
+   "noTap": false,
+   "description": "Taps while the network drops and comes back.",
+   "events": 800,
+   "burst": 80,
+   "throttleMs": 300,
+   "mix": {
+    "tap": 60,
+    "scroll": 35,
+    "back": 5
+   },
+   "stressors": {
+    "network": 0.5,
+    "background": 0.15
+   }
+  },
+  {
+   "name": "bigtext",
+   "noTap": false,
+   "description": "Font scale 1.5 and slow scrolls, a capture every burst.",
+   "events": 300,
+   "burst": 50,
+   "throttleMs": 400,
+   "mix": {
+    "tap": 30,
+    "scroll": 70
+   },
+   "stressors": {
+    "font": 1
+   },
+   "capturesEveryBurst": true
+  },
+  {
+   "name": "chaos",
+   "noTap": false,
+   "description": "Everything at once, fast.",
+   "events": 1500,
+   "burst": 100,
+   "throttleMs": 100,
+   "mix": {
+    "tap": 70,
+    "scroll": 25,
+    "pinch": 5
+   },
+   "stressors": {
+    "processdeath": 0.25,
+    "background": 0.2,
+    "darkmode": 0.15,
+    "network": 0.25,
+    "rotation": 0.2
+   }
+  }
+ ],
+ "stressors": {
+  "rotation": "Rotation",
+  "largescreen": "Large screen",
+  "processdeath": "Process death",
+  "background": "Background",
+  "darkmode": "Dark mode",
+  "font": "Font size",
+  "language": "App language",
+  "network": "Network off",
+  "permission": "Permission revoke"
+ }
+}

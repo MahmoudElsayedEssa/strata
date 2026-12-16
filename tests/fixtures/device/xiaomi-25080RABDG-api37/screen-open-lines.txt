@@ -1,0 +1,1 @@
+12-16 17:24:43.758  2259  4419 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.etisalat/.IconDefault} with LAUNCH_MULTIPLE from uid 2000 from pid 2810 callingPackage com.android.shell (com.android.shell) (BAL_ALLOW_PERMISSION) result code=3

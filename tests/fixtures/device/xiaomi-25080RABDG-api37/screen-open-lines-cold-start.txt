@@ -1,0 +1,4 @@
+12-16 17:08:42.281  2259  3654 I ActivityTaskManager: START u0 {flg=0x10000000 xflg=0x5 cmp=com.etisalat/.IconDefault} with LAUNCH_MULTIPLE from uid 2000 from pid 23411 callingPackage com.android.shell (com.android.shell) (BAL_ALLOW_PERMISSION) result code=0
+12-16 17:08:45.268  2259  2322 I ActivityTaskManager: Displayed com.etisalat/.IconDefault for user 0: +2s999ms
+12-16 17:08:48.524  2259  3866 I ActivityTaskManager: START u0 {xflg=0x4 cmp=com.etisalat/.mvvm.presentation.screens.home.MainActivity} with LAUNCH_SINGLE_TASK from uid 10534 from pid 23414 callingPackage com.etisalat (com.etisalat) (sr=<digits>) (BAL_ALLOW_VISIBLE_WINDOW) result code=0
+12-16 17:08:49.570  2259  2322 I ActivityTaskManager: Displayed com.etisalat/.mvvm.presentation.screens.home.MainActivity for user 0: +1s52ms

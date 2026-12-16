@@ -1,0 +1,7 @@
+#!/bin/sh
+# Agents never push unless the product owner said yes in chat (docs/autopilot.md). People are not affected.
+# Agent = Claude Code (CLAUDECODE), Codex (CODEX_*), Gemini CLI (GEMINI_CLI), or anything that sets AGENT=1.
+if [ -z "${CLAUDECODE:-}${GEMINI_CLI:-}${AGENT:-}" ] && ! env | grep -q '^CODEX_'; then exit 0; fi
+[ "${AGENT_ALLOW_PUSH:-0}" = "1" ] && exit 0
+echo "pre-push guard: agents may not push. Only after the product owner's yes in chat, rerun with AGENT_ALLOW_PUSH=1." >&2
+exit 1

@@ -1,0 +1,3 @@
+12-16 17:24:43.064  1824  1824 I adbd    : adbd service requested 'shell,v2,raw:getprop log.tag.LeakCanary'
+12-16 17:24:43.156  1824  1824 I adbd    : adbd service requested 'shell,v2,raw:setprop log.tag.LeakCanary D'
+12-16 17:24:43.252  1824  1824 I adbd    : adbd service requested 'shell,v2,raw:getprop log.tag.LeakCanary'

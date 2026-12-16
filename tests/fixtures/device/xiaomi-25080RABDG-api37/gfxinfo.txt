@@ -1,0 +1,176 @@
+Applications Graphics Acceleration Info:
+Uptime: <digits> Realtime: <digits>
+
+** Graphics info for pid 31687 [com.etisalat] **
+
+Stats since: 404782386396202ns
+Total frames rendered: 10697
+Janky frames: 30 (0.28%)
+Janky frames (legacy): 9117 (85.23%)
+50th percentile: 14ms
+90th percentile: 18ms
+95th percentile: 22ms
+99th percentile: 48ms
+Number Missed Vsync: 27
+Number High input latency: 21302
+Number Slow UI thread: 29
+Number Slow bitmap uploads: 0
+Number Slow issue draw commands: 30
+Number Frame deadline missed: 30
+Number Frame deadline missed (legacy): 33
+HISTOGRAM: 5ms=34 6ms=14 7ms=22 8ms=10 9ms=12 10ms=4 11ms=188 12ms=1314 13ms=2452 14ms=4078 15ms=738 16ms=470 17ms=258 18ms=218 19ms=128 20ms=94 21ms=86 22ms=58 23ms=52 24ms=54 25ms=32 26ms=32 27ms=14 28ms=26 29ms=22 30ms=16 31ms=14 32ms=30 34ms=16 36ms=14 38ms=16 40ms=22 42ms=4 44ms=20 46ms=18 48ms=12 53ms=12 57ms=19 61ms=2 65ms=2 69ms=2 73ms=4 77ms=0 81ms=3 85ms=2 89ms=5 93ms=2 97ms=0 101ms=2 105ms=0 109ms=0 113ms=2 117ms=0 121ms=0 125ms=0 129ms=2 133ms=5 150ms=5 200ms=6 250ms=0 300ms=3 350ms=3 400ms=2 450ms=2 500ms=0 550ms=0 600ms=3 650ms=0 700ms=0 750ms=7 800ms=7 850ms=0 900ms=0 950ms=0 1000ms=0 1050ms=0 1100ms=3 1150ms=0 1200ms=0 1250ms=0 1300ms=0 1350ms=0 1400ms=0 1450ms=0 1500ms=0 1550ms=0 1600ms=0 1650ms=0 1700ms=0 1750ms=0 1800ms=0 1850ms=0 1900ms=0 1950ms=0 2000ms=0 2050ms=0 2100ms=0 2150ms=0 2200ms=0 2250ms=0 2300ms=0 2350ms=0 2400ms=0 2450ms=0 2500ms=0 2550ms=0 2600ms=0 2650ms=0 2700ms=0 2750ms=0 2800ms=0 2850ms=0 2900ms=0 2950ms=0 3000ms=0 3050ms=0 3100ms=0 3150ms=0 3200ms=0 3250ms=0 3300ms=0 3350ms=0 3400ms=0 3450ms=0 3500ms=0 3550ms=0 3600ms=0 3650ms=0 3700ms=0 3750ms=0 3800ms=0 3850ms=0 3900ms=0 3950ms=0 4000ms=0 4050ms=0 4100ms=0 4150ms=0 4200ms=0 4250ms=0 4300ms=0 4350ms=0 4400ms=0 4450ms=0 4500ms=0 4550ms=0 4600ms=0 4650ms=0 4700ms=0 4750ms=0 4800ms=0 4850ms=0 4900ms=0 4950ms=0
+50th gpu percentile: 5ms
+90th gpu percentile: 7ms
+95th gpu percentile: 8ms
+99th gpu percentile: 10ms
+GPU HISTOGRAM: 1ms=4 2ms=249 3ms=638 4ms=788 5ms=3856 6ms=2744 7ms=1752 8ms=381 9ms=131 10ms=76 11ms=56 12ms=16 13ms=4 14ms=0 15ms=2 16ms=0 17ms=0 18ms=0 19ms=0 20ms=0 21ms=0 22ms=0 23ms=0 24ms=0 25ms=0 4950ms=0
+
+Pipeline=Skia (OpenGL)
+Memory policy:
+  Max surface area: 3548160
+  Max resource usage: 1532.81MB (x144)
+  Background retention: 50% (altUiHidden = true)
+  GPU Context timeout: 10
+Contexts: 5 (stopped = 4)
+CPU Caches:
+  Glyph Cache: 546.46 KB (1 entry)
+  Glyph Count: 170 
+Total CPU memory usage:
+  559575 bytes, 546.46 KB (0.00 bytes is purgeable)
+
+GPU Caches:
+  Other:
+    Other: 16.70 KB (1 entry)
+    Buffer Object: 2.05 KB (2 entries)
+  Image:
+    Texture: 9.77 MB (44 entries)
+  Scratch:
+    RenderTarget: 17.97 MB (27 entries)
+    Texture: 2.00 MB (2 entries)
+    Buffer Object: 78.03 KB (3 entries)
+Total GPU memory usage:
+  <digits> bytes, 29.84 MB (4.97 MB is purgeable)
+Pipeline Cache: inactiveDetail dimensions: 
+Buffer Object:				30720		{0x0}	1
+Texture:				855432		{654x327}	5
+Texture:				251640		{233x270}	6
+Buffer Object:				32		{0x0}	1
+Buffer Object:				49152		{0x0}	1
+Texture:				2097152		{2048x1024}	1
+Texture:				2107		{49x43}	1
+Texture:				4096		{64x64}	1
+Texture:				6084		{78x78}	9
+Texture:				4225		{65x65}	5
+Texture:				594696		{349x426}	3
+RenderTarget:				409600		{320x320}	2
+RenderTarget:				393216		{1536x256}	1
+RenderTarget:				1572864		{1536x256}	4
+Texture:				128		{128x1}	1
+RenderTarget:				104329		{323x323}	1
+RenderTarget:				1966080		{960x512}	3
+RenderTarget:				262144		{256x256}	3
+Texture:				3481		{59x59}	1
+RenderTarget:				1310720		{1280x256}	1
+RenderTarget:				1638400		{1280x320}	1
+Texture:				1700168		{922x461}	1
+Texture:				691488		{588x294}	1
+Texture:				9604		{49x49}	1
+Texture:				22496		{76x74}	1
+Texture:				16900		{65x65}	4
+Texture:				9016		{49x46}	1
+Texture:				24336		{78x78}	1
+Texture:				46656		{108x108}	1
+Buffer Object:				180		{0x0}	1
+Buffer Object:				1920		{0x0}	1
+Texture:				16384		{64x64}	1
+Texture:				64		{8x8}	1
+RenderTarget:				1048576		{1024x256}	1
+RenderTarget:				262144		{512x128}	1
+RenderTarget:				65536		{256x64}	2
+RenderTarget:				32768		{128x64}	1
+RenderTarget:				16384		{128x32}	1
+RenderTarget:				65536		{128x128}	1
+RenderTarget:				16384		{64x64}	2
+RenderTarget:				8192		{32x64}	1
+RenderTarget:				4096		{32x32}	1
+
+GraphicBufferAllocator buffers:
+            Handle |         Size |     W (Stride) x H | Layers |   Format |      Usage | Requestor
+0xb400007eb5e8f810 |  1671.12 KiB |  922 ( 928) x  461 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e92410 | 13860.00 KiB | 1280 (1280) x 2772 |      1 |        1 | 0x40000000000b00 | VRI[MainActivity]#12(BLAST Consumer)12
+0xb400007eb5e92f10 | 13860.00 KiB | 1280 (1280) x 2772 |      1 |        1 | 0x40000000000b00 | VRI[MainActivity]#12(BLAST Consumer)12
+0xb400007eb5e93490 | 13860.00 KiB | 1280 (1280) x 2772 |      1 |        1 | 0x40000000000b00 | VRI[MainActivity]#12(BLAST Consumer)12
+0xb400007eb5e9a970 |   837.94 KiB |  654 ( 656) x  327 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9c7b0 |   253.12 KiB |  233 ( 240) x  270 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9df10 |   253.12 KiB |  233 ( 240) x  270 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9e070 |   253.12 KiB |  233 ( 240) x  270 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9e750 |   837.94 KiB |  654 ( 656) x  327 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9ecd0 |   253.12 KiB |  233 ( 240) x  270 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9ef90 |   253.12 KiB |  233 ( 240) x  270 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9f250 |   253.12 KiB |  233 ( 240) x  270 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5e9fbf0 |   837.94 KiB |  654 ( 656) x  327 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5ea3450 |   585.75 KiB |  349 ( 352) x  426 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5ea6b50 |   837.94 KiB |  654 ( 656) x  327 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5ea7d30 | 13860.00 KiB | 1280 (1280) x 2772 |      1 |        1 | 0x40000000000b00 | VRI[MainActivity]#12(BLAST Consumer)12
+0xb400007eb5ea82b0 |   837.94 KiB |  654 ( 656) x  327 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5eab170 |   585.75 KiB |  349 ( 352) x  426 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5eb4750 |   585.75 KiB |  349 ( 352) x  426 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+0xb400007eb5ebeaf0 |   679.88 KiB |  588 ( 592) x  294 |      1 |        1 | 0x     100 | AHardwareBuffer pid [31687]
+Total allocated by GraphicBufferAllocator (estimate): 65256.69 KB
+Imported gralloc buffers:
++ name:AHardwareBuffer pid [31687], id:<digits>, size:837.94KiB, w/h:654x327, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:654x327, stride:2624 bytes, size:858048
++ name:VRI[MainActivity]#12(BLAST Consumer)12, id:<digits>, size:14138.00KiB, w/h:1280x2772, usage: 0x40000000000b00, req fmt:1, fourcc/mod:<digits>/<digits>, dataspace: 0x0, compressed: true
+	planes: R/G/B/A:	 w/h:1280x2784, stride:5120 bytes, size:<digits>
++ name:VRI[MainActivity]#12(BLAST Consumer)12, id:<digits>, size:14138.00KiB, w/h:1280x2772, usage: 0x40000000000b00, req fmt:1, fourcc/mod:<digits>/<digits>, dataspace: 0x0, compressed: true
+	planes: R/G/B/A:	 w/h:1280x2784, stride:5120 bytes, size:<digits>
++ name:AHardwareBuffer pid [31687], id:<digits>, size:585.75KiB, w/h:349x426, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:349x426, stride:1408 bytes, size:599808
++ name:VRI[MainActivity]#12(BLAST Consumer)12, id:<digits>, size:14138.00KiB, w/h:1280x2772, usage: 0x40000000000b00, req fmt:1, fourcc/mod:<digits>/<digits>, dataspace: 0x8810000, compressed: true
+	planes: R/G/B/A:	 w/h:1280x2784, stride:5120 bytes, size:<digits>
++ name:AHardwareBuffer pid [31687], id:<digits>, size:585.75KiB, w/h:349x426, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:349x426, stride:1408 bytes, size:599808
++ name:AHardwareBuffer pid [31687], id:<digits>, size:585.75KiB, w/h:349x426, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:349x426, stride:1408 bytes, size:599808
++ name:AHardwareBuffer pid [31687], id:<digits>, size:1671.12KiB, w/h:922x461, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:922x461, stride:3712 bytes, size:1711232
++ name:VRI[MainActivity]#12(BLAST Consumer)12, id:<digits>, size:14138.00KiB, w/h:1280x2772, usage: 0x40000000000b00, req fmt:1, fourcc/mod:<digits>/<digits>, dataspace: 0x8810000, compressed: true
+	planes: R/G/B/A:	 w/h:1280x2784, stride:5120 bytes, size:<digits>
++ name:AHardwareBuffer pid [31687], id:<digits>, size:837.94KiB, w/h:654x327, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:654x327, stride:2624 bytes, size:858048
++ name:AHardwareBuffer pid [31687], id:<digits>, size:837.94KiB, w/h:654x327, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:654x327, stride:2624 bytes, size:858048
++ name:AHardwareBuffer pid [31687], id:<digits>, size:837.94KiB, w/h:654x327, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:654x327, stride:2624 bytes, size:858048
++ name:AHardwareBuffer pid [31687], id:<digits>, size:253.12KiB, w/h:233x270, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:233x270, stride:960 bytes, size:259200
++ name:AHardwareBuffer pid [31687], id:<digits>, size:253.12KiB, w/h:233x270, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:233x270, stride:960 bytes, size:259200
++ name:AHardwareBuffer pid [31687], id:<digits>, size:253.12KiB, w/h:233x270, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:233x270, stride:960 bytes, size:259200
++ name:AHardwareBuffer pid [31687], id:<digits>, size:253.12KiB, w/h:233x270, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:233x270, stride:960 bytes, size:259200
++ name:AHardwareBuffer pid [31687], id:<digits>, size:253.12KiB, w/h:233x270, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:233x270, stride:960 bytes, size:259200
++ name:AHardwareBuffer pid [31687], id:<digits>, size:253.12KiB, w/h:233x270, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:233x270, stride:960 bytes, size:259200
++ name:AHardwareBuffer pid [31687], id:<digits>, size:679.88KiB, w/h:588x294, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:588x294, stride:2368 bytes, size:696192
++ name:AHardwareBuffer pid [31687], id:<digits>, size:837.94KiB, w/h:654x327, usage: 0x100, req fmt:1, fourcc/mod:<digits>/0, dataspace: 0x0, compressed: false
+	planes: R/G/B/A:	 w/h:654x327, stride:2624 bytes, size:858048
+Total imported by gralloc: 66368.69KiB
+
+Profile data in ms:
+
+	com.etisalat/com.etisalat.mvvm.presentation.screens.home.MainActivity/android.view.ViewRootImpl@4a61727 (visibility=0)
+View hierarchy:
+
+  com.etisalat/com.etisalat.mvvm.presentation.screens.home.MainActivity/android.view.ViewRootImpl@4a61727
+  15 views, 27.28 kB of render nodes
+
+
+  Dynamic VRI BBQ Log.  render_draw: false  hdr_dimmer: false  blur_blend: false  hwui_window_decor: false  sync_barrier: false
+
+Total ViewRootImpl   : 1
+Total attached Views : 15
+Total RenderNode     : 27.28 kB (used) / 55.24 kB (capacity)

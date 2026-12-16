@@ -1,0 +1,64 @@
+{
+ "schema": "strata/1",
+ "runId": "run-20261216-0939",
+ "folder": "2026-12-16_09-39",
+ "status": "refused",
+ "exitCode": 2,
+ "restored": true,
+ "reason": "Recipe taps is not allowed on a production backend. Pick a no-tap recipe or use a staging or mockup build.",
+ "startedAt": "2026-12-16T09:39:12",
+ "endedAt": "2026-12-16T09:39:13",
+ "device": {
+  "serial": "8a7b2c1d",
+  "model": "Redmi Note 12",
+  "manufacturer": "Xiaomi",
+  "android": "13",
+  "api": 33,
+  "abi": "arm64-v8a",
+  "emulator": false,
+  "connection": "usb",
+  "screen": {
+   "widthPx": 1080,
+   "heightPx": 2400,
+   "density": 440
+  },
+  "battery": {
+   "level": 71,
+   "tempC": 33.5
+  }
+ },
+ "app": {
+  "package": "com.etisalat",
+  "versionName": "37.6.0",
+  "versionCode": 10789,
+  "buildType": "debug",
+  "flavor": "prod",
+  "debuggable": true
+ },
+ "backend": {
+  "class": "production",
+  "decidedAt": "09:41:52",
+  "evidence": [
+   {
+    "host": "mab.etisalat.com.eg",
+    "kind": "production",
+    "calls": 9
+   },
+   {
+    "host": "analytics.etisalat.eg",
+    "kind": "neutral",
+    "calls": 2
+   }
+  ],
+  "notSeen": "Calls from web views, Flutter and image loading are not seen."
+ },
+ "plan": {
+  "name": null,
+  "tests": 2
+ },
+ "tests": [],
+ "findings": [],
+ "skipped": [],
+ "notes": [],
+ "stratErrors": []
+}

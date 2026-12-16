@@ -1,0 +1,80 @@
+Applications Memory Usage (in Kilobytes):
+Uptime: <digits> Realtime: <digits>
+
+** MEMINFO in pid 31687 [com.etisalat] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap   138761   138668       52       18   140904   166052   155725     5468
+  Dalvik Heap    25907    25868        4       45    28552    50044    25468    24576
+ Dalvik Other    33364    15240        0        0    51804                           
+        Stack     4760     4760        0        0     4768                           
+       Ashmem       48        0        0        0     2468                           
+    Other dev       17        0       16        0      748                           
+     .so mmap     5861      412      680       13    81060                           
+    .jar mmap     3881        0     1188        0    67140                           
+    .apk mmap    27766      388    23872        0    45212                           
+    .ttf mmap      859        0       64        0     3972                           
+    .dex mmap   191229   191172       12        0   192404                           
+    .oat mmap       16        0        0        0     1704                           
+    .art mmap     9588     8820      460       34    21088                           
+   Other mmap     2016        4      652        0     5488                           
+   EGL mtrack    23285    23285        0        0    23285                           
+    GL mtrack    68868    68868        0        0    68868                           
+        Memfd      143      128        0        0      160                           
+      Unknown    26545    26064      460        8    27476                           
+        TOTAL   563032   503677    27460      118   767101   216096   181193    30044
+ 
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:    35148                          49640
+         Native Heap:   138668                         140904
+                Code:   218124                         428080
+               Stack:     4760                           4768
+            Graphics:    92153                          92153
+       Private Other:    42284
+              System:    31895
+             Unknown:                                   51556
+ 
+           TOTAL PSS:   563032            TOTAL RSS:   767101       TOTAL SWAP PSS:      118
+ 
+ Objects
+               Views:      276         ViewRootImpl:        2
+         AppContexts:       49           Activities:        9
+              Assets:       76        AssetManagers:        0
+       Local Binders:       82        Proxy Binders:      134
+       Parcel memory:       38         Parcel count:      131
+    Death Recipients:        4             WebViews:        0
+ 
+ Native Allocations
+                         Count                       Total(kB)
+                        ------                         ------
+    Other (malloced):     4042                           1439
+ Other (nonmalloced):      253                            177
+   Bitmap (malloced):      202                          57265
+Bitmap (nonmalloced):       16                           9816
+ 
+ Mapped Bitmaps
+                         Count                       Size(KB)
+                        ------                         ------
+              Mapped:        0                              0
+              Unique:        0                              0
+ 
+ SQL
+         MEMORY_USED:       80
+  PAGECACHE_OVERFLOW:       16          MALLOC_SIZE:       46
+ 
+ DATABASES
+      pgsz     dbsz   Lookaside(b) cache hits cache misses cache size  Dbname
+PER CONNECTION STATS
+         4       56             32     1    22     2  /data/user/0/com.etisalat/databases/com.google.android.datatransport.events
+POOL STATS
+     cache hits  cache misses    cache size  Dbname
+              1            23             2  /data/user/0/com.etisalat/databases/com.google.android.datatransport.events
+ 
+ Asset Allocations
+    : 2K
+    : 2K
+    : 5K
+    : 5K

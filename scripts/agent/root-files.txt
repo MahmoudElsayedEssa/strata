@@ -1,0 +1,6 @@
+.gitattributes
+.gitignore
+AGENTS.md
+CLAUDE.md
+README.md
+STATE.md

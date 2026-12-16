@@ -1,0 +1,112 @@
+{
+ "schema": "strata/1",
+ "runs": [
+  {
+   "runId": "run-20261216-1403",
+   "folder": "2026-12-16_14-03",
+   "status": "completed",
+   "exitCode": 1,
+   "startedAt": "2026-12-16T14:03:11",
+   "endedAt": "2026-12-16T14:41:55",
+   "device": "Pixel 8",
+   "app": "com.etisalat_testing 37.6.0 stagingDebug",
+   "backend": "test",
+   "tests": {
+    "passed": 2,
+    "found": 3,
+    "aborted": 1
+   },
+   "findings": 4,
+   "restored": true,
+   "reason": null
+  },
+  {
+   "runId": "run-20261216-0942",
+   "folder": "2026-12-16_09-42",
+   "status": "interrupted",
+   "exitCode": 4,
+   "startedAt": "2026-12-16T09:42:05",
+   "endedAt": "2026-12-16T09:51:40",
+   "device": "Redmi Note 12",
+   "app": "com.etisalat 37.6.0 prodDebug",
+   "backend": "production",
+   "tests": {
+    "passed": 2,
+    "aborted": 1,
+    "notrun": 1
+   },
+   "findings": 0,
+   "restored": false,
+   "reason": "Device disconnected (8a7b2c1d) and did not come back within 60 s"
+  },
+  {
+   "runId": "run-20261216-0939",
+   "folder": "2026-12-16_09-39",
+   "status": "refused",
+   "exitCode": 2,
+   "startedAt": "2026-12-16T09:39:12",
+   "endedAt": "2026-12-16T09:39:13",
+   "device": "Redmi Note 12",
+   "app": "com.etisalat 37.6.0 prodDebug",
+   "backend": "production",
+   "tests": {},
+   "findings": 0,
+   "restored": true,
+   "reason": "Recipe taps is not allowed on a production backend. Pick a no-tap recipe or use a staging or mockup build."
+  },
+  {
+   "runId": "run-20261212-1630",
+   "folder": "2026-12-12_16-30",
+   "status": "completed",
+   "exitCode": 1,
+   "startedAt": "2026-12-12T16:30:00",
+   "endedAt": "2026-12-12T17:05:12",
+   "device": "Pixel 8",
+   "app": "com.etisalat_testing 37.5.2 stagingDebug",
+   "backend": "test",
+   "tests": {
+    "passed": 5,
+    "found": 1
+   },
+   "findings": 1,
+   "restored": true,
+   "reason": null
+  }
+ ],
+ "trends": {
+  "MyUsage": {
+   "recipe": "taps",
+   "jankyPct": [
+    9.1,
+    8.7,
+    9.4,
+    8.9,
+    8.2
+   ],
+   "cpuPer1k": [
+    4.1,
+    4.0,
+    4.4,
+    4.2,
+    4.2
+   ]
+  },
+  "AccountHistory": {
+   "recipe": "restore",
+   "jankyPct": [
+    10.2,
+    11.0,
+    10.8,
+    11.8,
+    14.9
+   ],
+   "cpuPer1k": [
+    5.1,
+    5.3,
+    5.2,
+    5.8,
+    6.6
+   ]
+  }
+ }
+}

@@ -1,0 +1,18 @@
+12-16 17:08:48.691 23414 23644 I okhttp.OkHttpClient: --> GET https://mab.etisalat.com.eg:11003/Saytar/rest/account/profile?<query> http/1.1
+12-16 17:08:48.889 23414 23644 I okhttp.OkHttpClient: --> POST https://mab.etisalat.com.eg:11003/Saytar/rest/quickAccess/refreshSession http/1.1
+12-16 17:08:49.032 23414 23644 I okhttp.OkHttpClient: <-- 200 OK https://mab.etisalat.com.eg:11003/Saytar/rest/quickAccess/refreshSession (142ms)
+12-16 17:08:49.843 23414 23644 I okhttp.OkHttpClient: <-- 200 OK https://mab.etisalat.com.eg:11003/Saytar/rest/account/profile?<query> (1151ms)
+12-16 17:08:50.207 23414 23665 I okhttp.OkHttpClient: --> GET https://api.twistmena.com/music/guest/tracks
+12-16 17:08:50.379 23414 23669 I okhttp.OkHttpClient: --> GET https://mab.etisalat.com.eg:11003/Saytar/rest/servicemanagement/getGenericConsumptionsV2?<query>
+12-16 17:08:50.582 23414 23665 I okhttp.OkHttpClient: <-- 200 https://api.twistmena.com/music/guest/tracks (374ms)
+12-16 17:08:51.793 23414 23669 I okhttp.OkHttpClient: <-- 200 OK https://mab.etisalat.com.eg:11003/Saytar/rest/servicemanagement/getGenericConsumptionsV2?<query> (1413ms)
+12-16 17:08:51.981 23414 23472 I okhttp.OkHttpClient: --> GET https://mab.etisalat.com.eg:11003/Saytar/rest/downloadAndGet/availableOfferV2?<query> http/1.1
+12-16 17:08:51.987 23414 23655 I okhttp.OkHttpClient: --> GET https://mab.etisalat.com.eg:11003/Saytar/rest/dailyTipsWS/dailyTipsExtraGift?<query> http/1.1
+12-16 17:08:51.987 23414 23656 I okhttp.OkHttpClient: --> GET https://mab.etisalat.com.eg:11003/Saytar/rest/services/getDigitalProduct?<query> http/1.1
+12-16 17:08:51.998 23414 23682 I okhttp.OkHttpClient: --> GET https://mab.etisalat.com.eg:11003/Saytar/rest/address/getAddresses http/1.1
+12-16 17:08:52.141 23414 23682 I okhttp.OkHttpClient: <-- 200  https://mab.etisalat.com.eg:11003/Saytar/rest/address/getAddresses (142ms)
+12-16 17:08:52.169 23414 23687 I okhttp.OkHttpClient: --> POST https://mab.etisalat.com.eg:11003/Saytar/rest/servicemanagement/getHomePageCardsV2
+12-16 17:08:52.428 23414 23472 I okhttp.OkHttpClient: <-- 200 OK https://mab.etisalat.com.eg:11003/Saytar/rest/downloadAndGet/availableOfferV2?<query> (446ms)
+12-16 17:08:52.655 23414 23655 I okhttp.OkHttpClient: <-- 200 OK https://mab.etisalat.com.eg:11003/Saytar/rest/dailyTipsWS/dailyTipsExtraGift?<query> (667ms)
+12-16 17:08:52.901 23414 23656 I okhttp.OkHttpClient: <-- 200 OK https://mab.etisalat.com.eg:11003/Saytar/rest/services/getDigitalProduct?<query> (913ms)
+12-16 17:08:53.034 23414 23687 I okhttp.OkHttpClient: <-- 200 OK https://mab.etisalat.com.eg:11003/Saytar/rest/servicemanagement/getHomePageCardsV2 (862ms)

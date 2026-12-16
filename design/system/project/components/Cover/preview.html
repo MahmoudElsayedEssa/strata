@@ -1,0 +1,93 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Strata</title>
+<style>
+  html, body { margin:0; height:100%; }
+  body { background:var(--ground); color:var(--ink); font-family:var(--font-sans); overflow:hidden; }
+  .cover { position:relative; height:288px; overflow:hidden; }
+  .art { position:absolute; top:0; left:480px; width:480px; height:288px; overflow:hidden; }
+  .art svg { display:block; width:500px; height:288px; }
+  .s2 { fill:var(--stratum-2); } .s3 { fill:var(--stratum-3); } .s4 { fill:var(--stratum-4); } .s5 { fill:var(--stratum-5); }
+  .f { fill:var(--found); }
+  .t { rx:var(--radius-sm); }
+  .words { position:absolute; left:var(--space-6); bottom:var(--space-6); max-width:440px; }
+  .name { margin:0; font-family:var(--font-mono); font-size:112px; line-height:.9; font-weight:600; letter-spacing:-.03em; color:var(--ink); }
+  .tag { margin:var(--space-2) 0 0 6px; font-size:14px; line-height:20px; color:var(--ink-muted); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 500 288" width="500" height="288">
+<!--
+  blocks      stratum-2..stratum-5 as seven unequal horizontal layers (24 to 56 tall), stacked 4px apart, bleeding off the right edge; one found diamond, 10px, the only state colour
+  arrangement a strip of unequal bands, each band's left edge offset like sediment, so the cut reads as rock seen from the side
+  pattern     tiles cut by radius-sm, from "each burst a band in a layer" (RunStrata): every layer is split into bursts with space-1 gaps, 53 tiles
+  scales      gaps space-1 (4px); tile widths 32 to 96 (space-6 to 3x space-6); layer heights space-5 to space-7 plus 40 and 56; corners radius-sm
+-->
+<rect class="s2 t" x="32" y="0" width="64" height="40" rx="3"/>
+<rect class="s2 t" x="100" y="0" width="48" height="40" rx="3"/>
+<rect class="s2 t" x="152" y="0" width="80" height="40" rx="3"/>
+<rect class="s2 t" x="236" y="0" width="32" height="40" rx="3"/>
+<rect class="s2 t" x="272" y="0" width="32" height="40" rx="3"/>
+<rect class="s2 t" x="308" y="0" width="96" height="40" rx="3"/>
+<rect class="s2 t" x="408" y="0" width="32" height="40" rx="3"/>
+<rect class="s2 t" x="444" y="0" width="64" height="40" rx="3"/>
+<rect class="s3 t" x="0" y="44" width="96" height="32" rx="3"/>
+<rect class="s3 t" x="100" y="44" width="32" height="32" rx="3"/>
+<rect class="s3 t" x="136" y="44" width="96" height="32" rx="3"/>
+<rect class="s3 t" x="236" y="44" width="48" height="32" rx="3"/>
+<rect class="s3 t" x="288" y="44" width="32" height="32" rx="3"/>
+<rect class="s3 t" x="324" y="44" width="32" height="32" rx="3"/>
+<rect class="s3 t" x="360" y="44" width="80" height="32" rx="3"/>
+<rect class="s3 t" x="444" y="44" width="80" height="32" rx="3"/>
+<rect class="s4 t" x="64" y="80" width="32" height="56" rx="3"/>
+<rect class="s4 t" x="100" y="80" width="48" height="56" rx="3"/>
+<rect class="s4 t" x="152" y="80" width="32" height="56" rx="3"/>
+<rect class="s4 t" x="188" y="80" width="96" height="56" rx="3"/>
+<rect class="s4 t" x="288" y="80" width="80" height="56" rx="3"/>
+<rect class="s4 t" x="372" y="80" width="32" height="56" rx="3"/>
+<rect class="s4 t" x="408" y="80" width="96" height="56" rx="3"/>
+<rect class="s2 t" x="16" y="140" width="32" height="24" rx="3"/>
+<rect class="s2 t" x="52" y="140" width="48" height="24" rx="3"/>
+<rect class="s2 t" x="104" y="140" width="96" height="24" rx="3"/>
+<rect class="s2 t" x="204" y="140" width="32" height="24" rx="3"/>
+<rect class="s2 t" x="240" y="140" width="96" height="24" rx="3"/>
+<rect class="s2 t" x="340" y="140" width="96" height="24" rx="3"/>
+<rect class="s2 t" x="440" y="140" width="80" height="24" rx="3"/>
+<rect class="s5 t" x="48" y="168" width="32" height="48" rx="3"/>
+<rect class="s5 t" x="84" y="168" width="48" height="48" rx="3"/>
+<rect class="s5 t" x="136" y="168" width="32" height="48" rx="3"/>
+<rect class="s5 t" x="172" y="168" width="96" height="48" rx="3"/>
+<rect class="s5 t" x="272" y="168" width="48" height="48" rx="3"/>
+<rect class="s5 t" x="324" y="168" width="64" height="48" rx="3"/>
+<rect class="s5 t" x="392" y="168" width="80" height="48" rx="3"/>
+<rect class="s5 t" x="476" y="168" width="48" height="48" rx="3"/>
+<rect class="s3 t" x="0" y="220" width="96" height="36" rx="3"/>
+<rect class="s3 t" x="100" y="220" width="32" height="36" rx="3"/>
+<rect class="s3 t" x="136" y="220" width="96" height="36" rx="3"/>
+<rect class="s3 t" x="236" y="220" width="64" height="36" rx="3"/>
+<rect class="s3 t" x="304" y="220" width="96" height="36" rx="3"/>
+<rect class="s3 t" x="404" y="220" width="48" height="36" rx="3"/>
+<rect class="s3 t" x="456" y="220" width="32" height="36" rx="3"/>
+<rect class="s3 t" x="492" y="220" width="96" height="36" rx="3"/>
+<rect class="s4 t" x="96" y="260" width="96" height="40" rx="3"/>
+<rect class="s4 t" x="196" y="260" width="48" height="40" rx="3"/>
+<rect class="s4 t" x="248" y="260" width="64" height="40" rx="3"/>
+<rect class="s4 t" x="316" y="260" width="32" height="40" rx="3"/>
+<rect class="s4 t" x="352" y="260" width="96" height="40" rx="3"/>
+<rect class="s4 t" x="452" y="260" width="32" height="40" rx="3"/>
+<rect class="s4 t" x="488" y="260" width="96" height="40" rx="3"/>
+<rect class="f" x="261" y="103" width="10" height="10" transform="rotate(45 266 108)"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">strata</h1>
+<p class="tag">Layered stress testing for Android apps.</p>
+</div>
+</div>
+</body>
+</html>

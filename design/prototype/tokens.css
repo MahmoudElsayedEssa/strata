@@ -1,0 +1,93 @@
+/* Strata design system — generated from tokens.json */
+:root, [data-theme="light"] {
+  --ground: #f3f1ec;
+  --surface: #fbfaf7;
+  --surface-sunken: #e9e5de;
+  --line: #d8d2c8;
+  --line-strong: #8f877b;
+  --ink: #1b1916;
+  --ink-muted: #5b554d;
+  --on-ink: #fbfaf7;
+  --focus: #1b1916;
+  --stratum-1: #e6ddcf;
+  --stratum-2: #cdbfa9;
+  --stratum-3: #a3927b;
+  --stratum-4: #6d6052;
+  --stratum-5: #38312a;
+  --pass: #08684e;
+  --pass-soft: #d9ede5;
+  --found: #a33a06;
+  --found-soft: #f6e0d3;
+  --aborted: #765200;
+  --aborted-soft: #f2e8cc;
+  --error: #8f3368;
+  --error-soft: #f2dfe9;
+  --notrun: var(--ink-muted);
+  --notrun-soft: #e6e2db;
+  --test: #175d86;
+  --test-soft: #d9e9f3;
+  --hazard: #1b1916;
+  --hazard-band: #e8b400;
+  --on-hazard: #1b1916;
+  --running: #175d86;
+  --shadow-pop: 0 8px 24px rgba(27, 25, 22, 0.14);
+}
+[data-theme="dark"] {
+  --ground: #141311;
+  --surface: #1c1a17;
+  --surface-sunken: #0f0e0c;
+  --line: #34302a;
+  --line-strong: #7a7266;
+  --ink: #efebe4;
+  --ink-muted: #a9a197;
+  --on-ink: #141311;
+  --focus: #efebe4;
+  --stratum-1: #25221e;
+  --stratum-2: #39332c;
+  --stratum-3: #5a5046;
+  --stratum-4: #8b7e6e;
+  --stratum-5: #c8baa5;
+  --pass: #4cc9a0;
+  --pass-soft: #142c25;
+  --found: #ff8f52;
+  --found-soft: #3a2117;
+  --aborted: #e3b341;
+  --aborted-soft: #33290f;
+  --error: #e690c2;
+  --error-soft: #331f2b;
+  --notrun: var(--ink-muted);
+  --notrun-soft: #24211d;
+  --test: #72b9e6;
+  --test-soft: #14283a;
+  --hazard: #141311;
+  --hazard-band: #e8b400;
+  --on-hazard: #141311;
+  --running: #72b9e6;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --control-height: 32px;
+  --row-height: 40px;
+  --topbar-height: 52px;
+  --burst-height: 28px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Noto Sans", Ubuntu, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+.display { font-family: var(--font-mono); font-size: 28px; line-height: 32px; font-weight: 600; letter-spacing: -0.01em; }
+.metric { font-family: var(--font-mono); font-size: 24px; line-height: 28px; font-weight: 600; }
+.title { font-family: var(--font-sans); font-size: 18px; line-height: 24px; font-weight: 600; }
+.heading { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 600; }
+.body { font-family: var(--font-sans); font-size: 14px; line-height: 20px; font-weight: 400; }
+.small { font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 400; }
+.label { font-family: var(--font-sans); font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.06em; }
+.code { font-family: var(--font-mono); font-size: 12.5px; line-height: 18px; font-weight: 400; }

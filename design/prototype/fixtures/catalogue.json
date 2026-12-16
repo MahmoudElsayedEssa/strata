@@ -1,0 +1,3800 @@
+{
+ "schema": "strata/1",
+ "app": "MyEtisalat",
+ "generatedFrom": "saytar/src/main/java/com/etisalat/deeplinking/models/DeeplinkRegistry.kt",
+ "screens": [
+  {
+   "id": "app",
+   "name": "Whole app",
+   "open": {
+    "kind": "app"
+   },
+   "expectedActivity": null,
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MyUsage",
+   "name": "My usage",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MyUsage"
+   },
+   "expectedActivity": "com.etisalat.view.consumption.ConsumptionActivity",
+   "confirm": "activity",
+   "keywords": [
+    "usage",
+    "consumption",
+    "استخدام",
+    "استهلاك",
+    "الاستخدام",
+    "الاستهلاك"
+   ]
+  },
+  {
+   "id": "SubscribedServices",
+   "name": "Subscribed services",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SubscribedServices"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": [
+    "adsl",
+    "balance",
+    "transfer",
+    "cash",
+    "internet",
+    "mobile"
+   ]
+  },
+  {
+   "id": "SubServices",
+   "name": "Sub services",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SubServices"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": [
+    "adsl",
+    "balance",
+    "transfer",
+    "cash",
+    "internet",
+    "mobile"
+   ]
+  },
+  {
+   "id": "changeBundle",
+   "name": "Change bundle",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=changeBundle"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.tempo.MobileInternetActivity",
+   "confirm": "activity",
+   "keywords": [
+    "connect",
+    "bundle",
+    "internet",
+    "super",
+    "connect",
+    "music"
+   ]
+  },
+  {
+   "id": "AccountHistory",
+   "name": "Account history",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=AccountHistory"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callhistory2.AccountHistoryActivity",
+   "confirm": "activity",
+   "keywords": [
+    "history",
+    "call",
+    "سجل",
+    "مكالمة",
+    "استقطاع",
+    "deduction"
+   ]
+  },
+  {
+   "id": "Offers",
+   "name": "Offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Offers"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": [
+    "offers",
+    "benefits",
+    "gifts",
+    "benefit",
+    "summer",
+    "صيف"
+   ]
+  },
+  {
+   "id": "Benefits",
+   "name": "Benefits",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Benefits"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": [
+    "offers",
+    "benefits",
+    "gifts",
+    "benefit",
+    "summer",
+    "صيف"
+   ]
+  },
+  {
+   "id": "morePoints",
+   "name": "More points",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=morePoints"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": [
+    "offers",
+    "benefits",
+    "gifts",
+    "benefit",
+    "summer",
+    "صيف"
+   ]
+  },
+  {
+   "id": "LocateUs",
+   "name": "Locate us",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=LocateUs"
+   },
+   "expectedActivity": "com.etisalat.view.locateus.revamp.LocateUsRevampActivity",
+   "confirm": "activity",
+   "keywords": [
+    "locate",
+    "location",
+    "branches",
+    "store",
+    "near",
+    "visit"
+   ]
+  },
+  {
+   "id": "adsl",
+   "name": "Adsl",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=adsl"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.adslservices.ADSLServicesLandingActivity",
+   "confirm": "activity",
+   "keywords": [
+    "adsl",
+    "adsl internet"
+   ]
+  },
+  {
+   "id": "Recharge",
+   "name": "Recharge",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Recharge"
+   },
+   "expectedActivity": "com.etisalat.view.superapp.RechargeOrPaymentActivity",
+   "confirm": "activity",
+   "keywords": [
+    "Recharge",
+    "charge",
+    "pay",
+    "bill",
+    "re",
+    "scratch"
+   ]
+  },
+  {
+   "id": "PayBill",
+   "name": "Pay bill",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PayBill"
+   },
+   "expectedActivity": "com.etisalat.view.superapp.RechargeOrPaymentActivity",
+   "confirm": "activity",
+   "keywords": [
+    "Recharge",
+    "charge",
+    "pay",
+    "bill",
+    "re",
+    "scratch"
+   ]
+  },
+  {
+   "id": "PayBillForOthers",
+   "name": "Pay bill for others",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PayBillForOthers"
+   },
+   "expectedActivity": "com.etisalat.view.paybill.PayBillForOtherEntryActivity",
+   "confirm": "activity",
+   "keywords": [
+    "pay",
+    "pay bill",
+    "pay bill for others",
+    "دفع",
+    "دفع للآخرين"
+   ]
+  },
+  {
+   "id": "more",
+   "name": "More",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=more"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": []
+  },
+  {
+   "id": "BalanceTransfer",
+   "name": "Balance transfer",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=BalanceTransfer"
+   },
+   "expectedActivity": "com.etisalat.view.balancetransfer.BalanceTransferActivity",
+   "confirm": "activity",
+   "keywords": [
+    "transfer",
+    "balance",
+    "تحويل",
+    "رصيد"
+   ]
+  },
+  {
+   "id": "rakam1",
+   "name": "Rakam1",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rakam1"
+   },
+   "expectedActivity": "com.etisalat.view.entertainment.EntertainmentLandingActivity",
+   "confirm": "activity",
+   "keywords": [
+    "entertain",
+    "entertainment",
+    "rakam1",
+    "raqam",
+    "رقم",
+    "corner"
+   ]
+  },
+  {
+   "id": "Sharmoofers",
+   "name": "Sharmoofers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Sharmoofers"
+   },
+   "expectedActivity": "com.etisalat.view.entertainment.EntertainmentLandingActivity",
+   "confirm": "activity",
+   "keywords": [
+    "entertain",
+    "entertainment",
+    "rakam1",
+    "raqam",
+    "رقم",
+    "corner"
+   ]
+  },
+  {
+   "id": "menuElgeneh",
+   "name": "Menu elgeneh",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=menuElgeneh"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.menuelgenieh.MenuElGeniehActivity",
+   "confirm": "activity",
+   "keywords": [
+    "menu",
+    "elgeneih",
+    "elgen",
+    "elgyn",
+    "منيو",
+    "الجنية"
+   ]
+  },
+  {
+   "id": "MusicShuffle",
+   "name": "Music shuffle",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MusicShuffle"
+   },
+   "expectedActivity": "com.etisalat.view.rakamone.MusicShuffleActivity",
+   "confirm": "activity",
+   "keywords": [
+    "music",
+    "shuffle",
+    "shufle",
+    "ميوزيك",
+    "مزيكا",
+    "سمع"
+   ]
+  },
+  {
+   "id": "travelling_abroad_personal",
+   "name": "Travelling abroad personal",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=travelling_abroad_personal"
+   },
+   "expectedActivity": "com.etisalat.roamingBundles.ui.RoamingSeasonalOffersActivity",
+   "confirm": "activity",
+   "keywords": [
+    "offers",
+    "roaming",
+    "travel",
+    "سفر",
+    "تجوال",
+    "خارج"
+   ]
+  },
+  {
+   "id": "casinoIdentifier",
+   "name": "Casino identifier",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=casinoIdentifier"
+   },
+   "expectedActivity": "com.etisalat.view.entertainment.CasinoActivity",
+   "confirm": "activity",
+   "keywords": [
+    "games",
+    "casino",
+    "العاب",
+    "ألعاب",
+    "العب",
+    "إلعب"
+   ]
+  },
+  {
+   "id": "religion",
+   "name": "Religion",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=religion"
+   },
+   "expectedActivity": "com.etisalat.view.WebBaseActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "yAddons",
+   "name": "Y addons",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=yAddons"
+   },
+   "expectedActivity": "com.etisalat.view.harley.HarleyAddOnsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "demag",
+    "harley",
+    "extra",
+    "دماغ",
+    "اكسترا",
+    "اضافي"
+   ]
+  },
+  {
+   "id": "callUs",
+   "name": "Call us",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=callUs"
+   },
+   "expectedActivity": "com.etisalat.view.support.CallUsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "call",
+    "us",
+    "dial",
+    "اتصل",
+    "بنا",
+    "كلمنا"
+   ]
+  },
+  {
+   "id": "support",
+   "name": "Support",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=support"
+   },
+   "expectedActivity": "com.etisalat.view.support.supportrevamp.allcategories.AllCategoriesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "roamingBundles",
+   "name": "Roaming bundles",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=roamingBundles"
+   },
+   "expectedActivity": "com.etisalat.roamingBundles.ui.RoamingSeasonalOffersActivity",
+   "confirm": "activity",
+   "keywords": [
+    "offers",
+    "roaming",
+    "travel",
+    "سفر",
+    "تجوال",
+    "خارج"
+   ]
+  },
+  {
+   "id": "EmeraldTransfer",
+   "name": "Emerald transfer",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=EmeraldTransfer"
+   },
+   "expectedActivity": "com.etisalat.view.family.revamp.familytransfer.EmeraldFamilyTransferActivity",
+   "confirm": "activity",
+   "keywords": [
+    "transfer",
+    "emerald",
+    "members",
+    "quota",
+    "family",
+    "تحويل"
+   ]
+  },
+  {
+   "id": "familyAddChild",
+   "name": "Family add child",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=familyAddChild"
+   },
+   "expectedActivity": "com.etisalat.view.family.addchild.AddChildActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "EmeraldDistribute",
+   "name": "Emerald distribute",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=EmeraldDistribute"
+   },
+   "expectedActivity": "com.etisalat.view.family.revamp.distribute.FamilyDistributeActivity",
+   "confirm": "activity",
+   "keywords": [
+    "distribute",
+    "parent",
+    "emerald",
+    "members",
+    "quota",
+    "family"
+   ]
+  },
+  {
+   "id": "harley",
+   "name": "Harley",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=harley"
+   },
+   "expectedActivity": "com.etisalat.view.harley.HarleyCustomizePlanActivity",
+   "confirm": "activity",
+   "keywords": [
+    "demag",
+    "3la",
+    "mazag",
+    "tafseel",
+    "customize",
+    "custom"
+   ]
+  },
+  {
+   "id": "BillDetails",
+   "name": "Bill details",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=BillDetails"
+   },
+   "expectedActivity": "com.etisalat.view.myaccount.BillChartsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "Recharge",
+    "charge",
+    "pay",
+    "bill",
+    "re",
+    "scratch"
+   ]
+  },
+  {
+   "id": "VULK_BUY_ADDON",
+   "name": "Vulk buy addon",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=VULK_BUY_ADDON"
+   },
+   "expectedActivity": "com.etisalat.view.hekayaactions.BuyAddonsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "TYPH_BUY_ADDON",
+   "name": "Typh buy addon",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=TYPH_BUY_ADDON"
+   },
+   "expectedActivity": "com.etisalat.view.hekayaactions.BuyAddonsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "callSignature",
+   "name": "Call signature",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=callSignature"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callsignature.CallSignatureActivity",
+   "confirm": "activity",
+   "keywords": [
+    "moodak",
+    "call",
+    "signature",
+    "مودك"
+   ]
+  },
+  {
+   "id": "smsAlerts",
+   "name": "Sms alerts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=smsAlerts"
+   },
+   "expectedActivity": "com.etisalat.view.alerts.AlertsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "SMS Alerts",
+    "SMS",
+    "Alerts",
+    "تنبيهات"
+   ]
+  },
+  {
+   "id": "callfilter",
+   "name": "Callfilter",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=callfilter"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callfilter.CallFilterActivity",
+   "confirm": "activity",
+   "keywords": [
+    "call filter",
+    "call",
+    "filter",
+    "nas",
+    "فيلتر",
+    "ناس"
+   ]
+  },
+  {
+   "id": "divertCalls",
+   "name": "Divert calls",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=divertCalls"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.calldivert.CallDivertActivity",
+   "confirm": "activity",
+   "keywords": [
+    "call divert",
+    "divert",
+    "تحويل المكالمات"
+   ]
+  },
+  {
+   "id": "migration",
+   "name": "Migration",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=migration"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.migration_revamp.MigrationCategoriesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "My_Account",
+   "name": "My account",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=My_Account"
+   },
+   "expectedActivity": "com.etisalat.view.myaccount.MyAccountPrepaidActivity",
+   "confirm": "activity",
+   "keywords": [
+    "account",
+    "my account",
+    "etisalat",
+    "my etisalat"
+   ]
+  },
+  {
+   "id": "my_account_postpaid",
+   "name": "My account postpaid",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=my_account_postpaid"
+   },
+   "expectedActivity": "com.etisalat.view.myaccount.MyAccountPostpaidActivity",
+   "confirm": "activity",
+   "keywords": [
+    "account",
+    "my account",
+    "etisalat",
+    "my etisalat"
+   ]
+  },
+  {
+   "id": "fawrybillers",
+   "name": "Fawrybillers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=fawrybillers"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.fawrybillers.revamp.FawryTypesActivity",
+   "confirm": "activity",
+   "keywords": [
+    "fawry",
+    "utilities",
+    "electricity",
+    "water",
+    "gas",
+    "transportation"
+   ]
+  },
+  {
+   "id": "specificFawryBiller",
+   "name": "Specific fawry biller",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=specificFawryBiller"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.fawrybillers.revamp.FawryInputsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "specificNFCFawryBiller",
+   "name": "Specific nfcfawry biller",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=specificNFCFawryBiller"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.fawrybillers.electricity.NFCBillersCompaniesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "unityChangeService",
+   "name": "Unity change service",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=unityChangeService"
+   },
+   "expectedActivity": "com.etisalat.view.unity.SocialStreamActivity",
+   "confirm": "activity",
+   "keywords": [
+    "Social",
+    "streaming"
+   ]
+  },
+  {
+   "id": "OOCServices",
+   "name": "Oocservices",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=OOCServices"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.alnota.AlNotaActivity",
+   "confirm": "activity",
+   "keywords": [
+    "out",
+    "of",
+    "credit",
+    "sallefny",
+    "nota",
+    "call"
+   ]
+  },
+  {
+   "id": "LoadAndWin",
+   "name": "Load and win",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=LoadAndWin"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.RechargeAndWinActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "loggedInDevices",
+   "name": "Logged in devices",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=loggedInDevices"
+   },
+   "expectedActivity": "com.etisalat.mydevices.MyDevicesActivity",
+   "confirm": "activity",
+   "keywords": [
+    "device",
+    "الاجهزة"
+   ]
+  },
+  {
+   "id": "UpdateVersion",
+   "name": "Update version",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=UpdateVersion"
+   },
+   "expectedActivity": "com.etisalat.view.UpdateVersionActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "settings",
+   "name": "Settings",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=settings"
+   },
+   "expectedActivity": "com.etisalat.SettingActivity",
+   "confirm": "activity",
+   "keywords": [
+    "Setting",
+    "settings",
+    "اعدادات لغة",
+    "تغيير اللغة"
+   ]
+  },
+  {
+   "id": "notifications",
+   "name": "Notifications",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=notifications"
+   },
+   "expectedActivity": "com.etisalat.view.authorization.pushnotification.NotificationsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "تنبيهات",
+    "اشعارات",
+    "notifications",
+    "updates"
+   ]
+  },
+  {
+   "id": "balancedispute",
+   "name": "Balancedispute",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=balancedispute"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callhistory2.AccountHistoryActivity",
+   "confirm": "activity",
+   "keywords": [
+    "balance due",
+    "balance dispute",
+    "balance",
+    "الرصيد",
+    "الرصيد المستحق",
+    "المستحقات"
+   ]
+  },
+  {
+   "id": "PayBillCC",
+   "name": "Pay bill cc",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PayBillCC"
+   },
+   "expectedActivity": "com.etisalat.view.paybill.PayBillActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "viewBill",
+   "name": "View bill",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=viewBill"
+   },
+   "expectedActivity": "com.etisalat.view.paybill.PayBillActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "payCredit",
+   "name": "Pay credit",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=payCredit"
+   },
+   "expectedActivity": "com.etisalat.view.paybill.PayBillActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "payHome",
+   "name": "Pay home",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=payHome"
+   },
+   "expectedActivity": "com.etisalat.view.paybill.HomeCollectionActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ScratchCard",
+   "name": "Scratch card",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ScratchCard"
+   },
+   "expectedActivity": "com.etisalat.view.paybill.ScratchCardPaymentActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "CashPayBillOptions",
+   "name": "Cash pay bill options",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=CashPayBillOptions"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashpaybill.CashPayBillOptionsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "myServices",
+   "name": "My services",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=myServices"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": []
+  },
+  {
+   "id": "callReports",
+   "name": "Call reports",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=callReports"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.toptencalls.TopTenActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "rechargeCash",
+   "name": "Recharge cash",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rechargeCash"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.recharge.CashRechargeActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "reportIssues",
+   "name": "Report issues",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=reportIssues"
+   },
+   "expectedActivity": "com.etisalat.view.support.supportrevamp.allcategories.AllCategoriesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "otherServices",
+   "name": "Other services",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=otherServices"
+   },
+   "expectedActivity": "com.etisalat.view.general.adminTool.AdminToolActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "rechargePrepaidCredit",
+   "name": "Recharge prepaid credit",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rechargePrepaidCredit"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.recharge.RechargePrepaidCreditCardActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "rechargeCredit",
+   "name": "Recharge credit",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rechargeCredit"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.recharge.RechargePrepaidCreditCardActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "rechargeScratch",
+   "name": "Recharge scratch",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rechargeScratch"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.recharge.RechargePostpaidActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "sports",
+   "name": "Sports",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=sports"
+   },
+   "expectedActivity": "com.etisalat.view.entertainment.twist_sports.TwistSportsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "eshop",
+   "name": "Eshop",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=eshop"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": [
+    "eshop",
+    "market",
+    "marketplace",
+    "متجر"
+   ]
+  },
+  {
+   "id": "rechargePrepaid",
+   "name": "Recharge prepaid",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rechargePrepaid"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.recharge.RechagePrepaidActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "freezone",
+   "name": "Freezone",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=freezone"
+   },
+   "expectedActivity": "com.etisalat.view.freezone.FreeZoneActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "roamingHead",
+   "name": "Roaming head",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=roamingHead"
+   },
+   "expectedActivity": "com.etisalat.roamingBundles.ui.RoamingOptionsScreen",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RoamingNew",
+   "name": "Roaming new",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RoamingNew"
+   },
+   "expectedActivity": "com.etisalat.view.roomingbundle.RoamingBundleActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "calltone",
+   "name": "Calltone",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=calltone"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callTonesHome.home.CallTonesHomeActivity",
+   "confirm": "activity",
+   "keywords": [
+    "نغمات",
+    "call tones"
+   ]
+  },
+  {
+   "id": "internationalRevamp",
+   "name": "International revamp",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=internationalRevamp"
+   },
+   "expectedActivity": "com.etisalat.view.international_revamp.InternationalDigitalActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RBTcallTone",
+   "name": "Rbtcall tone",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RBTcallTone"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callTonesHome.category.callTone.CategoryTonesActivity",
+   "confirm": "activity",
+   "keywords": [
+    "نغمات",
+    "call tones"
+   ]
+  },
+  {
+   "id": "Azan",
+   "name": "Azan",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Azan"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callTonesHome.category.azan.AzanBottomSheetFragment",
+   "confirm": "activity",
+   "keywords": [
+    "نغمات",
+    "call tones"
+   ]
+  },
+  {
+   "id": "PurchasedCallTones",
+   "name": "Purchased call tones",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PurchasedCallTones"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.callTonesHome.category.purchaseCallTones.PurchaseCallTonesBottomSheet",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RBT",
+   "name": "Rbt",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RBT"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.calltonerbt.CallToneLandingActivity",
+   "confirm": "activity",
+   "keywords": [
+    "نغمات",
+    "call tones"
+   ]
+  },
+  {
+   "id": "TipsSection",
+   "name": "Tips section",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=TipsSection"
+   },
+   "expectedActivity": "com.etisalat.view.dialytips.DailyTipsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "gifts",
+    "tips",
+    "هدايا"
+   ]
+  },
+  {
+   "id": "pendingRequests",
+   "name": "Pending requests",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=pendingRequests"
+   },
+   "expectedActivity": "com.etisalat.view.hekayafamily.addchildpendingrequest.AddChildPendingRequestActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "corvette",
+   "name": "Corvette",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=corvette"
+   },
+   "expectedActivity": "com.etisalat.view.corvette.CorvetteLandingActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "tv",
+   "name": "Tv",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=tv"
+   },
+   "expectedActivity": "com.etisalat.view.entertainment.TVActivity",
+   "confirm": "activity",
+   "keywords": [
+    "tv",
+    "watch",
+    "تلفاز",
+    "مشاهدة"
+   ]
+  },
+  {
+   "id": "news",
+   "name": "News",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=news"
+   },
+   "expectedActivity": "com.etisalat.view.entertainment.NewsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "news",
+    "new",
+    "أخبار",
+    "خبر"
+   ]
+  },
+  {
+   "id": "islamicService",
+   "name": "Islamic service",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=islamicService"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.IslamicServicesActivity",
+   "confirm": "activity",
+   "keywords": [
+    "islamic",
+    "اسلامية",
+    "اسلاميه",
+    "اسلام"
+   ]
+  },
+  {
+   "id": "iReadService",
+   "name": "I read service",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=iReadService"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.IReadServiceActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "gifts",
+   "name": "Gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=gifts"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.GiftsActivity",
+   "confirm": "activity",
+   "keywords": [
+    "gifts",
+    "هدايا"
+   ]
+  },
+  {
+   "id": "partners",
+   "name": "Partners",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=partners"
+   },
+   "expectedActivity": "com.etisalat.view.more.PartnersActivity",
+   "confirm": "activity",
+   "keywords": [
+    "partners",
+    "الشركاء",
+    "شريك",
+    "الشريك"
+   ]
+  },
+  {
+   "id": "CashRouting",
+   "name": "Cash routing",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=CashRouting"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "cash",
+   "name": "Cash",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=cash"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": [
+    "flous",
+    "cash"
+   ]
+  },
+  {
+   "id": "health_tag",
+   "name": "Health tag",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=health_tag"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "sendMoney",
+   "name": "Send money",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=sendMoney"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "dahab_misr",
+   "name": "Dahab misr",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=dahab_misr"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "contact",
+   "name": "Contact",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=contact"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "erada_routing",
+   "name": "Erada routing",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=erada_routing"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "bankToWallet",
+   "name": "Bank to wallet",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=bankToWallet"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "cashOut",
+   "name": "Cash out",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=cashOut"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "bills_payments",
+   "name": "Bills payments",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=bills_payments"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "onlineShoppingCard",
+   "name": "Online shopping card",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=onlineShoppingCard"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "cashPurchase",
+   "name": "Cash purchase",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=cashPurchase"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "donations",
+   "name": "Donations",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=donations"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "walletRegistration",
+   "name": "Wallet registration",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=walletRegistration"
+   },
+   "expectedActivity": "com.etisalat.view.wallet.registrationSteps.WalletRegistrationStepsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "monaco",
+   "name": "Monaco",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=monaco"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.MonacoActivity",
+   "confirm": "activity",
+   "keywords": [
+    "summer",
+    "summer promo",
+    "promo",
+    "عرض الصيف",
+    "الصيف",
+    "عروض الصيف"
+   ]
+  },
+  {
+   "id": "migrateEnt",
+   "name": "Migrate ent",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=migrateEnt"
+   },
+   "expectedActivity": "com.etisalat.view.emerald_ent_bundles.migrate_ent_bundles.MigrateEntBundlesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "manageEnt",
+   "name": "Manage ent",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=manageEnt"
+   },
+   "expectedActivity": "com.etisalat.view.emerald_ent_bundles.manage_services.ManageEntServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "mustang",
+   "name": "Mustang",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=mustang"
+   },
+   "expectedActivity": "com.etisalat.view.mustang.MustangOffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Governorate",
+   "name": "Governorate",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Governorate"
+   },
+   "expectedActivity": "com.etisalat.view.corvette.WinningGovernorateActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ADSLTracking",
+   "name": "Adsltracking",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ADSLTracking"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.adslservices.ADSLTrackingActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "referFriend",
+   "name": "Refer friend",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=referFriend"
+   },
+   "expectedActivity": "com.etisalat.view.membergetmember.ReferalAndIncentiveActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "dam",
+   "name": "Dam",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=dam"
+   },
+   "expectedActivity": "com.etisalat.view.dam.DamActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "AkwaKart",
+   "name": "Akwa kart",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=AkwaKart"
+   },
+   "expectedActivity": "com.etisalat.view.akwakart.AkwaKartLandingActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "rechargePrepaidScratch",
+   "name": "Recharge prepaid scratch",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rechargePrepaidScratch"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.recharge.RechagePrepaidActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MEGA_MIX",
+   "name": "Mega mix",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MEGA_MIX"
+   },
+   "expectedActivity": "com.etisalat.view.titan.megamixgift.MegaMixGiftActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "TitansWallet",
+   "name": "Titans wallet",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=TitansWallet"
+   },
+   "expectedActivity": "com.etisalat.view.titancash.TitanCashBackGiftActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "titan",
+   "name": "Titan",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=titan"
+   },
+   "expectedActivity": "com.etisalat.view.titan.ramadan_offers.TitanLandingActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "10xcharge_youtube",
+   "name": "10xcharge youtube",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=10xcharge_youtube"
+   },
+   "expectedActivity": "com.etisalat.view.titan.titan_recharge.TitanRechargeLandingActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "HekayaWalletRenew",
+   "name": "Hekaya wallet renew",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=HekayaWalletRenew"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.hekayaregionalwallet.RenewBundleWalletPinCodeActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "avengers",
+   "name": "Avengers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=avengers"
+   },
+   "expectedActivity": "com.etisalat.view.avengers.inquiry.AvengersOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "uno_new",
+   "name": "Uno new",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=uno_new"
+   },
+   "expectedActivity": "com.etisalat.view.avengers.inquiry.AvengersOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "live_chatbot",
+   "name": "Live chatbot",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=live_chatbot"
+   },
+   "expectedActivity": "com.etisalat.view.chatbot.ChatbotActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "apolloEnt",
+   "name": "Apollo ent",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=apolloEnt"
+   },
+   "expectedActivity": "com.etisalat.view.apollo.entertainmentServices.EntertainmentServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Legends",
+   "name": "Legends",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Legends"
+   },
+   "expectedActivity": "com.etisalat.view.legends.view.BackToSchoolActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "WalletGifts",
+   "name": "Wallet gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=WalletGifts"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.hekayaregionalwallet.WalletGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "corvetteSpin",
+   "name": "Corvette spin",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=corvetteSpin"
+   },
+   "expectedActivity": "com.etisalat.view.corvette.BtsWheelActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ManageAccount",
+   "name": "Manage account",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ManageAccount"
+   },
+   "expectedActivity": "com.etisalat.view.manage_accounts.ManageAccountsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "home",
+   "name": "Home",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=home"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": []
+  },
+  {
+   "id": "walletHome",
+   "name": "Wallet home",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=walletHome"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.home.MainActivity",
+   "confirm": "unconfirmed",
+   "keywords": [
+    "wallet",
+    "purchase",
+    "donation",
+    "donations",
+    "محفظه",
+    "شراء"
+   ]
+  },
+  {
+   "id": "Cardano",
+   "name": "Cardano",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Cardano"
+   },
+   "expectedActivity": "com.etisalat.view.cardano.CardanoOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "sportPage",
+   "name": "Sport page",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=sportPage"
+   },
+   "expectedActivity": "com.etisalat.view.rakamone.SportsHomeActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "COUPE",
+   "name": "Coupe",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=COUPE"
+   },
+   "expectedActivity": "com.etisalat.view.hattrick.view.HattrickActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "digitalIncentive",
+   "name": "Digital incentive",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=digitalIncentive"
+   },
+   "expectedActivity": "com.etisalat.view.digitalincentives.DigitalIncentivesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "rechargeGifts",
+   "name": "Recharge gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rechargeGifts"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.RechargOffersGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaCoins",
+   "name": "Hekaya coins",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaCoins"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaEnt",
+   "name": "Hekaya ent",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaEnt"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "metconRamadan",
+   "name": "Metcon ramadan",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=metconRamadan"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "emeraldSpins",
+   "name": "Emerald spins",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=emeraldSpins"
+   },
+   "expectedActivity": "com.etisalat.view.emeraldspins.EmeraldSpinsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Anniversary",
+   "name": "Anniversary",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Anniversary"
+   },
+   "expectedActivity": "com.etisalat.view.hattrick.view.HattrickPostRamadanActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RamadanOffers",
+   "name": "Ramadan offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RamadanOffers"
+   },
+   "expectedActivity": "com.etisalat.view.hattrick.view.HattrickIntermediateActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "promo",
+   "name": "Promo",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=promo"
+   },
+   "expectedActivity": "com.etisalat.view.promocodes.PromoCodesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "requestVDSL",
+   "name": "Request vdsl",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=requestVDSL"
+   },
+   "expectedActivity": "com.etisalat.view.hekayafamily.vdsl.request.HekayaRequestVDSLActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "linkVDSL",
+   "name": "Link vdsl",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=linkVDSL"
+   },
+   "expectedActivity": "com.etisalat.view.hekayafamily.vdsl.link.HekayaLinkVDSLActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "shareVDSL",
+   "name": "Share vdsl",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=shareVDSL"
+   },
+   "expectedActivity": "com.etisalat.view.hekayafamily.vdsl.share.HekayaShareVDSLActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "XRP_Voucher",
+   "name": "Xrp voucher",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=XRP_Voucher"
+   },
+   "expectedActivity": "com.etisalat.view.xrpvoucher.VoucherGiftActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "shopNow",
+   "name": "Shop now",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=shopNow"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "shopOrders",
+   "name": "Shop orders",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=shopOrders"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "chatOnApp",
+   "name": "Chat on app",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=chatOnApp"
+   },
+   "expectedActivity": "com.etisalat.view.chatbot.ChatbotActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "InternetTroubleShoot",
+   "name": "Internet trouble shoot",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=InternetTroubleShoot"
+   },
+   "expectedActivity": "com.etisalat.view.cxDataAdvocate.troubleshooting.home.InternetTroubleshootingActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "kolEldoniaSubscription",
+   "name": "Kol eldonia subscription",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=kolEldoniaSubscription"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.internationalservices.view.KolElDoniaSubscriptionActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "tod",
+   "name": "Tod",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=tod"
+   },
+   "expectedActivity": "com.etisalat.view.tod.TodGiftActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "disney",
+   "name": "Disney",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=disney"
+   },
+   "expectedActivity": "com.etisalat.view.disney.DisneyGiftActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "vogue",
+   "name": "Vogue",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=vogue"
+   },
+   "expectedActivity": "com.etisalat.view.worldcup.VogueActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "userBills",
+   "name": "User bills",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=userBills"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.fawrybillers.revamp.FawryTypesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "offerDetails",
+   "name": "Offer details",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=offerDetails"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.PointsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "roaming",
+   "name": "Roaming",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=roaming"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.internationalservices.view.RoamingAndInternationalActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RoamingMain",
+   "name": "Roaming main",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RoamingMain"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.internationalservices.view.RoamingAndInternationalActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Gamification",
+   "name": "Gamification",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Gamification"
+   },
+   "expectedActivity": "com.etisalat.view.gamefication.GamificationIntroActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "advisor",
+   "name": "Advisor",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=advisor"
+   },
+   "expectedActivity": "com.etisalat.view.penguin.PenguinActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "detector",
+   "name": "Detector",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=detector"
+   },
+   "expectedActivity": "com.etisalat.view.penguin.PenguinActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "harleyCustomizeByPrice",
+   "name": "Harley customize by price",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=harleyCustomizeByPrice"
+   },
+   "expectedActivity": "com.etisalat.view.harley.HarleyCustomizeByPriceActivity",
+   "confirm": "activity",
+   "keywords": [
+    "demag",
+    "3la",
+    "mazag",
+    "tafseel",
+    "customize",
+    "custom"
+   ]
+  },
+  {
+   "id": "waffarha",
+   "name": "Waffarha",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=waffarha"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "waffarhaHistory",
+   "name": "Waffarha history",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=waffarhaHistory"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "vdslOffer",
+   "name": "Vdsl offer",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=vdslOffer"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.adslservices.vdsl_offers.VdslOffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "NetworkTool",
+   "name": "Network tool",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=NetworkTool"
+   },
+   "expectedActivity": "com.etisalat.view.speedtest.SpeedTestActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "emeraldSpecialDeals",
+   "name": "Emerald special deals",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=emeraldSpecialDeals"
+   },
+   "expectedActivity": "com.etisalat.view.waffarha.specialDeals.EmeraldSpecialDealsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "coupe_coins",
+   "name": "Coupe coins",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=coupe_coins"
+   },
+   "expectedActivity": "com.etisalat.view.hattrick.view.HattrickActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "coupe_offers",
+   "name": "Coupe offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=coupe_offers"
+   },
+   "expectedActivity": "com.etisalat.view.hattrick.view.HattrickActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "reserveOnlineAppointment",
+   "name": "Reserve online appointment",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=reserveOnlineAppointment"
+   },
+   "expectedActivity": "com.etisalat.view.reserve_appointment.ReserveOnlineAppointmentActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "HappyMass",
+   "name": "Happy mass",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=HappyMass"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.tempo.HappyMassActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "survey",
+   "name": "Survey",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=survey"
+   },
+   "expectedActivity": "com.etisalat.view.digitalsurvey.StartSurveyActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Stiletto",
+   "name": "Stiletto",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Stiletto"
+   },
+   "expectedActivity": "com.etisalat.view.stiletto.StilettoActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "NewStiletto",
+   "name": "New stiletto",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=NewStiletto"
+   },
+   "expectedActivity": "com.etisalat.view.stiletto.dailyGift.DailyGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Platform_Offers",
+   "name": "Platform offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Platform_Offers"
+   },
+   "expectedActivity": "com.etisalat.view.stiletto.MiOffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "WaffarhaOffers",
+   "name": "Waffarha offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=WaffarhaOffers"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "spocTrackingRequest",
+   "name": "Spoc tracking request",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=spocTrackingRequest"
+   },
+   "expectedActivity": "com.etisalat.view.spocapp.SpocAppMyRequestsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "waffarhaOfferDetails",
+   "name": "Waffarha offer details",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=waffarhaOfferDetails"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ExploreMarketplace",
+   "name": "Explore marketplace",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ExploreMarketplace"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ScanNFCElectricity",
+   "name": "Scan nfcelectricity",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ScanNFCElectricity"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.fawrybillers.electricity.ScanNFCActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MarketplaceProductDetails",
+   "name": "Marketplace product details",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MarketplaceProductDetails"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "DCB",
+   "name": "Dcb",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=DCB"
+   },
+   "expectedActivity": "com.etisalat.view.dcb.EntertainmentDcbActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "DCB_NEW",
+   "name": "Dcb new",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=DCB_NEW"
+   },
+   "expectedActivity": "com.etisalat.view.entertainments.home.EntertainmentsMainActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "NonEligibleTwistUsers",
+   "name": "Non eligible twist users",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=NonEligibleTwistUsers"
+   },
+   "expectedActivity": "com.etisalat.view.twist_music.TwistMusicActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "GetAllGiftsPlay",
+   "name": "Get all gifts play",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=GetAllGiftsPlay"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.Zero11CategoriesRevampedActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaUpgrade",
+   "name": "Hekaya upgrade",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaUpgrade"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.migration_revamp.MigrationBundlesPerCategoryActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "justForMe",
+   "name": "Just for me",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=justForMe"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.SpecialOffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaRenewal",
+   "name": "Hekaya renewal",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaRenewal"
+   },
+   "expectedActivity": "com.etisalat.view.hekayaactions.hit.RenewalOptionsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "BenefitesDownloadFestival",
+   "name": "Benefites download festival",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=BenefitesDownloadFestival"
+   },
+   "expectedActivity": "com.etisalat.view.downloadfestival.DownloadFestivalHistoryActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ibiza",
+   "name": "Ibiza",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ibiza"
+   },
+   "expectedActivity": "com.etisalat.view.ibiza.IbizaActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ibiza_internet_gift",
+   "name": "Ibiza internet gift",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ibiza_internet_gift"
+   },
+   "expectedActivity": "com.etisalat.view.ibiza.IbizaActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ibiza_uno",
+   "name": "Ibiza uno",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ibiza_uno"
+   },
+   "expectedActivity": "com.etisalat.view.ibiza.IbizaActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "addMember",
+   "name": "Add member",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=addMember"
+   },
+   "expectedActivity": "com.etisalat.view.family.revamp.addmember.AddRemoveMemberActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "creditLimit",
+   "name": "Credit limit",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=creditLimit"
+   },
+   "expectedActivity": "com.etisalat.view.totalconsumption.ChangeCreditLimitActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "IbizaCallAndWin",
+   "name": "Ibiza call and win",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=IbizaCallAndWin"
+   },
+   "expectedActivity": "com.etisalat.view.ibiza.call_and_win.CallAndWinActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "purchasedAddons",
+   "name": "Purchased addons",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=purchasedAddons"
+   },
+   "expectedActivity": "com.etisalat.view.mentos.purchaseAddons.PurchasedAddonsCategoriesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "myLocations",
+   "name": "My locations",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=myLocations"
+   },
+   "expectedActivity": "com.etisalat.view.mentos.myLocations.MyLocationsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "upgradeMyBundle",
+   "name": "Upgrade my bundle",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=upgradeMyBundle"
+   },
+   "expectedActivity": "com.etisalat.view.mentos.upgradeBundle.UpgradeMyBundleActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MashreqBankHome",
+   "name": "Mashreq bank home",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MashreqBankHome"
+   },
+   "expectedActivity": "com.etisalat.view.mashreqBank.home.MashreqBankActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "mashreqOnboarding",
+   "name": "Mashreq onboarding",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=mashreqOnboarding"
+   },
+   "expectedActivity": "com.etisalat.view.mashreqBank.home.MashreqBankActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "fanZoneTelecomOffers",
+   "name": "Fan zone telecom offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=fanZoneTelecomOffers"
+   },
+   "expectedActivity": "com.etisalat.view.alahly_fan_zone.activities.AlahlyFanZoneActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "fanZoneAlbums",
+   "name": "Fan zone albums",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=fanZoneAlbums"
+   },
+   "expectedActivity": "com.etisalat.view.alahly_fan_zone.activities.AlahlyFanZoneActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "BTS_TELECOM",
+   "name": "Bts telecom",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=BTS_TELECOM"
+   },
+   "expectedActivity": "com.etisalat.view.bts.BtsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "BTS_COINS",
+   "name": "Bts coins",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=BTS_COINS"
+   },
+   "expectedActivity": "com.etisalat.view.bts.BtsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "dailyTarget",
+   "name": "Daily target",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=dailyTarget"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.DailyTargetActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MI_DCB",
+   "name": "Mi dcb",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MI_DCB"
+   },
+   "expectedActivity": "com.etisalat.view.pixel.mi_converter.MiConverterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MI_UNITS",
+   "name": "Mi units",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MI_UNITS"
+   },
+   "expectedActivity": "com.etisalat.view.pixel.mi_converter.MiConverterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "pixelBundles",
+   "name": "Pixel bundles",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=pixelBundles"
+   },
+   "expectedActivity": "com.etisalat.view.pixel.manage_bundle.ManageBundleFragment",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "pixelMiHome",
+   "name": "Pixel mi home",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=pixelMiHome"
+   },
+   "expectedActivity": "com.etisalat.view.pixel.mi_converter.MiConverterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "pixelExtraAddon",
+   "name": "Pixel extra addon",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=pixelExtraAddon"
+   },
+   "expectedActivity": "com.etisalat.view.pixel.extra_unit.ExtraUnitsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "pixelCashBack",
+   "name": "Pixel cash back",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=pixelCashBack"
+   },
+   "expectedActivity": "com.etisalat.view.pixel.cashback.CashBackActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RTIM_GIFTS",
+   "name": "Rtim gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RTIM_GIFTS"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.VoucherGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaHardBundling",
+   "name": "Hekaya hard bundling",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaHardBundling"
+   },
+   "expectedActivity": "com.etisalat.view.hekayahardbundling.HekayaHardBundlingActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "AddPreferredNumber",
+   "name": "Add preferred number",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=AddPreferredNumber"
+   },
+   "expectedActivity": "com.etisalat.view.alfa.preferredNumber.AddPreferredNumberActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RoamingSettings",
+   "name": "Roaming settings",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RoamingSettings"
+   },
+   "expectedActivity": "com.etisalat.view.rocket.roamingSettings.RoamingSettingsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "PIXEL_FREESERVICE",
+   "name": "Pixel freeservice",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PIXEL_FREESERVICE"
+   },
+   "expectedActivity": "com.etisalat.view.harley.freeservice.multipleVAS.MultipleVASActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hazelTravels",
+   "name": "Hazel travels",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hazelTravels"
+   },
+   "expectedActivity": "com.etisalat.view.hazel_internal.HazelRegisterScreenActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "generalOffer",
+   "name": "General offer",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=generalOffer"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "fiveG",
+   "name": "Five g",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=fiveG"
+   },
+   "expectedActivity": "com.etisalat.view.fiveG.FiveGActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "vucci",
+   "name": "Vucci",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=vucci"
+   },
+   "expectedActivity": "com.etisalat.view.fiveG.FiveGActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "home_5g_bundles",
+   "name": "Home 5g bundles",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=home_5g_bundles"
+   },
+   "expectedActivity": "com.etisalat.view.fiveG.FiveGActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "lima",
+   "name": "Lima",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=lima"
+   },
+   "expectedActivity": "com.etisalat.view.fiveG.FiveGActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "duettoRecharge",
+   "name": "Duetto recharge",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=duettoRecharge"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "duettoCoins",
+   "name": "Duetto coins",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=duettoCoins"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "EDU",
+   "name": "Edu",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=EDU"
+   },
+   "expectedActivity": "com.etisalat.view.edu.home.EducationServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "CCPaymentHistory",
+   "name": "Ccpayment history",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=CCPaymentHistory"
+   },
+   "expectedActivity": "com.etisalat.view.payment_history.CreditCardPaymentHistoryActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaRamadanPromo",
+   "name": "Hekaya ramadan promo",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaRamadanPromo"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "vouge_pixel",
+   "name": "Vouge pixel",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=vouge_pixel"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "vouge_pixel_renew",
+   "name": "Vouge pixel renew",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=vouge_pixel_renew"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "gatedRamadanPromo",
+   "name": "Gated ramadan promo",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=gatedRamadanPromo"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "duettoRamadanRecharge",
+   "name": "Duetto ramadan recharge",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=duettoRamadanRecharge"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "duettoRamadanCoins",
+   "name": "Duetto ramadan coins",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=duettoRamadanCoins"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ramadanRiddles",
+   "name": "Ramadan riddles",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ramadanRiddles"
+   },
+   "expectedActivity": "com.etisalat.view.ramadan.riddles.RamadanRiddlesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Mashreq_CVM_Gifts",
+   "name": "Mashreq cvm gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Mashreq_CVM_Gifts"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.VoucherGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "FAB",
+   "name": "Fab",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=FAB"
+   },
+   "expectedActivity": "com.etisalat.view.fab.benefits.FABActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "vouchersHistory",
+   "name": "Vouchers history",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=vouchersHistory"
+   },
+   "expectedActivity": "com.etisalat.view.meeza.MeezaVouchersHistoryActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "HekayaPostPaid",
+   "name": "Hekaya post paid",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=HekayaPostPaid"
+   },
+   "expectedActivity": "com.etisalat.view.hekayapostpaid.HekayaPostPaidEntryActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "amenli",
+   "name": "Amenli",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=amenli"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.aminle.AminleInsurancesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "OOCBrainView",
+   "name": "Oocbrain view",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=OOCBrainView"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.alnota.AlNotaActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "SurveyTool",
+   "name": "Survey tool",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SurveyTool"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.surveyTool.SurveyToolActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MonteCarloCustomize",
+   "name": "Monte carlo customize",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MonteCarloCustomize"
+   },
+   "expectedActivity": "com.etisalat.view.monte_carlo.customize.MonteCarloCustomizeActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "starFish",
+   "name": "Star fish",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=starFish"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MonteCarloUnoExtraOffers",
+   "name": "Monte carlo uno extra offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MonteCarloUnoExtraOffers"
+   },
+   "expectedActivity": "com.etisalat.view.monte_carlo.uno.MonteCarloUnoExtraOffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MonteCarloSnapchat",
+   "name": "Monte carlo snapchat",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MonteCarloSnapchat"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Summer_Snapchat",
+   "name": "Summer snapchat",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Summer_Snapchat"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "btsRecharge",
+   "name": "Bts recharge",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=btsRecharge"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "btsCoins",
+   "name": "Bts coins",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=btsCoins"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "blackFridayRiddles",
+   "name": "Black friday riddles",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=blackFridayRiddles"
+   },
+   "expectedActivity": "com.etisalat.view.eshop.view.riddles.EshopRiddlesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "postPaidMigration",
+   "name": "Post paid migration",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=postPaidMigration"
+   },
+   "expectedActivity": "com.etisalat.view.postpaidMigration.migrationBundles.PostPaidMigrationBundelsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "LandlineRequest",
+   "name": "Landline request",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=LandlineRequest"
+   },
+   "expectedActivity": "com.etisalat.view.fvno.bundles.FvnoBundlesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "VDSLRequest",
+   "name": "Vdslrequest",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=VDSLRequest"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.adslservices.vdsl_offers.VdslOffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "SIMSwap",
+   "name": "Simswap",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SIMSwap"
+   },
+   "expectedActivity": "com.etisalat.view.eSim.EsimActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Twist_Offers",
+   "name": "Twist offers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Twist_Offers"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.VoucherGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Twist_MOP",
+   "name": "Twist mop",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Twist_MOP"
+   },
+   "expectedActivity": "com.etisalat.view.offersandbenefits.view.VoucherGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MiCategories",
+   "name": "Mi categories",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MiCategories"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.tempo.MobileInternetActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "MiProducts",
+   "name": "Mi products",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=MiProducts"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.tempo.MobileInternetActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "newBtsWheel",
+   "name": "New bts wheel",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=newBtsWheel"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "SnowPromo",
+   "name": "Snow promo",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SnowPromo"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekaya_renew_bundle",
+   "name": "Hekaya renew bundle",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekaya_renew_bundle"
+   },
+   "expectedActivity": "com.etisalat.view.alpha2.BundleBenefitsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "force_update",
+   "name": "Force update",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=force_update"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "wifiCalling",
+   "name": "Wifi calling",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=wifiCalling"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "RechargeOrPaymentActivityID",
+   "name": "Recharge or payment activity id",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=RechargeOrPaymentActivityID"
+   },
+   "expectedActivity": "com.etisalat.view.superapp.RechargeOrPaymentActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hattrick_recharge",
+   "name": "Hattrick recharge",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hattrick_recharge"
+   },
+   "expectedActivity": "com.etisalat.view.superapp.RechargeOrPaymentActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Service7070",
+   "name": "Service7070",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Service7070"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.Service7070Activity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "SpocAppServicesID",
+   "name": "Spoc app services id",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SpocAppServicesID"
+   },
+   "expectedActivity": "com.etisalat.view.spocapp.SpocAppServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "call_waiting",
+   "name": "Call waiting",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=call_waiting"
+   },
+   "expectedActivity": "com.etisalat.view.fvno.fvnoServices.FixedLandLineServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "call_id",
+   "name": "Call id",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=call_id"
+   },
+   "expectedActivity": "com.etisalat.view.fvno.fvnoServices.FixedLandLineServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "landline_request",
+   "name": "Landline request",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=landline_request"
+   },
+   "expectedActivity": "com.etisalat.view.fvno.bundles.FvnoBundlesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Money_Back",
+   "name": "Money back",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Money_Back"
+   },
+   "expectedActivity": "com.etisalat.view.moneyBack.MyBalanceActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "new_ramadan_shahrazad",
+   "name": "New ramadan shahrazad",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=new_ramadan_shahrazad"
+   },
+   "expectedActivity": "com.etisalat.view.shahrazad.AlfMegaWMagaActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "new_eid_shahrazad",
+   "name": "New eid shahrazad",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=new_eid_shahrazad"
+   },
+   "expectedActivity": "com.etisalat.view.shahrazad.AlfMegaWMagaActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "InternationalServices",
+   "name": "International services",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=InternationalServices"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.internationalservices.view.InternationalServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "revoViewNew",
+   "name": "Revo view new",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=revoViewNew"
+   },
+   "expectedActivity": "com.etisalat.view.pass.PassMainActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "PaymentModuleScreen",
+   "name": "Payment module screen",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PaymentModuleScreen"
+   },
+   "expectedActivity": "com.etisalat.view.paymentModule.PaymentModuleActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "vucciAdvisor",
+   "name": "Vucci advisor",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=vucciAdvisor"
+   },
+   "expectedActivity": "com.etisalat.view.fivegadvisor.FiveGAdvisorActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "home_5g_bundlesAdvisor",
+   "name": "Home 5g bundles advisor",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=home_5g_bundlesAdvisor"
+   },
+   "expectedActivity": "com.etisalat.view.fivegadvisor.FiveGAdvisorActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "limaAdvisor",
+   "name": "Lima advisor",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=limaAdvisor"
+   },
+   "expectedActivity": "com.etisalat.view.fivegadvisor.FiveGAdvisorActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ahlyWheel",
+   "name": "Ahly wheel",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ahlyWheel"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "FiveGBooster",
+   "name": "Five gbooster",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=FiveGBooster"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "PaymentManagment",
+   "name": "Payment managment",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PaymentManagment"
+   },
+   "expectedActivity": "com.etisalat.view.paybill.manage_credit_card.ManageCreditCardsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "CNUMOffer",
+   "name": "Cnumoffer",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=CNUMOffer"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "blackFridayScratch",
+   "name": "Black friday scratch",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=blackFridayScratch"
+   },
+   "expectedActivity": "com.etisalat.view.black_friday.BlackFridayScratchActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "rabbit",
+   "name": "Rabbit",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=rabbit"
+   },
+   "expectedActivity": "com.etisalat.view.rabbit.RabbitWebViewActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "BtsGifts",
+   "name": "Bts gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=BtsGifts"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.offers.OffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "adminToolScreen",
+   "name": "Admin tool screen",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=adminToolScreen"
+   },
+   "expectedActivity": "com.etisalat.view.general.adminTool.AdminToolActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "AdslBuyExtra",
+   "name": "Adsl buy extra",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=AdslBuyExtra"
+   },
+   "expectedActivity": "com.etisalat.view.adsl.NewBuyAddonsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "Seasonal_Offers_New",
+   "name": "Seasonal offers new",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=Seasonal_Offers_New"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "eshopCart",
+   "name": "Eshop cart",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=eshopCart"
+   },
+   "expectedActivity": "com.etisalat.view.etisalatpay.cashrouting.CashRoutingFlutterActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "gameDrops",
+   "name": "Game drops",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=gameDrops"
+   },
+   "expectedActivity": "com.etisalat.view.gameDrops.GameDropsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "SydneyRamadan",
+   "name": "Sydney ramadan",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SydneyRamadan"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "gatedSummer26",
+   "name": "Gated summer26",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=gatedSummer26"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "PrimoRamadan",
+   "name": "Primo ramadan",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=PrimoRamadan"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.offers.OffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "primoGifts",
+   "name": "Primo gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=primoGifts"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.host.HostActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "fawryDonations",
+   "name": "Fawry donations",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=fawryDonations"
+   },
+   "expectedActivity": "com.etisalat.view.myservices.fawrybillers.revamp.DonationActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "plutoKers",
+   "name": "Pluto kers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=plutoKers"
+   },
+   "expectedActivity": "com.etisalat.view.pluto_kers.PlutoKersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "minionBundle",
+   "name": "Minion bundle",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=minionBundle"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.bundles.BundlesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "chatWebView",
+   "name": "Chat web view",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=chatWebView"
+   },
+   "expectedActivity": "com.etisalat.view.chat.ChatWebViewActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "mixAddonsView",
+   "name": "Mix addons view",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=mixAddonsView"
+   },
+   "expectedActivity": "com.etisalat.view.mixAddons.MixAddonsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "adslBuyAddons",
+   "name": "Adsl buy addons",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=adslBuyAddons"
+   },
+   "expectedActivity": "com.etisalat.view.adsl.NewBuyAddonsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "FifaWorldCup",
+   "name": "Fifa world cup",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=FifaWorldCup"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.offers.OffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "seaShell",
+   "name": "Sea shell",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=seaShell"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.offers.OffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "SummerStiletto",
+   "name": "Summer stiletto",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=SummerStiletto"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.offers.OffersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "ParentalControl",
+   "name": "Parental control",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=ParentalControl"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.services.ServicesActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "gatedAcquisitionVouchers",
+   "name": "Gated acquisition vouchers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=gatedAcquisitionVouchers"
+   },
+   "expectedActivity": "com.etisalat.view.vouchersHistory.GeneralVouchersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "generalVouchers",
+   "name": "General vouchers",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=generalVouchers"
+   },
+   "expectedActivity": "com.etisalat.view.vouchersHistory.GeneralVouchersActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "BuyNewLine",
+   "name": "Buy new line",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=BuyNewLine"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.buy_new_line.BuyNewLineActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "checkMyLines",
+   "name": "Check my lines",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=checkMyLines"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.nationalId.NationalIdActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "DenyOwnership",
+   "name": "Deny ownership",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=DenyOwnership"
+   },
+   "expectedActivity": "com.etisalat.mvvm.presentation.screens.nationalId.VerifayYourIdentityActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "addressManagement",
+   "name": "Address management",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=addressManagement"
+   },
+   "expectedActivity": "com.etisalat.view.address_management.AddressHostActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "addressesHome",
+   "name": "Addresses home",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=addressesHome"
+   },
+   "expectedActivity": "com.etisalat.view.address_management.AddressHostActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "addressesMap",
+   "name": "Addresses map",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=addressesMap"
+   },
+   "expectedActivity": "com.etisalat.view.address_management.AddressHostActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "kenzz",
+   "name": "Kenzz",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=kenzz"
+   },
+   "expectedActivity": "com.etisalat.view.kenzz.KenzzWebViewActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaSetLimitService",
+   "name": "Hekaya set limit service",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaSetLimitService"
+   },
+   "expectedActivity": "com.etisalat.view.hekayaactions.HekayaSetLimitActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaInternationalSetLimitService",
+   "name": "Hekaya international set limit service",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaInternationalSetLimitService"
+   },
+   "expectedActivity": "com.etisalat.view.hekayaactions.HekayaInternationalSetLimitActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "hekayaBuyMixAddons",
+   "name": "Hekaya buy mix addons",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=hekayaBuyMixAddons"
+   },
+   "expectedActivity": "com.etisalat.view.hekayaactions.BuyAddonsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "blackFridayGifts",
+   "name": "Black friday gifts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=blackFridayGifts"
+   },
+   "expectedActivity": "com.etisalat.view.black_friday.BlackFridayGiftsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "blackFridayGame",
+   "name": "Black friday game",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=blackFridayGame"
+   },
+   "expectedActivity": "com.etisalat.view.black_friday.BlackFridayGameActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "mixedCart",
+   "name": "Mixed cart",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=mixedCart"
+   },
+   "expectedActivity": "com.etisalat.view.superapp.OnlineShopActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "carts",
+   "name": "Carts",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=carts"
+   },
+   "expectedActivity": "com.etisalat.view.carts.CartsActivity",
+   "confirm": "activity",
+   "keywords": []
+  },
+  {
+   "id": "eoyRecharge",
+   "name": "Eoy recharge",
+   "open": {
+    "kind": "deeplink",
+    "url": "myeand://vgv47.app.goo.gl/?appScreen=eoyRecharge"
+   },
+   "expectedActivity": "com.etisalat.view.generalOffer.GeneralOfferActivity",
+   "confirm": "activity",
+   "keywords": []
+  }
+ ]
+}

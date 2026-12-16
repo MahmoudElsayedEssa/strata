@@ -1,0 +1,118 @@
+{"t": 0.0, "type": "run-started", "runId": "run-20261216-1555", "tests": 8}
+{"t": 0.0, "type": "test-started", "test": "t1", "screen": "MyUsage", "recipe": "taps", "bursts": 10}
+{"t": 1.5, "type": "burst", "test": "t1", "burst": 1, "events": 100, "rssMb": 232}
+{"t": 2.5, "type": "burst", "test": "t1", "burst": 2, "events": 100, "rssMb": 227}
+{"t": 3.5, "type": "burst", "test": "t1", "burst": 3, "events": 100, "rssMb": 238}
+{"t": 4.5, "type": "burst", "test": "t1", "burst": 4, "events": 100, "rssMb": 234}
+{"t": 5.5, "type": "burst", "test": "t1", "burst": 5, "events": 100, "rssMb": 232}
+{"t": 6.5, "type": "burst", "test": "t1", "burst": 6, "events": 100, "rssMb": 228}
+{"t": 7.5, "type": "burst", "test": "t1", "burst": 7, "events": 100, "rssMb": 226}
+{"t": 8.5, "type": "burst", "test": "t1", "burst": 8, "events": 100, "rssMb": 236}
+{"t": 9.5, "type": "burst", "test": "t1", "burst": 9, "events": 100, "rssMb": 236}
+{"t": 10.5, "type": "burst", "test": "t1", "burst": 10, "events": 100, "rssMb": 247}
+{"t": 10.9, "type": "test-ended", "test": "t1", "state": "passed"}
+{"t": 10.0, "type": "test-started", "test": "t2", "screen": "AccountHistory", "recipe": "restore", "bursts": 10}
+{"t": 11.5, "type": "burst", "test": "t2", "burst": 1, "events": 80, "rssMb": 212}
+{"t": 12.5, "type": "burst", "test": "t2", "burst": 2, "events": 80, "rssMb": 223}
+{"t": 13.5, "type": "burst", "test": "t2", "burst": 3, "events": 80, "rssMb": 224}
+{"t": 14.5, "type": "burst", "test": "t2", "burst": 4, "events": 80, "rssMb": 229}
+{"t": 14.6, "type": "finding", "test": "t2", "burst": 4, "finding": "F-0011", "kind": "crash", "signature": "IllegalStateException: Fragment not attached to a context", "frame": "at com.etisalat.view.history.AccountHistoryFragment.onDataLoaded(AccountHistoryFragment.kt:96)"}
+{"t": 14.8, "type": "recovery", "test": "t2", "burst": 4, "detail": "Force-stopped, settings restored, screen reopened"}
+{"t": 15.0, "type": "stressor", "test": "t2", "burst": 5, "name": "processdeath", "label": "Process death", "effect": "applied", "detail": null}
+{"t": 15.5, "type": "burst", "test": "t2", "burst": 5, "events": 80, "rssMb": 240}
+{"t": 16.0, "type": "stressor", "test": "t2", "burst": 6, "name": "processdeath", "label": "Process death", "effect": "applied", "detail": null}
+{"t": 16.5, "type": "burst", "test": "t2", "burst": 6, "events": 80, "rssMb": 249}
+{"t": 17.5, "type": "burst", "test": "t2", "burst": 7, "events": 80, "rssMb": 243}
+{"t": 18.0, "type": "stressor", "test": "t2", "burst": 8, "name": "darkmode", "label": "Dark mode", "effect": "applied", "detail": null}
+{"t": 18.5, "type": "burst", "test": "t2", "burst": 8, "events": 80, "rssMb": 250}
+{"t": 19.5, "type": "burst", "test": "t2", "burst": 9, "events": 80, "rssMb": 246}
+{"t": 20.5, "type": "burst", "test": "t2", "burst": 10, "events": 80, "rssMb": 256}
+{"t": 20.9, "type": "test-ended", "test": "t2", "state": "found"}
+{"t": 20.0, "type": "test-started", "test": "t3", "screen": "PayBill", "recipe": "offline", "bursts": 10}
+{"t": 21.5, "type": "burst", "test": "t3", "burst": 1, "events": 80, "rssMb": 257}
+{"t": 22.0, "type": "stressor", "test": "t3", "burst": 2, "name": "network", "label": "Network off", "effect": "applied", "detail": null}
+{"t": 22.5, "type": "burst", "test": "t3", "burst": 2, "events": 80, "rssMb": 253}
+{"t": 23.5, "type": "burst", "test": "t3", "burst": 3, "events": 80, "rssMb": 255}
+{"t": 24.0, "type": "stressor", "test": "t3", "burst": 4, "name": "network", "label": "Network off", "effect": "applied", "detail": null}
+{"t": 24.5, "type": "burst", "test": "t3", "burst": 4, "events": 80, "rssMb": 256}
+{"t": 25.0, "type": "stressor", "test": "t3", "burst": 5, "name": "network", "label": "Network off", "effect": "applied", "detail": null}
+{"t": 25.5, "type": "burst", "test": "t3", "burst": 5, "events": 80, "rssMb": 263}
+{"t": 26.0, "type": "stressor", "test": "t3", "burst": 6, "name": "network", "label": "Network off", "effect": "applied", "detail": null}
+{"t": 26.5, "type": "burst", "test": "t3", "burst": 6, "events": 80, "rssMb": 267}
+{"t": 27.5, "type": "burst", "test": "t3", "burst": 7, "events": 80, "rssMb": 261}
+{"t": 28.5, "type": "burst", "test": "t3", "burst": 8, "events": 80, "rssMb": 270}
+{"t": 29.0, "type": "stressor", "test": "t3", "burst": 9, "name": "network", "label": "Network off", "effect": "applied", "detail": null}
+{"t": 29.5, "type": "burst", "test": "t3", "burst": 9, "events": 80, "rssMb": 277}
+{"t": 30.5, "type": "burst", "test": "t3", "burst": 10, "events": 80, "rssMb": 281}
+{"t": 30.9, "type": "test-ended", "test": "t3", "state": "passed"}
+{"t": 30.0, "type": "test-started", "test": "t4", "screen": "Offers", "recipe": "taps", "bursts": 10}
+{"t": 31.5, "type": "burst", "test": "t4", "burst": 1, "events": 100, "rssMb": 231}
+{"t": 32.5, "type": "burst", "test": "t4", "burst": 2, "events": 100, "rssMb": 233}
+{"t": 33.5, "type": "burst", "test": "t4", "burst": 3, "events": 100, "rssMb": 238}
+{"t": 34.5, "type": "burst", "test": "t4", "burst": 4, "events": 100, "rssMb": 240}
+{"t": 35.5, "type": "burst", "test": "t4", "burst": 5, "events": 100, "rssMb": 237}
+{"t": 36.5, "type": "burst", "test": "t4", "burst": 6, "events": 100, "rssMb": 244}
+{"t": 37.5, "type": "burst", "test": "t4", "burst": 7, "events": 100, "rssMb": 244}
+{"t": 38.5, "type": "burst", "test": "t4", "burst": 8, "events": 100, "rssMb": 238}
+{"t": 39.5, "type": "burst", "test": "t4", "burst": 9, "events": 100, "rssMb": 239}
+{"t": 40.5, "type": "burst", "test": "t4", "burst": 10, "events": 100, "rssMb": 241}
+{"t": 40.9, "type": "test-ended", "test": "t4", "state": "passed"}
+{"t": 40.0, "type": "test-started", "test": "t5", "screen": "Benefits", "recipe": "restore", "bursts": 10}
+{"t": 41.5, "type": "burst", "test": "t5", "burst": 1, "events": 80, "rssMb": 228}
+{"t": 42.5, "type": "burst", "test": "t5", "burst": 2, "events": 80, "rssMb": 228}
+{"t": 43.0, "type": "stressor", "test": "t5", "burst": 3, "name": "processdeath", "label": "Process death", "effect": "applied", "detail": null}
+{"t": 43.5, "type": "burst", "test": "t5", "burst": 3, "events": 80, "rssMb": 227}
+{"t": 44.0, "type": "stressor", "test": "t5", "burst": 4, "name": "processdeath", "label": "Process death", "effect": "applied", "detail": null}
+{"t": 44.5, "type": "burst", "test": "t5", "burst": 4, "events": 80, "rssMb": 229}
+{"t": 45.5, "type": "burst", "test": "t5", "burst": 5, "events": 80, "rssMb": 226}
+{"t": 46.0, "type": "stressor", "test": "t5", "burst": 6, "name": "darkmode", "label": "Dark mode", "effect": "applied", "detail": null}
+{"t": 46.5, "type": "burst", "test": "t5", "burst": 6, "events": 80, "rssMb": 222}
+{"t": 47.0, "type": "stressor", "test": "t5", "burst": 7, "name": "darkmode", "label": "Dark mode", "effect": "applied", "detail": null}
+{"t": 47.5, "type": "burst", "test": "t5", "burst": 7, "events": 80, "rssMb": 222}
+{"t": 48.0, "type": "stressor", "test": "t5", "burst": 8, "name": "background", "label": "Background", "effect": "applied", "detail": null}
+{"t": 48.5, "type": "burst", "test": "t5", "burst": 8, "events": 80, "rssMb": 219}
+{"t": 49.0, "type": "stressor", "test": "t5", "burst": 9, "name": "processdeath", "label": "Process death", "effect": "applied", "detail": null}
+{"t": 49.5, "type": "burst", "test": "t5", "burst": 9, "events": 80, "rssMb": 215}
+{"t": 50.0, "type": "stressor", "test": "t5", "burst": 10, "name": "processdeath", "label": "Process death", "effect": "applied", "detail": null}
+{"t": 50.5, "type": "burst", "test": "t5", "burst": 10, "events": 80, "rssMb": 213}
+{"t": 50.9, "type": "test-ended", "test": "t5", "state": "passed"}
+{"t": 50.0, "type": "test-started", "test": "t6", "screen": "LocateUs", "recipe": "taps", "bursts": 10}
+{"t": 51.5, "type": "burst", "test": "t6", "burst": 1, "events": 100, "rssMb": 253}
+{"t": 52.5, "type": "burst", "test": "t6", "burst": 2, "events": 100, "rssMb": 258}
+{"t": 53.5, "type": "burst", "test": "t6", "burst": 3, "events": 100, "rssMb": 253}
+{"t": 54.5, "type": "burst", "test": "t6", "burst": 4, "events": 100, "rssMb": 247}
+{"t": 55.5, "type": "burst", "test": "t6", "burst": 5, "events": 100, "rssMb": 254}
+{"t": 56.5, "type": "burst", "test": "t6", "burst": 6, "events": 100, "rssMb": 249}
+{"t": 57.5, "type": "burst", "test": "t6", "burst": 7, "events": 100, "rssMb": 244}
+{"t": 58.5, "type": "burst", "test": "t6", "burst": 8, "events": 100, "rssMb": 255}
+{"t": 59.5, "type": "burst", "test": "t6", "burst": 9, "events": 100, "rssMb": 261}
+{"t": 60.5, "type": "burst", "test": "t6", "burst": 10, "events": 100, "rssMb": 255}
+{"t": 60.9, "type": "test-ended", "test": "t6", "state": "passed"}
+{"t": 60.0, "type": "test-started", "test": "t7", "screen": "settings", "recipe": "offline", "bursts": 10}
+{"t": 61.5, "type": "burst", "test": "t7", "burst": 1, "events": 80, "rssMb": 222}
+{"t": 62.0, "type": "stressor", "test": "t7", "burst": 2, "name": "network", "label": "Network off", "effect": "applied", "detail": null}
+{"t": 62.5, "type": "burst", "test": "t7", "burst": 2, "events": 80, "rssMb": 231}
+{"t": 63.5, "type": "burst", "test": "t7", "burst": 3, "events": 80, "rssMb": 232}
+{"t": 64.5, "type": "burst", "test": "t7", "burst": 4, "events": 80, "rssMb": 226}
+{"t": 65.5, "type": "burst", "test": "t7", "burst": 5, "events": 80, "rssMb": 222}
+{"t": 66.5, "type": "burst", "test": "t7", "burst": 6, "events": 80, "rssMb": 227}
+{"t": 67.5, "type": "burst", "test": "t7", "burst": 7, "events": 80, "rssMb": 223}
+{"t": 68.5, "type": "burst", "test": "t7", "burst": 8, "events": 80, "rssMb": 233}
+{"t": 69.5, "type": "burst", "test": "t7", "burst": 9, "events": 80, "rssMb": 241}
+{"t": 70.0, "type": "stressor", "test": "t7", "burst": 10, "name": "network", "label": "Network off", "effect": "applied", "detail": null}
+{"t": 70.5, "type": "burst", "test": "t7", "burst": 10, "events": 80, "rssMb": 247}
+{"t": 70.9, "type": "test-ended", "test": "t7", "state": "passed"}
+{"t": 70.0, "type": "test-started", "test": "t8", "screen": "app", "recipe": "sweep", "bursts": 6}
+{"t": 71.5, "type": "burst", "test": "t8", "burst": 1, "events": 20, "rssMb": 213}
+{"t": 72.0, "type": "stressor", "test": "t8", "burst": 2, "name": "rotation", "label": "Rotation", "effect": "no-effect", "detail": "Screen is locked to portrait on a phone"}
+{"t": 72.5, "type": "burst", "test": "t8", "burst": 2, "events": 20, "rssMb": 217}
+{"t": 73.0, "type": "stressor", "test": "t8", "burst": 3, "name": "largescreen", "label": "Large screen", "effect": "applied", "detail": null}
+{"t": 73.5, "type": "burst", "test": "t8", "burst": 3, "events": 20, "rssMb": 222}
+{"t": 74.0, "type": "stressor", "test": "t8", "burst": 4, "name": "processdeath", "label": "Process death", "effect": "applied", "detail": null}
+{"t": 74.5, "type": "burst", "test": "t8", "burst": 4, "events": 20, "rssMb": 226}
+{"t": 75.0, "type": "stressor", "test": "t8", "burst": 5, "name": "background", "label": "Background", "effect": "applied", "detail": null}
+{"t": 75.5, "type": "burst", "test": "t8", "burst": 5, "events": 20, "rssMb": 233}
+{"t": 76.0, "type": "stressor", "test": "t8", "burst": 6, "name": "darkmode", "label": "Dark mode", "effect": "applied", "detail": null}
+{"t": 76.5, "type": "burst", "test": "t8", "burst": 6, "events": 20, "rssMb": 234}
+{"t": 76.9, "type": "test-ended", "test": "t8", "state": "passed"}
+{"t": 77.5, "type": "run-ended", "status": "completed", "exitCode": 1}

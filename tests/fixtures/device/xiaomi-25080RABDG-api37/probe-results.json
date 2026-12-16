@@ -1,0 +1,161 @@
+{
+ "device": {
+  "model": "25080RABDG",
+  "manufacturer": "Xiaomi",
+  "android": "17",
+  "api": "37",
+  "logTag": "I"
+ },
+ "results": {
+  "5": {
+   "verdict": "proven",
+   "finding": "pkgFlags DEBUGGABLE=True; run-as works=True",
+   "evidence": null
+  },
+  "login": {
+   "verdict": "info",
+   "finding": "after launch top=.mvvm.presentation.screens.home.MainActivity; logged in=True; launch TotalTime=0 ms",
+   "evidence": null
+  },
+  "6": {
+   "verdict": "failed",
+   "finding": "0 request lines, 0 responses with a duration, tag=None",
+   "evidence": null
+  },
+  "7": {
+   "verdict": "partial",
+   "finding": "this build classifies as unknown; hosts {}. Other variants not installed",
+   "evidence": null
+  },
+  "9": {
+   "verdict": "proven",
+   "finding": "1 START/Displayed lines for the app",
+   "evidence": null
+  },
+  "8": {
+   "verdict": "partial",
+   "finding": "3 LeakCanary lines visible after setprop D (no leak triggered, so the leak report format is not seen yet)",
+   "evidence": null
+  },
+  "launchers": {
+   "verdict": "info",
+   "finding": "launcher entries: ['com.etisalat/.IconDefault', 'com.etisalat/leakcanary.internal.activity.LeakLauncherActivity']",
+   "evidence": null
+  },
+  "18": {
+   "verdict": "proven",
+   "finding": "utime=8609 stime=2269 ticks; ps RSS ok=True; gfxinfo janky+histogram=True; meminfo TOTAL=True in 0.3s",
+   "evidence": null
+  },
+  "19": {
+   "verdict": "proven",
+   "finding": "one batched boundary read with a screenshot took {'png': [1.15, 1.0, 0.98], 'raw': [0.4, 0.42, 0.51], 'noCapture': 0.2} s (budget 2 s)",
+   "evidence": null
+  },
+  "20": {
+   "verdict": "partial",
+   "finding": "normal screen capture: {'w': 1280, 'h': 2772, 'distinctColours': 972}; no FLAG_SECURE screen reachable by deeplink, so black-on-secure not seen",
+   "evidence": null
+  },
+  "10": {
+   "verdict": "proven",
+   "finding": "6 inset lines (status bar, navigation, gesture zones)",
+   "evidence": null
+  },
+  "11": {
+   "verdict": "proven",
+   "finding": "collapse exit=0; guard settings readable: {'global wifi_on': '1', 'global mobile_data': '1', 'global airplane_mode_on': '0', 'global bluetooth_on': '0', 'system accelerometer_rotation': '1', 'system screen_brightness': '27', 'global zen_mode': '0'}",
+   "evidence": null
+  },
+  "4-screens": [
+   {
+    "screen": "MyUsage",
+    "expected": "ConsumptionActivity",
+    "top": ".view.consumption.ConsumptionActivity",
+    "status": "ok"
+   },
+   {
+    "screen": "AccountHistory",
+    "expected": "AccountHistoryActivity",
+    "top": ".view.myservices.callhistory2.AccountHistoryActivity",
+    "status": "ok"
+   },
+   {
+    "screen": "settings",
+    "expected": "SettingActivity",
+    "top": ".SettingActivity",
+    "status": "ok"
+   }
+  ],
+  "4": {
+   "verdict": "proven",
+   "finding": "deeplinks opened: [('MyUsage', '.view.consumption.ConsumptionActivity'), ('AccountHistory', '.view.myservices.callhistory2.AccountHistoryActivity'), ('settings', '.SettingActivity')]",
+   "evidence": null
+  },
+  "14": {
+   "verdict": "proven",
+   "finding": "process 31687 ended by am kill",
+   "evidence": null
+  },
+  "3": {
+   "verdict": "proven",
+   "finding": "deeplinked screen .SettingActivity; launcher after Home -> .SettingActivity; launcher after process death -> .SettingActivity",
+   "evidence": null
+  },
+  "ST6": {
+   "verdict": "proven",
+   "finding": "dark mode Night mode: auto -> Night mode: yes",
+   "evidence": null
+  },
+  "ST7": {
+   "verdict": "proven",
+   "finding": "font scale 1.0 -> 1.5",
+   "evidence": null
+  },
+  "13": {
+   "verdict": "proven",
+   "finding": "density Physical density: 520 -> Override density: 260; app config widths ['1706', '1706'] dp; landscape in app config: True",
+   "evidence": null
+  },
+  "15": {
+   "verdict": "proven",
+   "finding": "setting 0 -> 1; app activity records before Home 14, after 8",
+   "evidence": null
+  },
+  "16": {
+   "verdict": "failed",
+   "finding": "app locales Locales for com.etisalat for user 0 are [] -> Locales for com.etisalat for user 0 are [ar]; after relaunch the screen had 0 Arabic letters and 0 English text items (top .launcher.Launcher)",
+   "evidence": null
+  },
+  "17": {
+   "verdict": "proven",
+   "finding": "before [android.permission.CAMERA: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]] revoked [android.permission.CAMERA: granted=false, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]] back [android.permission.CAMERA: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED|USER_SENSITIVE_WHEN_DENIED]]",
+   "evidence": null
+  },
+  "ST9": {
+   "verdict": "proven",
+   "finding": "wifi_on 1 -> 0; Active default network: 229",
+   "evidence": null
+  },
+  "12": {
+   "verdict": "failed",
+   "finding": "lock:   LockTaskController: / after stop: LockTaskController:",
+   "evidence": null
+  },
+  "1": {
+   "verdict": "proven",
+   "finding": "monkey -f ran on Android 17: Events injected=36; no taps sent",
+   "evidence": null
+  },
+  "2": {
+   "verdict": "proven",
+   "finding": "3 of 3 markers written to the device log from inside the script",
+   "evidence": null
+  },
+  "restore": {
+   "verdict": "proven",
+   "finding": "every change put back and read back",
+   "evidence": null
+  }
+ }
+}

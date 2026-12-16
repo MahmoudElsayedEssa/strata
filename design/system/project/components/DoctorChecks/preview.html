@@ -1,0 +1,16 @@
+<!-- @dsCard group="Feedback" height=300 -->
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>DoctorChecks — preview</title></head>
+<body>
+<div class="st-stack"><div class="st-card">
+  <div class="st-check st-check-fail"><i class="st-glyph st-glyph-found"></i><span class="st-check-title">Debug logs are hidden on this phone</span><span></span>
+    <span class="st-check-detail">Xiaomi sets log.tag=I, so LeakCanary lines are dropped. Leaks will not be detected.</span>
+    <div class="st-check-fix st-cmd"><code>adb shell setprop log.tag.LeakCanary D</code><button class="st-copy">Copy</button></div></div>
+  <div class="st-check st-check-warn"><i class="st-glyph st-glyph-aborted"></i><span class="st-check-title">Backend is production</span><span></span>
+    <span class="st-check-detail">Calls to mab.etisalat.com.eg seen at 14:02:11. Only no-tap recipes can run.</span></div>
+  <div class="st-check st-check-ok"><i class="st-glyph st-glyph-passed"></i><span class="st-check-title">App is debuggable</span><span class="st-muted">com.etisalat 37.6.0</span></div>
+  <div class="st-check st-check-ok"><i class="st-glyph st-glyph-passed"></i><span class="st-check-title">Logged in</span><span class="st-muted">MainActivity in front</span></div>
+</div></div>
+</body>
+</html>

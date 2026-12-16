@@ -1,0 +1,390 @@
+{
+ "schema": "strata/1",
+ "note": "Prototype only: device situations to switch between.",
+ "scenarios": [
+  {
+   "id": "emulator-staging",
+   "label": "Emulator, staging build",
+   "devices": [
+    {
+     "serial": "emulator-5554",
+     "model": "Pixel 8",
+     "manufacturer": "Google",
+     "android": "15",
+     "api": 35,
+     "abi": "arm64-v8a",
+     "emulator": true,
+     "connection": "usb",
+     "screen": {
+      "widthPx": 1080,
+      "heightPx": 2400,
+      "density": 420
+     },
+     "battery": {
+      "level": 100,
+      "tempC": 25.0
+     }
+    }
+   ],
+   "app": {
+    "package": "com.etisalat_testing",
+    "versionName": "37.6.0",
+    "versionCode": 10789,
+    "buildType": "debug",
+    "flavor": "staging",
+    "debuggable": true
+   },
+   "backend": {
+    "class": "test",
+    "decidedAt": "14:02:09",
+    "evidence": [
+     {
+      "host": "stg.etisalat.eg",
+      "kind": "test",
+      "calls": 14
+     },
+     {
+      "host": "10.195.5.179",
+      "kind": "test",
+      "calls": 2
+     },
+     {
+      "host": "analytics.etisalat.eg",
+      "kind": "neutral",
+      "calls": 3
+     }
+    ],
+    "notSeen": "Calls from web views, Flutter and image loading are not seen."
+   },
+   "pending": [],
+   "runningRun": "run-20261216-1555",
+   "doctor": [
+    {
+     "id": "adb",
+     "status": "ok",
+     "title": "adb found",
+     "detail": "platform-tools 36.0.0"
+    },
+    {
+     "id": "debuggable",
+     "status": "ok",
+     "title": "App is debuggable",
+     "detail": "android:debuggable=true"
+    },
+    {
+     "id": "logged-in",
+     "status": "ok",
+     "title": "Logged in",
+     "detail": "MainActivity in front after launch"
+    },
+    {
+     "id": "storage",
+     "status": "ok",
+     "title": "Free storage on the device",
+     "detail": "18.2 GB"
+    }
+   ]
+  },
+  {
+   "id": "phone-prod",
+   "label": "Xiaomi phone, prod debug build",
+   "devices": [
+    {
+     "serial": "8a7b2c1d",
+     "model": "Redmi Note 12",
+     "manufacturer": "Xiaomi",
+     "android": "13",
+     "api": 33,
+     "abi": "arm64-v8a",
+     "emulator": false,
+     "connection": "usb",
+     "screen": {
+      "widthPx": 1080,
+      "heightPx": 2400,
+      "density": 440
+     },
+     "battery": {
+      "level": 71,
+      "tempC": 33.5
+     }
+    }
+   ],
+   "app": {
+    "package": "com.etisalat",
+    "versionName": "37.6.0",
+    "versionCode": 10789,
+    "buildType": "debug",
+    "flavor": "prod",
+    "debuggable": true
+   },
+   "backend": {
+    "class": "production",
+    "decidedAt": "09:41:52",
+    "evidence": [
+     {
+      "host": "mab.etisalat.com.eg",
+      "kind": "production",
+      "calls": 9
+     },
+     {
+      "host": "analytics.etisalat.eg",
+      "kind": "neutral",
+      "calls": 2
+     }
+    ],
+    "notSeen": "Calls from web views, Flutter and image loading are not seen."
+   },
+   "pending": [
+    {
+     "kind": "setting",
+     "key": "system font_scale",
+     "original": "1.0",
+     "current": "1.5",
+     "since": "2026-12-16T11:20:04"
+    },
+    {
+     "kind": "setting",
+     "key": "ui night mode",
+     "original": "no",
+     "current": "yes",
+     "since": "2026-12-16T11:20:31"
+    },
+    {
+     "kind": "network",
+     "key": "wifi",
+     "original": "enabled",
+     "current": "disabled",
+     "since": "2026-12-16T11:21:02"
+    }
+   ],
+   "runningRun": null,
+   "firstRun": true,
+   "doctor": [
+    {
+     "id": "debug-logs",
+     "status": "fail",
+     "title": "Debug logs are hidden on this phone",
+     "detail": "This phone sets log.tag=I, so LeakCanary lines are dropped. Leaks will not be detected.",
+     "fix": "adb shell setprop log.tag.LeakCanary D"
+    },
+    {
+     "id": "backend",
+     "status": "warn",
+     "title": "Backend is production",
+     "detail": "Calls to mab.etisalat.com.eg were seen. Only no-tap recipes can run."
+    },
+    {
+     "id": "adb",
+     "status": "ok",
+     "title": "adb found",
+     "detail": "platform-tools 36.0.0"
+    },
+    {
+     "id": "debuggable",
+     "status": "ok",
+     "title": "App is debuggable",
+     "detail": "android:debuggable=true"
+    },
+    {
+     "id": "logged-in",
+     "status": "ok",
+     "title": "Logged in",
+     "detail": "MainActivity in front after launch"
+    },
+    {
+     "id": "storage",
+     "status": "ok",
+     "title": "Free storage on the device",
+     "detail": "18.2 GB"
+    }
+   ]
+  },
+  {
+   "id": "unknown-backend",
+   "label": "Emulator, backend unknown",
+   "devices": [
+    {
+     "serial": "emulator-5554",
+     "model": "Pixel 8",
+     "manufacturer": "Google",
+     "android": "15",
+     "api": 35,
+     "abi": "arm64-v8a",
+     "emulator": true,
+     "connection": "usb",
+     "screen": {
+      "widthPx": 1080,
+      "heightPx": 2400,
+      "density": 420
+     },
+     "battery": {
+      "level": 100,
+      "tempC": 25.0
+     }
+    }
+   ],
+   "app": {
+    "package": "com.etisalat",
+    "versionName": "37.6.0",
+    "versionCode": 10789,
+    "buildType": "debug",
+    "flavor": "prod",
+    "debuggable": true
+   },
+   "backend": {
+    "class": "unknown",
+    "decidedAt": null,
+    "evidence": [],
+    "reason": "No HTTP lines seen yet. Open the app so it makes its first calls.",
+    "notSeen": "Calls from web views, Flutter and image loading are not seen."
+   },
+   "pending": [],
+   "runningRun": null,
+   "doctor": [
+    {
+     "id": "backend",
+     "status": "warn",
+     "title": "Backend not known yet",
+     "detail": "No HTTP lines seen. Until it is known, only no-tap recipes can run.",
+     "fix": "strata doctor --open-app"
+    },
+    {
+     "id": "adb",
+     "status": "ok",
+     "title": "adb found",
+     "detail": "platform-tools 36.0.0"
+    },
+    {
+     "id": "debuggable",
+     "status": "ok",
+     "title": "App is debuggable",
+     "detail": "android:debuggable=true"
+    },
+    {
+     "id": "logged-in",
+     "status": "ok",
+     "title": "Logged in",
+     "detail": "MainActivity in front after launch"
+    },
+    {
+     "id": "storage",
+     "status": "ok",
+     "title": "Free storage on the device",
+     "detail": "18.2 GB"
+    }
+   ]
+  },
+  {
+   "id": "two-devices",
+   "label": "Two devices connected",
+   "devices": [
+    {
+     "serial": "emulator-5554",
+     "model": "Pixel 8",
+     "manufacturer": "Google",
+     "android": "15",
+     "api": 35,
+     "abi": "arm64-v8a",
+     "emulator": true,
+     "connection": "usb",
+     "screen": {
+      "widthPx": 1080,
+      "heightPx": 2400,
+      "density": 420
+     },
+     "battery": {
+      "level": 100,
+      "tempC": 25.0
+     }
+    },
+    {
+     "serial": "8a7b2c1d",
+     "model": "Redmi Note 12",
+     "manufacturer": "Xiaomi",
+     "android": "13",
+     "api": 33,
+     "abi": "arm64-v8a",
+     "emulator": false,
+     "connection": "usb",
+     "screen": {
+      "widthPx": 1080,
+      "heightPx": 2400,
+      "density": 440
+     },
+     "battery": {
+      "level": 71,
+      "tempC": 33.5
+     }
+    }
+   ],
+   "app": {
+    "package": "com.etisalat_testing",
+    "versionName": "37.6.0",
+    "versionCode": 10789,
+    "buildType": "debug",
+    "flavor": "staging",
+    "debuggable": true
+   },
+   "backend": {
+    "class": "test",
+    "decidedAt": "14:02:09",
+    "evidence": [
+     {
+      "host": "stg.etisalat.eg",
+      "kind": "test",
+      "calls": 14
+     },
+     {
+      "host": "10.195.5.179",
+      "kind": "test",
+      "calls": 2
+     },
+     {
+      "host": "analytics.etisalat.eg",
+      "kind": "neutral",
+      "calls": 3
+     }
+    ],
+    "notSeen": "Calls from web views, Flutter and image loading are not seen."
+   },
+   "pending": [],
+   "runningRun": null,
+   "doctor": [
+    {
+     "id": "adb",
+     "status": "ok",
+     "title": "adb found",
+     "detail": "platform-tools 36.0.0"
+    },
+    {
+     "id": "debuggable",
+     "status": "ok",
+     "title": "App is debuggable",
+     "detail": "android:debuggable=true"
+    },
+    {
+     "id": "logged-in",
+     "status": "ok",
+     "title": "Logged in",
+     "detail": "MainActivity in front after launch"
+    },
+    {
+     "id": "storage",
+     "status": "ok",
+     "title": "Free storage on the device",
+     "detail": "18.2 GB"
+    }
+   ]
+  },
+  {
+   "id": "no-device",
+   "label": "No device",
+   "devices": [],
+   "app": null,
+   "backend": null,
+   "pending": [],
+   "runningRun": null,
+   "doctor": []
+  }
+ ]
+}

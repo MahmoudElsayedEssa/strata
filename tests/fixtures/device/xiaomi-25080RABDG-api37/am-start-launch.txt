@@ -1,0 +1,8 @@
+Starting: Intent { cmp=com.etisalat/.IconDefault }
+Warning: Activity not started, intent has been delivered to currently running top-most instance.
+Status: ok
+LaunchState: UNKNOWN (0)
+Activity: com.etisalat/.mvvm.presentation.screens.home.MainActivity
+TotalTime: 0
+WaitTime: 7
+Complete

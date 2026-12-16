@@ -1,0 +1,4 @@
+List of devices attached
+rwjjs4emin5pqsuk       unauthorized usb:337641472X transport_id:7
+emulator-5554          offline transport_id:9
+

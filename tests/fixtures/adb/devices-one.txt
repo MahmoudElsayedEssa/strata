@@ -1,0 +1,3 @@
+List of devices attached
+rwjjs4emin5pqsuk       device usb:337641472X product:lapis_global model:25080RABDG device:lapis transport_id:7
+

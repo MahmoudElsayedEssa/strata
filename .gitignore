@@ -1,0 +1,6 @@
+build/
+__pycache__/
+.venv/
+*.egg-info/
+strata-runs/
+.DS_Store

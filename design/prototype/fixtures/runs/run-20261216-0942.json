@@ -1,0 +1,476 @@
+{
+ "schema": "strata/1",
+ "runId": "run-20261216-0942",
+ "folder": "2026-12-16_09-42",
+ "status": "interrupted",
+ "reason": "Device disconnected (8a7b2c1d) and did not come back within 60 s",
+ "exitCode": 4,
+ "restored": false,
+ "startedAt": "2026-12-16T09:42:05",
+ "endedAt": "2026-12-16T09:51:40",
+ "device": {
+  "serial": "8a7b2c1d",
+  "model": "Redmi Note 12",
+  "manufacturer": "Xiaomi",
+  "android": "13",
+  "api": 33,
+  "abi": "arm64-v8a",
+  "emulator": false,
+  "connection": "usb",
+  "screen": {
+   "widthPx": 1080,
+   "heightPx": 2400,
+   "density": 440
+  },
+  "battery": {
+   "level": 71,
+   "tempC": 33.5
+  }
+ },
+ "app": {
+  "package": "com.etisalat",
+  "versionName": "37.6.0",
+  "versionCode": 10789,
+  "buildType": "debug",
+  "flavor": "prod",
+  "debuggable": true
+ },
+ "backend": {
+  "class": "production",
+  "decidedAt": "09:41:52",
+  "evidence": [
+   {
+    "host": "mab.etisalat.com.eg",
+    "kind": "production",
+    "calls": 9
+   },
+   {
+    "host": "analytics.etisalat.eg",
+    "kind": "neutral",
+    "calls": 2
+   }
+  ],
+  "notSeen": "Calls from web views, Flutter and image loading are not seen."
+ },
+ "acknowledged": "production backend, no-tap recipes",
+ "plan": {
+  "name": null,
+  "tests": 4
+ },
+ "tests": [
+  {
+   "id": "t1",
+   "n": 1,
+   "screen": {
+    "id": "MyUsage",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "sweep",
+    "noTap": true
+   },
+   "seed": 39966,
+   "events": {
+    "planned": 120,
+    "sent": 120
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 1136280681,
+     "events": 20,
+     "rssMb": 232
+    },
+    {
+     "n": 2,
+     "seed": 852664715,
+     "events": 20,
+     "rssMb": 243,
+     "stressor": {
+      "name": "rotation",
+      "label": "Rotation",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 3,
+     "seed": 1913983498,
+     "events": 20,
+     "rssMb": 250,
+     "stressor": {
+      "name": "largescreen",
+      "label": "Large screen",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 4,
+     "seed": 1713975009,
+     "events": 20,
+     "rssMb": 254,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 5,
+     "seed": 1806176205,
+     "events": 20,
+     "rssMb": 249,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 6,
+     "seed": 717774976,
+     "events": 20,
+     "rssMb": 253,
+     "stressor": {
+      "name": "darkmode",
+      "label": "Dark mode",
+      "effect": "applied",
+      "detail": null
+     }
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 1386,
+     "jankyPct": 5.4,
+     "p50Ms": 9.8,
+     "p90Ms": 25.6,
+     "p95Ms": 34.7,
+     "p99Ms": 117.6,
+     "causes": {
+      "slowUiThread": 11,
+      "slowDraw": 21,
+      "highInputLatency": 9
+     }
+    },
+    "cpu": {
+     "seconds": 6.9,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 224,
+     "rssPeakMb": 287,
+     "pssEndMb": 293
+    },
+    "launchMs": [
+     930,
+     658
+    ],
+    "noise": [],
+    "http": {
+     "requests": 43,
+     "errors": 4,
+     "latencyP50Ms": 152,
+     "latencyP90Ms": 833,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t2",
+   "n": 2,
+   "screen": {
+    "id": "SubscribedServices",
+    "confirmed": "unconfirmed"
+   },
+   "recipe": {
+    "name": "sweep",
+    "noTap": true
+   },
+   "seed": 10797,
+   "events": {
+    "planned": 120,
+    "sent": 120
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 258976145,
+     "events": 20,
+     "rssMb": 244
+    },
+    {
+     "n": 2,
+     "seed": 167725321,
+     "events": 20,
+     "rssMb": 240,
+     "stressor": {
+      "name": "rotation",
+      "label": "Rotation",
+      "effect": "no-effect",
+      "detail": "Screen is locked to portrait on a phone"
+     }
+    },
+    {
+     "n": 3,
+     "seed": 1316388004,
+     "events": 20,
+     "rssMb": 251,
+     "stressor": {
+      "name": "largescreen",
+      "label": "Large screen",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 4,
+     "seed": 638891338,
+     "events": 20,
+     "rssMb": 250,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 5,
+     "seed": 359233367,
+     "events": 20,
+     "rssMb": 247,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 6,
+     "seed": 1087186917,
+     "events": 20,
+     "rssMb": 257,
+     "stressor": {
+      "name": "darkmode",
+      "label": "Dark mode",
+      "effect": "applied",
+      "detail": null
+     }
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 1374,
+     "jankyPct": 7.9,
+     "p50Ms": 9.6,
+     "p90Ms": 24.4,
+     "p95Ms": 26.7,
+     "p99Ms": 95.0,
+     "causes": {
+      "slowUiThread": 10,
+      "slowDraw": 37,
+      "highInputLatency": 11
+     }
+    },
+    "cpu": {
+     "seconds": 5.0,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 230,
+     "rssPeakMb": 318,
+     "pssEndMb": 292
+    },
+    "launchMs": [
+     807,
+     747,
+     814
+    ],
+    "noise": [],
+    "http": {
+     "requests": 126,
+     "errors": 1,
+     "latencyP50Ms": 226,
+     "latencyP90Ms": 497,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t3",
+   "n": 3,
+   "screen": {
+    "id": "AccountHistory",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "sweep",
+    "noTap": true
+   },
+   "seed": 88630,
+   "events": {
+    "planned": 120,
+    "sent": 60
+   },
+   "state": "aborted",
+   "reason": "Device disconnected and did not come back within 60 s",
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 368408741,
+     "events": 20,
+     "rssMb": 235
+    },
+    {
+     "n": 2,
+     "seed": 2135933775,
+     "events": 20,
+     "rssMb": 237,
+     "stressor": {
+      "name": "rotation",
+      "label": "Rotation",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 3,
+     "seed": 79494448,
+     "events": 20,
+     "rssMb": 247,
+     "stressor": {
+      "name": "largescreen",
+      "label": "Large screen",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 4,
+     "state": "future"
+    },
+    {
+     "n": 5,
+     "state": "future"
+    },
+    {
+     "n": 6,
+     "state": "future"
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 670,
+     "jankyPct": 6.6,
+     "p50Ms": 7.7,
+     "p90Ms": 14.9,
+     "p95Ms": 29.0,
+     "p99Ms": 100.2,
+     "causes": {
+      "slowUiThread": 58,
+      "slowDraw": 35,
+      "highInputLatency": 7
+     }
+    },
+    "cpu": {
+     "seconds": 2.6,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 218,
+     "rssPeakMb": 307,
+     "pssEndMb": 239
+    },
+    "launchMs": [
+     632,
+     899,
+     634
+    ],
+    "noise": [],
+    "http": {
+     "requests": 117,
+     "errors": 5,
+     "latencyP50Ms": 228,
+     "latencyP90Ms": 1128,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t4",
+   "n": 4,
+   "screen": {
+    "id": "settings",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "sweep",
+    "noTap": true
+   },
+   "seed": 45917,
+   "events": {
+    "planned": 120,
+    "sent": 0
+   },
+   "state": "notrun",
+   "reason": "Run interrupted: device lost",
+   "bursts": [],
+   "metrics": null,
+   "findingIds": []
+  }
+ ],
+ "findings": [],
+ "skipped": [
+  {
+   "stressor": "largescreen",
+   "reason": "Window stayed under 600dp on this phone (no effect)"
+  }
+ ],
+ "notes": [
+  "No taps were sent: production backend.",
+  "3 device changes were not put back: the device left before restore."
+ ],
+ "stratErrors": []
+}

@@ -1,0 +1,159 @@
+# Autopilot: lead, builders, gate, review
+
+How agent work runs here. One lead (on the mid tier) routes work to the cheapest agent that does it well, has the contract written before anyone builds, and merges only what a fresh reviewer passed on a green gate. Start it with `/autopilot`. Why each rule exists: [LESSONS.md](LESSONS.md).
+
+## Roles
+
+| Role | Who | Model | Does | Never |
+|---|---|---|---|---|
+| Lead | the main session, started on the mid tier | Sonnet | Reads `STATE.md` and task files, sends planning to the `planner`, reserves migration versions, starts builders, merges reviewed steps into the task branch | Writes code for builder steps; writes Contracts or chooses designs itself; anything on the "never" list without a yes |
+| `planner` | subagent | Opus | Plans a task or step into the task file: Intent, brief, Contract with the tests named, Definition of Done, reserved migration version; answers a `contract-wrong` or `needs-decision` block the task file covers; re-plans a step that failed twice | Writes code; runs tests |
+| `scout` | subagent | Haiku | Read-only lookups with evidence | Edits, state-changing commands |
+| `implementer` | `step-pipeline` workflow agent; own session for UI steps or steering; own worktree | Sonnet | One step: plans its details from the Contract, writes the tests and the code, runs only its own tests, commits on the step branch | Runs `gate.sh` or the whole suite; protected branches, secrets, servers, other tasks |
+| `verifier` | subagent | Haiku | Runs `gate.sh` once per round, the only run of the suite in the pipeline (`--reuse` skips it when the receipt already proves the tree); reports the step's commit, `ALL GREEN` or `N FAILED`, every new failure and flaky test | Fixes anything; runs the gate twice in a round |
+| `reviewer` | subagent, fresh | Opus | Reviews the step diff against the Intent too: `VERDICT`, `REVIEWED_SHA`, `INTENT`, `R#` findings | Reviews code it wrote; edits; runs tests |
+
+## Routing: who does what
+
+**The formula.** Cost = context sent per call x calls x model price. Most input comes from the prompt cache, but every call still pays for the whole context again: a session twice as long costs up to four times as much. A subagent never saves tokens; it starts cold and re-reads what it needs. It saves money in three cases only: a cheaper model does the bulk of the work, a big read stays out of a long context, or the work must not share a context (review). Anything else stays in the session that has it. Every session routes by this table, also when a request does not say how, and names the route in one line.
+
+| Work | Goes to | Model | What comes back |
+|---|---|---|---|
+| A question, one file, a fix of a few tool calls | the session you are in, no subagent | that session's | the answer |
+| Find code, who changed X, is commit Y on Z: any lookup needing several reads | `scout` | Haiku | the answer with `path:line` or SHA |
+| Plan a task, choose between designs, a step that failed twice | `planner` subagent, or a short top-tier session with the product owner | Opus | an Intent and a Contract in the task file |
+| Run the loop: pick steps, start the pipeline, merge, write the Log and the board | the lead, in a session started on the mid tier | Sonnet | merged steps and a current `STATE.md` |
+| A step with a written Contract | `step-pipeline` workflow; a builder session only for UI steps or when the product owner wants to steer | Sonnet | outcome, SHA, failures, findings |
+| Mechanical edits across many files | workflow agent or builder, low effort | Sonnet | diff + receipt |
+| Run a step's gate | `verifier`, once per round and nobody else: `gate.sh <base> --reuse` skips the run only when the receipt already proves this committed tree at this base commit | Haiku | failures and flaky tests only + receipt path |
+| Review a step, a commit range or someone's commits | a fresh `reviewer`, never the writer, never inside a long session; it runs nothing | Opus | verdict + findings |
+| Stuck one rung down | see Escalation | one rung up | the same output, from a stronger model |
+| A new topic | a new session | what the work needs | |
+| A second opinion or another vendor's build | Codex or Gemini CLI on the step branch, same `AGENTS.md` and gate | theirs | commit + receipt |
+
+Each Progress Log line says who did the work and on which model; `python scripts/agent/usage.py` shows whether the routing saves tokens.
+
+- **Hand off by file, not by conversation.** The Contract, the Handoff and the receipt carry the work between agents. Briefs are pointers: 10 lines or fewer (task file, step, base, branch, migration version, "report DONE/CHECKPOINT/BLOCKED").
+- **Plan on the top tier, build on the mid tier, never both in one context.** The loop runs on the mid tier: `/autopilot` stops on another model unless the product owner says to go on, and planning goes to the `planner`. Building in a top-tier lead's context pays that price on a big context for every call.
+- **Never switch model mid-session.** The prompt cache is per model, so a switch rewrites the whole context at the new model's price. Start a session on the model the work needs.
+- **New topic, new session.** Past about 200k tokens per call, finish the thread, write what matters into the task file, and start fresh. The `context-size` hook (`.claude/hooks/context-size.sh`) says so on every prompt past that size. Past 250k tokens per call it also refuses to start another build from the lead; the lead writes `STATE.md` and hands over. Verifying, reviewing and writing the board still work.
+- **The lead does not babysit.** Every agent or job that finishes wakes the lead, and every wake re-sends its whole context. Steps run through the workflow, one wake per step; no forks.
+
+## The loop
+
+```
+ read STATE.md + task files
+        │
+ pick ready steps ─► planner writes Intent + Contract in the task file
+        │
+ builder per step (Sonnet, own worktree, branch <task>--s<n>)
+        │
+   CHECKPOINT ─► fresh builder from the Handoff (max 3 relays)
+   BLOCKED    ─► route by kind (Escalation)
+   DONE       ─► verifier: gate, once ─► reviewer (fresh)
+                     │ red (max 3 fixes)         │ bounced (max 2 rounds)
+                     └─► back to the builder ◄───┘
+                                                 │ merge-ready, SHA == REVIEWED_SHA
+                                                 │ == the verifier's SHA
+                         merge into the task branch, gate there,
+                         update task Log + STATE.md ─► back to the top
+```
+
+1. **Pick.** A step is ready when its dependencies are done and it is not `waiting-human`. A person blocks a *release*, not a *build*: work that can be built and tested against fakes behind a default-off flag is ready while the real check waits on that person. At most 2 builders at once, and only with no file overlap.
+2. **Intent and Contract first.** The planner writes both in the task file before any builder starts; the owner's yes on the Intent comes first ([Intent](#intent-build-what-was-asked)). The Contract has: test names, files, gate, reserved migration version. Steps built in parallel share one written contract covering request, response, error body and codes, and every flag or capability name. Half a contract makes two builders build two halves that do not meet.
+3. **Build.** One `step-pipeline` run per step (a builder session only for UI steps or when the product owner wants to steer), in its own worktree, on `<task-branch>--s<n>` cut from the task branch.
+4. **Check.** On `DONE`: the verifier runs the gate once and compares the receipt with the claims ([Who runs the tests](#who-runs-the-tests)). Only when all green does a fresh reviewer read `git diff <task-branch>...<step-branch>`. Findings go back to the same builder; the next round re-checks every `R#` first.
+5. **Merge.** Only when the gate is green, the verdict is `merge-ready` and `git rev-parse <step-branch>` equals `REVIEWED_SHA` and the commit the verifier reported. The workflow checks all three, not the builder's own word. Merge into the task branch, run the gate there, update the Log and `STATE.md`.
+6. **Never stop while a step can run.** Before stopping, list every step of every task on the board and why it cannot start. Stop only when each waits on a person or a running builder; the final message names each person and what they owe.
+
+**Where the lead runs.** Agent state, skills and guides live on `STATE_BRANCH`. The lead works in a checkout whose branch contains it (the SessionStart hook warns when it does not); otherwise it runs old rules and writes the board on the wrong branch.
+
+## Escalation: when an agent is stuck
+
+Every agent ends with one status line. A blocker always names its kind, so the lead routes it without re-reading the work:
+
+`BLOCKED: <kind>: <one line>`, plus what was tried and the evidence.
+
+| Kind | Means | Who takes it next |
+|---|---|---|
+| `needs-stronger-model` | Understood but beyond this agent: two different fixes failed, a design choice inside the step, a lookup Haiku cannot back with evidence | One rung up, once: Haiku → Sonnet, Sonnet → Opus, from the Handoff |
+| `needs-decision` | Two valid paths and the Contract does not choose | The lead if the task file covers it; otherwise the product owner |
+| `needs-person` | Only a person can act: an admin, a vendor, credentials, a yes | The person named; the step is `waiting-human`, other steps go on |
+| `contract-wrong` | The Contract contradicts the code or itself | The lead fixes the Contract, then the step resumes |
+| `environment` | Tooling, not code: build tool, disk, a test outside the step's diff that fails | The lead fixes it and adds a line to `docs/guides/environment.md`; never worked around inside the step |
+
+- **One rung, once.** Opus blocked on the same step goes to the product owner with both attempts summarised.
+- **The stronger model starts from the Handoff,** not from the weaker model's chat.
+- **Never escalate by lowering the bar:** no weakened test, no skipped check, no flag to hide a failure.
+- **Log every escalation** with the kind and the models, and list open blockers in the task's `## Blockers` with owner and date.
+- The `step-pipeline` workflow does the first rung by itself: one Opus rescue for a `needs-stronger-model` block or a gate still red after three fixes.
+
+## Intent: build what was asked
+
+A green gate proves the code does what the Contract says. It does not prove the Contract says what the product owner wanted. Three checks close that gap:
+
+| When | Who | What |
+|---|---|---|
+| A request arrives | the session talking to the product owner | One line: how it reads the request. A new task, or a request with two readings, gets the full restatement (`/in-your-own-words`) and waits for a yes. |
+| A task is planned | `planner`, then the lead | The task file's `## Intent` keeps the owner's words, copied, with what done looks like and the planner's guesses. Every "Done looks like" line gets a test in the Contract. The lead shows the Intent to the owner and sets the task `waiting-human` until their yes. |
+| A step is reviewed | `reviewer` | Reads the diff against the Intent, not only the Contract, and reports `INTENT: matches`, `differs: <how>`, `unconfirmed` or `none in the task file`. A step that meets its Contract but not the Intent is `BLOCKED: contract-wrong`; an Intent still waiting for the owner's yes is `BLOCKED: needs-person`. The workflow result carries both as `intent` and `kind`. |
+
+The lead closes a task with three lines: you asked, you got, not done. Tests follow the same split: the planner names them and what each proves, the builder writes them first and watches them fail, the reviewer checks that none was weakened.
+
+## Proof before DONE
+
+A step is merge-ready only with a GREEN receipt from `sh scripts/agent/gate.sh <base>` in `build/agent-receipt.md`, written by the verifier's run: changed files, tests run with counts, new failures (not in `known-failures.md`), and a `tree:` stamp of the whole working tree. `gate.sh <base> --reuse` keeps a GREEN receipt only when the worktree is clean and the receipt is for the same tree and the same base commit. The gate on the task branch after a merge never uses `--reuse`: it is the one run no builder controls. A receipt that ran no tests for a code change is not proof. Style findings are "Notes for the reviewer", not failures.
+
+**UI changes:** screenshots in every supported language plus console errors in the Log.
+
+## Who runs the tests
+
+One owner for each kind of run, so the suite runs once per round and never by accident.
+
+| Who | Runs | Never |
+|---|---|---|
+| `implementer` | its own tests: `TEST_SOME_CMD <names>`, or `TEST_CMD` only when `TEST_SOME_CMD` is empty (`scripts/agent/config.sh`) | `gate.sh`; the whole suite when `TEST_SOME_CMD` is set |
+| `verifier` | `gate.sh <base> --reuse`, once per round, in the background, waiting for the exit line | a second run in the same round |
+| `reviewer`, `scout`, `planner` | nothing: they read `build/agent-receipt.md` | tests, `gate.sh` |
+| Lead | `gate.sh` on the task branch after a merge | the gate inside a step worktree |
+
+The builder writes the Contract tests first, commits, and leaves a clean worktree. Sent back, it fixes every gate or review item in one run. A failure outside its step's diff is `BLOCKED: environment`, not its to fix. The verifier's wait can be long: the gate may first wait its turn up to 30 minutes, so the wait call is repeated at most 5 times, then `BLOCKED: environment: gate did not finish`.
+
+Why: three agents each ran the full suite, and one step took over two hours ([LESSONS.md](LESSONS.md)). The shell guard refuses the "Never" column by agent type. A builder session started with `/step` carries no agent type, so there it is a rule, not a block.
+
+What the gate does:
+- **Flaky tests.** A test that fails in the run and passes when rerun alone is `FLAKY`. It is not a failure and not a pass. The lead puts it on the board in `STATE.md` and gives it a task. The reviewer blocks when the diff could cause it.
+- **The same tree is tested once.** A GREEN result is remembered by tree hash, shared by all worktrees, so a merge that adds nothing new is not tested again.
+- **A run that did not finish is RED.** A crashed test run can leave results that look green.
+- **One gate tests at a time** across all worktrees (`scripts/agent/test-lock.sh`, wait limit `GATE_LOCK_WAIT_SECS`), because two suites at once take twice as long each. Builders still run their own tests in parallel.
+- **Self-check:** `sh scripts/agent/gate-selftest.sh`.
+
+## The autonomy contract
+
+On "autopilot" the lead runs without asking. It decides: step done or not (from the receipt and the verdict), retries, relays, review rounds, escalations, which ready step to start, cleaning up its own merged worktrees. It stops and asks only for: the "never" list; a change to a task's Goal or Contract; a design fork against an ADR; the gate red on the task branch after a merge (revert that merge first). Before calling something missing, it reads `STATE.md`, the task Log, `docs/decisions/` and `git log --all --since="7 days ago"`.
+
+## One home for agent state
+
+`STATE.md`, `tasks/` and the guides live on `STATE_BRANCH`; only the lead edits `STATE.md`. Step branches do not edit it; the lead copies the board line.
+
+## Long runs survive interruptions
+
+Usage limits, sleep and full disks end sessions. Every long job appends results to the task Log after each batch; check free disk first; one build process per worktree; never stop shared build daemons (`gradlew --stop` kills every worktree's builds; use an isolated run).
+
+## Never without an explicit yes in chat
+
+Merging into or committing on a protected branch; pushing; opening a PR; deploying; servers, databases, secrets; deleting a folder recursively (`rm -r`, `rd /s`, `Remove-Item -Recurse`): one such delete of a build folder followed links and wiped sibling worktrees. After a yes, prefix that one command with `AGENT_ALLOW_PUSH=1`, `AGENT_ALLOW_PROTECTED=1` or `AGENT_ALLOW_DELETE=1`. Push a protected branch only with `scripts/agent/push.sh`, which refuses without a green receipt for that exact tree.
+
+**What holds this, and how well.** The Claude shell guard (`.claude/hooks/guard-bash.sh`) is a speed bump that catches mistakes: an agent could type the `AGENT_ALLOW_*` prefix itself. The real stop is the `pre-push` git hook, plus the rule that the prefix follows the product owner's yes. The git hooks exist only after `sh scripts/agent/setup.sh`: run it once in every clone.
+
+## Keeping cost down
+
+- Builders are sessions or workflow agents with fresh context, never forks of the lead. Routing rules: see the formula above.
+- Build output goes to a log in `build/`; agents read only the failures.
+- Hand over after 3 merged steps or about 60 lead tool calls, or at 250k tokens per call: update `STATE.md`, start a fresh lead.
+- Measure: `python scripts/agent/usage.py`. When most input tokens are cache reads (`usage.py` shows the share), cost is the size of each call; long sessions and Opus doing long reads are what to cut.
+
+## Standing permissions
+
+Granted by the product owner, with the date. Add a line when more is granted.
+- Local commits on task and step branches inside agent worktrees.

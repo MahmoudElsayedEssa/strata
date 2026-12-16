@@ -1,0 +1,6 @@
+InsetsSource id=c1f70000 type=statusBars frame=[0,0][1280,152] visible=true flags= sideHint=TOP
+        InsetsSource id=c1f70005 type=mandatorySystemGestures frame=[0,0][1280,191] visible=true flags= sideHint=TOP
+        InsetsSourceControl: {c1f70000 mType=statusBars initiallyVisible mSurfacePosition=Point(0, 0) mInsetsHint=Insets{left=0, top=152, right=0, bottom=0} mLeash=Surface(name=Surface(name=9a90756 StatusBar#98)/@0x905d4c4 - animation-leash of insets_animation#209033)/@0xf730a6e}
+        mSource=InsetsSource id=c1f70005 type=mandatorySystemGestures frame=[0,0][1280,191] visible=true flags= sideHint=TOP
+        mSource=InsetsSource id=c1f70000 type=statusBars frame=[0,0][1280,152] visible=true flags= sideHint=TOP
+        mControl=InsetsSourceControl mId=c1f70000 mType=statusBars mLeash=Surface(name=Surface(name=9a90756 StatusBar#98)/@0x905d4c4 - animation-leash of insets_animation#209033)/@0xf730a6e mInitiallyVisible=true mSurfacePosition=Point(0, 0) mInsetsHint=Insets{left=0, top=152, right=0, bottom=0} mSkipAnimationOnce=false mImeStatsToken=null

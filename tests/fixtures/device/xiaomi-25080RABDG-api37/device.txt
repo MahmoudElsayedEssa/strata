@@ -1,0 +1,7 @@
+{
+ "model": "25080RABDG",
+ "manufacturer": "Xiaomi",
+ "android": "17",
+ "api": "37",
+ "logTag": "I"
+}

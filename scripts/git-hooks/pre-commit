@@ -1,0 +1,13 @@
+#!/bin/sh
+# Agents never commit directly on a protected branch (PROTECTED_BRANCHES in scripts/agent/config.sh).
+# Agent = Claude Code (CLAUDECODE), Codex (CODEX_*), Gemini CLI (GEMINI_CLI), or anything that sets AGENT=1.
+if [ -z "${CLAUDECODE:-}${GEMINI_CLI:-}${AGENT:-}" ] && ! env | grep -q '^CODEX_'; then exit 0; fi
+. "$(git rev-parse --show-toplevel)/scripts/agent/config.sh"
+branch=$(git symbolic-ref --short -q HEAD) || exit 0
+for p in $PROTECTED_BRANCHES; do
+  if [ "$branch" = "$p" ] && [ "${AGENT_ALLOW_PROTECTED:-0}" != 1 ]; then
+    echo "pre-commit guard: agents may not commit on '$branch'. Use a task branch, or after a yes rerun with AGENT_ALLOW_PROTECTED=1." >&2
+    exit 1
+  fi
+done
+exit 0

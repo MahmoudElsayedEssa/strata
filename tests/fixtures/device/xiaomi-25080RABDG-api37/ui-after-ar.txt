@@ -1,0 +1,1 @@
+packages=['com.etisalat'] texts=21 arabic_texts=2 english_texts=17

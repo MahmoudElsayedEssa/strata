@@ -1,0 +1,1216 @@
+{
+ "schema": "strata/1",
+ "runId": "run-20261216-1555",
+ "folder": "2026-12-16_15-55",
+ "status": "running",
+ "exitCode": null,
+ "restored": null,
+ "startedAt": "2026-12-16T15:55:02",
+ "endedAt": null,
+ "device": {
+  "serial": "emulator-5554",
+  "model": "Pixel 8",
+  "manufacturer": "Google",
+  "android": "15",
+  "api": 35,
+  "abi": "arm64-v8a",
+  "emulator": true,
+  "connection": "usb",
+  "screen": {
+   "widthPx": 1080,
+   "heightPx": 2400,
+   "density": 420
+  },
+  "battery": {
+   "level": 100,
+   "tempC": 25.0
+  }
+ },
+ "app": {
+  "package": "com.etisalat_testing",
+  "versionName": "37.6.0",
+  "versionCode": 10789,
+  "buildType": "debug",
+  "flavor": "staging",
+  "debuggable": true
+ },
+ "backend": {
+  "class": "test",
+  "decidedAt": "14:02:09",
+  "evidence": [
+   {
+    "host": "stg.etisalat.eg",
+    "kind": "test",
+    "calls": 14
+   },
+   {
+    "host": "10.195.5.179",
+    "kind": "test",
+    "calls": 2
+   },
+   {
+    "host": "analytics.etisalat.eg",
+    "kind": "neutral",
+    "calls": 3
+   }
+  ],
+  "notSeen": "Calls from web views, Flutter and image loading are not seen."
+ },
+ "plan": {
+  "name": "screens-a",
+  "tests": 8
+ },
+ "tests": [
+  {
+   "id": "t1",
+   "n": 1,
+   "screen": {
+    "id": "MyUsage",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "taps",
+    "noTap": false
+   },
+   "seed": 95616,
+   "events": {
+    "planned": 1000,
+    "sent": 1000
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 1597430931,
+     "events": 100,
+     "rssMb": 232
+    },
+    {
+     "n": 2,
+     "seed": 2144932657,
+     "events": 100,
+     "rssMb": 227
+    },
+    {
+     "n": 3,
+     "seed": 314697747,
+     "events": 100,
+     "rssMb": 238
+    },
+    {
+     "n": 4,
+     "seed": 279710099,
+     "events": 100,
+     "rssMb": 234
+    },
+    {
+     "n": 5,
+     "seed": 1853021382,
+     "events": 100,
+     "rssMb": 232
+    },
+    {
+     "n": 6,
+     "seed": 482191108,
+     "events": 100,
+     "rssMb": 228
+    },
+    {
+     "n": 7,
+     "seed": 182198853,
+     "events": 100,
+     "rssMb": 226
+    },
+    {
+     "n": 8,
+     "seed": 15514323,
+     "events": 100,
+     "rssMb": 236
+    },
+    {
+     "n": 9,
+     "seed": 1283112827,
+     "events": 100,
+     "rssMb": 236
+    },
+    {
+     "n": 10,
+     "seed": 1556351910,
+     "events": 100,
+     "rssMb": 247
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 9055,
+     "jankyPct": 6.9,
+     "p50Ms": 9.9,
+     "p90Ms": 27.1,
+     "p95Ms": 32.1,
+     "p99Ms": 76.8,
+     "causes": {
+      "slowUiThread": 30,
+      "slowDraw": 5,
+      "highInputLatency": 6
+     }
+    },
+    "cpu": {
+     "seconds": 37.6,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 212,
+     "rssPeakMb": 275,
+     "pssEndMb": 269
+    },
+    "launchMs": [
+     630,
+     946,
+     940
+    ],
+    "noise": [],
+    "http": {
+     "requests": 88,
+     "errors": 0,
+     "latencyP50Ms": 196,
+     "latencyP90Ms": 798,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t2",
+   "n": 2,
+   "screen": {
+    "id": "AccountHistory",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "restore",
+    "noTap": false
+   },
+   "seed": 69338,
+   "events": {
+    "planned": 800,
+    "sent": 800
+   },
+   "state": "found",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 1788423113,
+     "events": 80,
+     "rssMb": 212
+    },
+    {
+     "n": 2,
+     "seed": 1734826688,
+     "events": 80,
+     "rssMb": 223
+    },
+    {
+     "n": 3,
+     "seed": 888587030,
+     "events": 80,
+     "rssMb": 224
+    },
+    {
+     "n": 4,
+     "seed": 512557336,
+     "events": 80,
+     "rssMb": 229,
+     "findings": [
+      "F-0011"
+     ],
+     "recovery": true
+    },
+    {
+     "n": 5,
+     "seed": 1295932895,
+     "events": 80,
+     "rssMb": 240,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 6,
+     "seed": 2116169899,
+     "events": 80,
+     "rssMb": 249,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 7,
+     "seed": 1260725449,
+     "events": 80,
+     "rssMb": 243
+    },
+    {
+     "n": 8,
+     "seed": 1321513809,
+     "events": 80,
+     "rssMb": 250,
+     "stressor": {
+      "name": "darkmode",
+      "label": "Dark mode",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 9,
+     "seed": 563083671,
+     "events": 80,
+     "rssMb": 246
+    },
+    {
+     "n": 10,
+     "seed": 1974424452,
+     "events": 80,
+     "rssMb": 256
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 7357,
+     "jankyPct": 7.2,
+     "p50Ms": 8.3,
+     "p90Ms": 20.6,
+     "p95Ms": 38.1,
+     "p99Ms": 65.8,
+     "causes": {
+      "slowUiThread": 34,
+      "slowDraw": 20,
+      "highInputLatency": 10
+     }
+    },
+    "cpu": {
+     "seconds": 36.9,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 217,
+     "rssPeakMb": 270,
+     "pssEndMb": 281
+    },
+    "launchMs": [
+     630,
+     939,
+     795,
+     715
+    ],
+    "noise": [],
+    "http": {
+     "requests": 61,
+     "errors": 0,
+     "latencyP50Ms": 220,
+     "latencyP90Ms": 971,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": [
+    "F-0011"
+   ]
+  },
+  {
+   "id": "t3",
+   "n": 3,
+   "screen": {
+    "id": "PayBill",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "offline",
+    "noTap": false
+   },
+   "seed": 93474,
+   "events": {
+    "planned": 800,
+    "sent": 800
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 1137969278,
+     "events": 80,
+     "rssMb": 257
+    },
+    {
+     "n": 2,
+     "seed": 789300840,
+     "events": 80,
+     "rssMb": 253,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 3,
+     "seed": 110924533,
+     "events": 80,
+     "rssMb": 255
+    },
+    {
+     "n": 4,
+     "seed": 1223315071,
+     "events": 80,
+     "rssMb": 256,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 5,
+     "seed": 832670273,
+     "events": 80,
+     "rssMb": 263,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 6,
+     "seed": 1971619811,
+     "events": 80,
+     "rssMb": 267,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 7,
+     "seed": 151244300,
+     "events": 80,
+     "rssMb": 261
+    },
+    {
+     "n": 8,
+     "seed": 1771113858,
+     "events": 80,
+     "rssMb": 270
+    },
+    {
+     "n": 9,
+     "seed": 92345513,
+     "events": 80,
+     "rssMb": 277,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 10,
+     "seed": 686865636,
+     "events": 80,
+     "rssMb": 281
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 7239,
+     "jankyPct": 8.7,
+     "p50Ms": 8.1,
+     "p90Ms": 19.2,
+     "p95Ms": 39.8,
+     "p99Ms": 113.3,
+     "causes": {
+      "slowUiThread": 23,
+      "slowDraw": 18,
+      "highInputLatency": 8
+     }
+    },
+    "cpu": {
+     "seconds": 43.4,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 205,
+     "rssPeakMb": 278,
+     "pssEndMb": 277
+    },
+    "launchMs": [
+     936,
+     953
+    ],
+    "noise": [],
+    "http": {
+     "requests": 45,
+     "errors": 0,
+     "latencyP50Ms": 253,
+     "latencyP90Ms": 1175,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t4",
+   "n": 4,
+   "screen": {
+    "id": "Offers",
+    "confirmed": "unconfirmed"
+   },
+   "recipe": {
+    "name": "taps",
+    "noTap": false
+   },
+   "seed": 26416,
+   "events": {
+    "planned": 1000,
+    "sent": 1000
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 1050440384,
+     "events": 100,
+     "rssMb": 231
+    },
+    {
+     "n": 2,
+     "seed": 1751700583,
+     "events": 100,
+     "rssMb": 233
+    },
+    {
+     "n": 3,
+     "seed": 205857223,
+     "events": 100,
+     "rssMb": 238
+    },
+    {
+     "n": 4,
+     "seed": 1634520484,
+     "events": 100,
+     "rssMb": 240
+    },
+    {
+     "n": 5,
+     "seed": 1062909655,
+     "events": 100,
+     "rssMb": 237
+    },
+    {
+     "n": 6,
+     "seed": 1607843836,
+     "events": 100,
+     "rssMb": 244
+    },
+    {
+     "n": 7,
+     "seed": 2052586871,
+     "events": 100,
+     "rssMb": 244
+    },
+    {
+     "n": 8,
+     "seed": 1479916752,
+     "events": 100,
+     "rssMb": 238
+    },
+    {
+     "n": 9,
+     "seed": 1052715155,
+     "events": 100,
+     "rssMb": 239
+    },
+    {
+     "n": 10,
+     "seed": 600082331,
+     "events": 100,
+     "rssMb": 241
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 9271,
+     "jankyPct": 9.6,
+     "p50Ms": 7.9,
+     "p90Ms": 22.8,
+     "p95Ms": 33.8,
+     "p99Ms": 119.2,
+     "causes": {
+      "slowUiThread": 78,
+      "slowDraw": 16,
+      "highInputLatency": 9
+     }
+    },
+    "cpu": {
+     "seconds": 35.9,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 207,
+     "rssPeakMb": 328,
+     "pssEndMb": 231
+    },
+    "launchMs": [
+     773,
+     866,
+     769,
+     648
+    ],
+    "noise": [],
+    "http": {
+     "requests": 71,
+     "errors": 5,
+     "latencyP50Ms": 142,
+     "latencyP90Ms": 1251,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t5",
+   "n": 5,
+   "screen": {
+    "id": "Benefits",
+    "confirmed": "unconfirmed"
+   },
+   "recipe": {
+    "name": "restore",
+    "noTap": false
+   },
+   "seed": 85961,
+   "events": {
+    "planned": 800,
+    "sent": 800
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 1324119929,
+     "events": 80,
+     "rssMb": 228
+    },
+    {
+     "n": 2,
+     "seed": 1448099658,
+     "events": 80,
+     "rssMb": 228
+    },
+    {
+     "n": 3,
+     "seed": 640612731,
+     "events": 80,
+     "rssMb": 227,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 4,
+     "seed": 607359037,
+     "events": 80,
+     "rssMb": 229,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 5,
+     "seed": 953108986,
+     "events": 80,
+     "rssMb": 226
+    },
+    {
+     "n": 6,
+     "seed": 736166386,
+     "events": 80,
+     "rssMb": 222,
+     "stressor": {
+      "name": "darkmode",
+      "label": "Dark mode",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 7,
+     "seed": 177691209,
+     "events": 80,
+     "rssMb": 222,
+     "stressor": {
+      "name": "darkmode",
+      "label": "Dark mode",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 8,
+     "seed": 1044284649,
+     "events": 80,
+     "rssMb": 219,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 9,
+     "seed": 1757874989,
+     "events": 80,
+     "rssMb": 215,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 10,
+     "seed": 1807470589,
+     "events": 80,
+     "rssMb": 213,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 7536,
+     "jankyPct": 11.2,
+     "p50Ms": 7.8,
+     "p90Ms": 18.8,
+     "p95Ms": 31.8,
+     "p99Ms": 94.4,
+     "causes": {
+      "slowUiThread": 72,
+      "slowDraw": 29,
+      "highInputLatency": 1
+     }
+    },
+    "cpu": {
+     "seconds": 32.5,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 208,
+     "rssPeakMb": 296,
+     "pssEndMb": 254
+    },
+    "launchMs": [
+     978
+    ],
+    "noise": [],
+    "http": {
+     "requests": 108,
+     "errors": 4,
+     "latencyP50Ms": 173,
+     "latencyP90Ms": 805,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t6",
+   "n": 6,
+   "screen": {
+    "id": "LocateUs",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "taps",
+    "noTap": false
+   },
+   "seed": 95212,
+   "events": {
+    "planned": 1000,
+    "sent": 1000
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 2060800417,
+     "events": 100,
+     "rssMb": 253
+    },
+    {
+     "n": 2,
+     "seed": 1842193247,
+     "events": 100,
+     "rssMb": 258
+    },
+    {
+     "n": 3,
+     "seed": 1877222051,
+     "events": 100,
+     "rssMb": 253
+    },
+    {
+     "n": 4,
+     "seed": 907017953,
+     "events": 100,
+     "rssMb": 247
+    },
+    {
+     "n": 5,
+     "seed": 1624506528,
+     "events": 100,
+     "rssMb": 254
+    },
+    {
+     "n": 6,
+     "seed": 1201243309,
+     "events": 100,
+     "rssMb": 249
+    },
+    {
+     "n": 7,
+     "seed": 538229874,
+     "events": 100,
+     "rssMb": 244
+    },
+    {
+     "n": 8,
+     "seed": 147228786,
+     "events": 100,
+     "rssMb": 255
+    },
+    {
+     "n": 9,
+     "seed": 520736936,
+     "events": 100,
+     "rssMb": 261
+    },
+    {
+     "n": 10,
+     "seed": 737560404,
+     "events": 100,
+     "rssMb": 255
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 9221,
+     "jankyPct": 9.1,
+     "p50Ms": 8.0,
+     "p90Ms": 19.8,
+     "p95Ms": 35.7,
+     "p99Ms": 99.7,
+     "causes": {
+      "slowUiThread": 29,
+      "slowDraw": 30,
+      "highInputLatency": 6
+     }
+    },
+    "cpu": {
+     "seconds": 41.8,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 212,
+     "rssPeakMb": 332,
+     "pssEndMb": 251
+    },
+    "launchMs": [
+     953,
+     660,
+     763,
+     805
+    ],
+    "noise": [],
+    "http": {
+     "requests": 134,
+     "errors": 5,
+     "latencyP50Ms": 142,
+     "latencyP90Ms": 1281,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t7",
+   "n": 7,
+   "screen": {
+    "id": "settings",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "offline",
+    "noTap": false
+   },
+   "seed": 11220,
+   "events": {
+    "planned": 800,
+    "sent": 800
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 180181427,
+     "events": 80,
+     "rssMb": 222
+    },
+    {
+     "n": 2,
+     "seed": 423544388,
+     "events": 80,
+     "rssMb": 231,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 3,
+     "seed": 971384725,
+     "events": 80,
+     "rssMb": 232
+    },
+    {
+     "n": 4,
+     "seed": 929176642,
+     "events": 80,
+     "rssMb": 226
+    },
+    {
+     "n": 5,
+     "seed": 449308113,
+     "events": 80,
+     "rssMb": 222
+    },
+    {
+     "n": 6,
+     "seed": 1250034952,
+     "events": 80,
+     "rssMb": 227
+    },
+    {
+     "n": 7,
+     "seed": 1429429903,
+     "events": 80,
+     "rssMb": 223
+    },
+    {
+     "n": 8,
+     "seed": 1505575973,
+     "events": 80,
+     "rssMb": 233
+    },
+    {
+     "n": 9,
+     "seed": 860155473,
+     "events": 80,
+     "rssMb": 241
+    },
+    {
+     "n": 10,
+     "seed": 224925713,
+     "events": 80,
+     "rssMb": 247,
+     "stressor": {
+      "name": "network",
+      "label": "Network off",
+      "effect": "applied",
+      "detail": null
+     }
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 7484,
+     "jankyPct": 6.8,
+     "p50Ms": 9.8,
+     "p90Ms": 24.9,
+     "p95Ms": 25.3,
+     "p99Ms": 66.4,
+     "causes": {
+      "slowUiThread": 63,
+      "slowDraw": 16,
+      "highInputLatency": 6
+     }
+    },
+    "cpu": {
+     "seconds": 40.0,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 209,
+     "rssPeakMb": 287,
+     "pssEndMb": 260
+    },
+    "launchMs": [
+     893,
+     799,
+     686
+    ],
+    "noise": [],
+    "http": {
+     "requests": 123,
+     "errors": 5,
+     "latencyP50Ms": 223,
+     "latencyP90Ms": 704,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  },
+  {
+   "id": "t8",
+   "n": 8,
+   "screen": {
+    "id": "app",
+    "confirmed": "confirmed"
+   },
+   "recipe": {
+    "name": "sweep",
+    "noTap": true
+   },
+   "seed": 44065,
+   "events": {
+    "planned": 120,
+    "sent": 120
+   },
+   "state": "passed",
+   "reason": null,
+   "bursts": [
+    {
+     "n": 1,
+     "seed": 42135261,
+     "events": 20,
+     "rssMb": 213
+    },
+    {
+     "n": 2,
+     "seed": 382286550,
+     "events": 20,
+     "rssMb": 217,
+     "stressor": {
+      "name": "rotation",
+      "label": "Rotation",
+      "effect": "no-effect",
+      "detail": "Screen is locked to portrait on a phone"
+     }
+    },
+    {
+     "n": 3,
+     "seed": 1009704994,
+     "events": 20,
+     "rssMb": 222,
+     "stressor": {
+      "name": "largescreen",
+      "label": "Large screen",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 4,
+     "seed": 1331922886,
+     "events": 20,
+     "rssMb": 226,
+     "stressor": {
+      "name": "processdeath",
+      "label": "Process death",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 5,
+     "seed": 1948079981,
+     "events": 20,
+     "rssMb": 233,
+     "stressor": {
+      "name": "background",
+      "label": "Background",
+      "effect": "applied",
+      "detail": null
+     }
+    },
+    {
+     "n": 6,
+     "seed": 343471134,
+     "events": 20,
+     "rssMb": 234,
+     "stressor": {
+      "name": "darkmode",
+      "label": "Dark mode",
+      "effect": "applied",
+      "detail": null
+     }
+    }
+   ],
+   "metrics": {
+    "frames": {
+     "total": 1333,
+     "jankyPct": 8.6,
+     "p50Ms": 8.3,
+     "p90Ms": 25.8,
+     "p95Ms": 29.7,
+     "p99Ms": 74.6,
+     "causes": {
+      "slowUiThread": 67,
+      "slowDraw": 26,
+      "highInputLatency": 8
+     }
+    },
+    "cpu": {
+     "seconds": 5.2,
+     "atLeast": true
+    },
+    "memory": {
+     "pssStartMb": 228,
+     "rssPeakMb": 284,
+     "pssEndMb": 238
+    },
+    "launchMs": [
+     965,
+     761,
+     748
+    ],
+    "noise": [],
+    "http": {
+     "requests": 89,
+     "errors": 2,
+     "latencyP50Ms": 204,
+     "latencyP90Ms": 670,
+     "slowest": [
+      {
+       "endpoint": "GET /Saytar/rest/consumption/getConsumption",
+       "p90Ms": 1840
+      },
+      {
+       "endpoint": "POST /Saytar/rest/profile/reload",
+       "p90Ms": 1210
+      }
+     ],
+     "latencyNote": null
+    }
+   },
+   "findingIds": []
+  }
+ ],
+ "findings": [],
+ "skipped": [],
+ "notes": [],
+ "stratErrors": [],
+ "estimateMin": 38
+}
