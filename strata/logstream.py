@@ -157,6 +157,7 @@ class LogStream:
 
     def stop(self):
         self._stopped = True
+        self._carry = []
         if self._stream is not None:
             self._stream.stop()
 

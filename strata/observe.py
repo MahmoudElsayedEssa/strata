@@ -76,7 +76,8 @@ class _Test:
         self.pending = []              # findings whose log window is not complete: (id, time, capture, ui dump, window)
         self.windows = {}              # id(detection) -> (detection, log window, omitted) taken while the log was read
         self.ids = []
-        self.dead = False              # `stream.lines()` raised: the log is not read any more for this test
+        self.dead = False              # the log cannot be trusted for this test: its stream died or a line broke the watch
+        self.stream_failed = False     # `stream.lines()` raised (its restart failed)
 
 
 class Observer:
@@ -91,12 +92,14 @@ class Observer:
         self._test = None
         self._stop = None              # the backend dict, pending until a test has ended with it
         self._unwatched = None         # the id of a test whose log is not read: it must not send input
+        self._blind = False            # the last drain of a test could not watch: the next test is refused once
         self._windowed = set()         # (kind, signature) of the findings whose log window was taken: repeats take none
 
     # -- hooks ----------------------------------------------------------------------------------
 
     def test_started(self, test, folder):
         self._unwatched = test.get("id")  # cleared only once the log of this test is really being read
+        blind, self._blind = self._blind, False  # a test that follows a blind end is refused (and so ends); the next starts clean
         self._drop_test()
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
@@ -120,7 +123,7 @@ class Observer:
             current.notes.append(CLOCK_UNREADABLE)
             self._emit("strata-error", test=current.id, detail=CLOCK_UNREADABLE)
         self._test = current
-        if stream is not None:
+        if stream is not None and not blind:
             self._unwatched = None
 
     def opened(self, test_id, opened):
@@ -180,7 +183,7 @@ class Observer:
             return
         try:
             found = []
-            self._guard(t, "log", lambda: self._drain(t, found))
+            self._guard(t, "log", lambda: self._drain(t, found, final=True))
             self._end_backend(result)  # before anything that can fail
             self._guard(t, "log", lambda: found.extend(t.scanner.flush()))
             for detection in found:
@@ -251,11 +254,13 @@ class Observer:
 
     # -- the boundary ---------------------------------------------------------------------------
 
-    def _drain(self, t, found):
+    def _drain(self, t, found, final=False):
         """Read the log stream: detections in line order are added to `found`; a backend stop is held in `self._stop`.
 
         Each step of each line has its own `try`: a failure costs that step for that line (one `strata-error` per step
         kind per drain), and the backend watch reads the line first, so a line that breaks a later step is still seen.
+        A failed backend step or a dead log leaves the test unwatched (`t.dead`); in the `final` drain of a test, which
+        cannot be retried, it also leaves the run blind: the next test is refused once.
         """
         failed = set()
 
@@ -268,17 +273,26 @@ class Observer:
                     self._emit("strata-error", test=t.id, detail="log %s: %s: %s" % (kind, type(error).__name__, error))
                 if kind == "backend":  # a line the backend watch never saw: fail closed, the next burst does not tap
                     t.dead = True
+                    self._blind = self._blind or final
+                    note = "backend watch failed on a log line: %s" % type(error).__name__
+                    if note not in t.notes:
+                        t.notes.append(note)
                 return None
 
         try:
             rows = t.stream.lines() if t.stream is not None else []
         except Exception as error:  # the restart of a dead log failed: nothing more will be read for this test
-            if not t.dead:
+            if not t.stream_failed:
                 note = "log stream stopped: %s: %s" % (type(error).__name__, error)
-                t.dead = True
+                t.stream_failed = True
                 t.notes.append(note)
                 self._emit("strata-error", test=t.id, detail=note)
-            return
+            t.dead = True
+            self._blind = self._blind or final
+            try:  # the lines read before the failure are held by the stream: read them now, nothing stays only there
+                rows = t.stream.lines()
+            except Exception:
+                rows = []
         queued = []  # detections whose log window has not been taken yet
         for row in rows:
             own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))  # the app's own lines only

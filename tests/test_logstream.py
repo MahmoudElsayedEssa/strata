@@ -161,12 +161,14 @@ class LogStreamCarryTest(unittest.TestCase):
 
     def test_stop_drops_the_carried_lines(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
-        device = _FailingRestartDevice([[a]], fail=(1,))
-        stream = make(device)
-        with self.assertRaises(OSError):
-            stream.lines()
-        stream.stop()
-        self.assertEqual(list(stream.lines()), [])
+        for stop in (False, True):
+            device = _FailingRestartDevice([[a]], fail=(1,))
+            stream = make(device)
+            with self.assertRaises(OSError):
+                stream.lines()
+            if stop:
+                stream.stop()
+            self.assertEqual(list(stream.lines()), [] if stop else [a])  # only the stop drops them
 
 
 class SlowReasonStream:
