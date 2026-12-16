@@ -279,11 +279,20 @@ class StressorChoiceTests(unittest.TestCase):
         self.assertTrue(set(without) <= {"dark_mode", None})
 
     def test_each_order_applies_the_listed_stressors_in_turn(self):
-        recipe = {"stressorOrder": "each", "stressors": {"font_size": 0, "rotation": 0, "dark_mode": 0}}
+        recipe = {"stressorOrder": "each", "stressors": {"font_size": 1, "rotation": 1, "dark_mode": 1}}
         available = ["rotation", "font_size"]
         self.assertIsNone(stressor_for(1, 1, recipe, available))
         self.assertEqual([stressor_for(1, n, recipe, available) for n in (2, 3)], ["font_size", "rotation"])
         self.assertIsNone(stressor_for(1, 4, recipe, available))
+
+    def test_each_order_skips_stressors_without_a_chance(self):
+        recipe = {"stressorOrder": "each", "stressors": {
+            "font_size": 0, "rotation": 0.5, "dark_mode": True, "offline": "high", "locale": None,
+            "animation": 1, "theme": -1}}
+        available = ["font_size", "rotation", "dark_mode", "offline", "locale", "animation", "theme"]
+        self.assertEqual([stressor_for(1, n, recipe, available) for n in (2, 3)], ["rotation", "animation"])
+        self.assertIsNone(stressor_for(1, 4, recipe, available))
+        self.assertIsNone(stressor_for(1, 2, {"stressorOrder": "each", "stressors": {"rotation": 0}}, available))
 
     def test_values_rng_is_seeded_from_test_seed_and_burst(self):
         first = [values_rng(5, 2).random() for _ in range(2)]
