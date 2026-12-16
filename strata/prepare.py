@@ -223,6 +223,9 @@ def take_device(prepared: Prepared, run_id: str, lock_folder=LOCKS, alive=None) 
         raise Refused("The device lock could not be taken in %s: %s. Check that the folder can be written."
                       % (lock_folder, error)) from error
     try:
+        # Another run may have journaled a change since the journal was loaded (before the lock was ours):
+        # read it again, or `save()` after the restore would drop that entry and the device stays changed.
+        prepared.journal.reload()
         problems = prepared.journal.restore()
     except DeviceTimeout as error:
         lock.release()

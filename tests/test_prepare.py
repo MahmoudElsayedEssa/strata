@@ -11,7 +11,7 @@ from strata import device as device_module, prepare
 from strata.adb import AdbNotFound, DeviceTimeout
 from strata.errors import NotRestored, Refused
 from strata.evidence import DATE_COMMAND
-from strata.journal import STOP_MONKEY, Journal
+from strata.journal import STOP_MONKEY, Entry, Journal
 from strata.lock import DeviceLock
 from tests.fakes import FakeDevice
 from tests.test_device import fixture, phone_answers
@@ -276,6 +276,41 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(self.device.log[0], STOP_MONKEY)
         self.assertEqual(self.device.settings["system font_scale"], "1.0")
         self.assertFalse((self.journal_folder / (SERIAL + ".json")).exists())
+
+    def test_entries_written_while_waiting_for_the_lock_are_restored_not_lost(self):
+        # run A holds the lock with E1, then journals E2 and dies; B loaded [E1] before it got the lock
+        self.leftover_journal()
+        prepared = self.open()
+        self.assertEqual([e.key for e in prepared.journal.pending()], ["font"])
+        other = FakeDevice({"system font_scale": "1.5", "global wifi_on": "0"})
+        self.device.settings.update({"system font_scale": "1.5", "global wifi_on": "0"})
+        real_acquire = DeviceLock.acquire
+
+        def acquire(lock):
+            held = real_acquire(lock)
+            writer = Journal(other, SERIAL, self.journal_folder)  # run A journals E2 before it dies
+            writer.entries.append(Entry("wifi", "settings get global wifi_on",
+                                        "settings put global wifi_on {original}", "1"))
+            writer.save()
+            return held
+
+        with mock.patch.object(DeviceLock, "acquire", acquire):
+            held = prepare.take_device(prepared, "run-mine", self.lock_folder)
+        self.assertTrue(held.held)
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual(self.device.settings["global wifi_on"], "1")
+        self.assertFalse((self.journal_folder / (SERIAL + ".json")).exists())
+
+    def test_a_corrupt_journal_found_after_the_lock_refuses_naming_the_file_and_frees_the_lock(self):
+        prepared = self.open()
+        path = self.journal_folder / (SERIAL + ".json")
+        self.journal_folder.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(Refused) as caught:
+            prepare.take_device(prepared, "run-mine", self.lock_folder)
+        self.assertIn(str(path), str(caught.exception))
+        self.assertEqual(path.read_text(encoding="utf-8"), "{not json")
+        self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
 
     def test_leftovers_that_stay_refuse_with_exit_4_and_free_the_lock(self):
         self.leftover_journal()
