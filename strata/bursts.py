@@ -1,0 +1,449 @@
+"""One test, burst by burst (FR-I1, I2, I4, I5, K1 to K6, ST0, ST1, F3, F6, M).
+
+`run_test(session, test)` opens the screen, then per burst: saves the event list, sends it through Monkey, reads
+the measurements once, looks at what Monkey and the detectors found, checks the boundary, undoes the last stressor
+and applies the next one. Nothing is read from the device while Monkey runs. A device problem or a failure inside
+Strata ends only this test, in exactly one state (FR-K6); the plan goes on (the engine's job).
+"""
+from pathlib import Path
+
+from strata import events, measure, monkey, ready, screens
+from strata.adb import DeviceTimeout
+from strata.boundary import Boundary
+from strata.engine import blank_result
+from strata.guard import Guard
+
+MAX_FAILED_REOPENS = 3  # in a row (FR-K2)
+MAX_RECOVERIES = 10     # the 11th crash ends the test (FR-K2)
+RECOVERY_KINDS = ("crash", "native-crash", "anr", "process-death")
+DEFAULT_EVENTS = 1000
+DEFAULT_BURST = 100
+DEFAULT_THROTTLE_MS = 250
+
+
+def _whole(value, default, low=1):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value) or value < low:
+        return default
+    return int(value)
+
+
+def _seconds(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return value
+
+
+def run_test(session, test):
+    """Run one test and return its result (the Shared names shape). `KeyboardInterrupt` is the engine's to handle."""
+    return _Test(session, test).run()
+
+
+class _Test:
+    def __init__(self, session, test):
+        self.session, self.test = session, test
+        self.device, self.journal = session.device, session.journal
+        self.id = test["id"]
+        self.recipe = test.get("recipe") or {}
+        self.entry = test.get("screen") or {}
+        self.package = session.app.package
+        self.replay = test.get("replay") or None
+        self.result = blank_result(test, "passed", None, confirmed="not-opened")
+        self.started = session.clock()
+        self.limit = _seconds(test.get("maxSeconds"))
+        if self.limit is None and _seconds(self.recipe.get("maxMinutes")):
+            self.limit = self.recipe["maxMinutes"] * 60
+        self.planned = _whole(test.get("events"), _whole(self.recipe.get("events"), DEFAULT_EVENTS, 0), 0)
+        self.burst_size = _whole(self.recipe.get("burst"), DEFAULT_BURST)
+        throttle = self.recipe.get("throttleMs")
+        self.throttle = throttle if isinstance(throttle, int) and not isinstance(throttle, bool) and throttle >= 0 else DEFAULT_THROTTLE_MS
+        self.folder = self.meter = self.boundary = self.area = None
+        self.pids = []
+        self.sent = 0
+        self.ended = False          # an end state (aborted or error) was set
+        self.crashed = False        # Monkey reported a crash or an ANR
+        self.failed_reopens = 0
+        self.last_failure = ""
+        self.undo = None            # (stressor table entry, its result record) of the last stressor that has an undo
+        self.notes = []
+
+    # -- the test -------------------------------------------------------------------------------
+
+    def run(self):
+        try:
+            self.folder = self.session.runlog.test_folder(self.id)
+            self._hook("test_started", self.test, self.folder)
+            self._emit("test-started", test=self.id, screen=self.entry.get("id"), recipe=self.recipe.get("name"),
+                       bursts=self._planned_bursts())
+            if self._start():
+                self._bursts()
+        except DeviceTimeout as error:  # FR-K3: a command that timed out is a Strata error on this test
+            self._fail(f"The device did not answer: {error}")
+        except Exception as error:  # FR-K3: a failure inside Strata ends this test only
+            self._fail(f"{type(error).__name__}: {error}")
+        self._finish()
+        return self.result
+
+    def _planned_bursts(self):
+        if self.replay:
+            return len(self.replay.get("bursts") or [])
+        return -(-self.planned // self.burst_size)
+
+    def _start(self):
+        opened, why = self._open()
+        if opened is None:
+            return self._end("aborted", why)
+        self.result["screen"]["confirmed"] = opened.state
+        if ready.on_login_screen(opened.activity, self.session.profile):
+            return self._end("aborted", "logged out", "logged-out")
+        if opened.state == "not-opened":
+            return self._end("aborted", opened.reason)
+        self.meter = measure.Meter(self.device, self.package)
+        self.pids = self._app_pids()
+        self.meter.start_test(self.pids)  # resets the launch times, so the launch is recorded after it
+        self.meter.record_launch_ms(opened.launch_ms)
+        guard = Guard(self.device, sleep=self.session.sleep)
+        guard.baseline()
+        mode = self.recipe.get("stay")
+        if mode not in ("stay", "roam"):
+            mode = "roam" if (self.entry.get("open") or {}).get("kind", "app") == "app" else "stay"
+        self.boundary = Boundary(self.device, self.journal, self.session.profile, self.package, self.session.policy,
+                                 self.entry, mode == "stay", guard)
+        if not self.replay:
+            self._read_area()
+        return True
+
+    def _open(self):
+        s = self.session
+        try:
+            return screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, self.journal,
+                                       s.policy, s.clock, s.sleep), ""
+        except DeviceTimeout as error:
+            return None, f"The device did not answer while opening the screen: {error}"
+
+    def _read_area(self):
+        self.area, note = events.read_area(self.device, self.session.facts)
+        if note and note not in self.notes:
+            self.notes.append(note)
+
+    def _app_pids(self):
+        try:
+            return measure.app_pids(self.device, self.package)
+        except Exception:
+            return []
+
+    # -- the burst loop -------------------------------------------------------------------------
+
+    def _bursts(self):
+        session = self.session
+        recorded = list(self.replay.get("bursts") or []) if self.replay else []
+        index = 0
+        n = 0
+        while not self.ended:
+            if self.replay:
+                if index >= len(recorded):
+                    break
+                entry = recorded[index]
+                n = _whole(entry.get("n"), index + 1)
+                index += 1
+            else:
+                if self.sent >= self.planned:
+                    break
+                n, entry = n + 1, None
+            if self._halt():
+                break
+            burst = self._burst(n, entry)
+            self._emit("burst", test=self.id, burst=n, events=burst["events"], rssMb=burst["rssMb"], seed=burst["seed"],
+                       eventsFile=burst["eventsFile"], injected=burst["injected"])
+            if self.ended:
+                break
+            if self.replay and self.replay.get("untilFirst") and (burst["findings"] or burst["stoppedBy"]):
+                self.result["reason"] = "replay stopped at the first finding"
+                break
+            if (index < len(recorded)) if self.replay else (self.sent < self.planned):
+                if self._halt():  # a stop request or the time limit comes before the next stressor, not after it
+                    break
+                self._stress(n)
+
+    def _halt(self):
+        """True when the test must not go on: the time limit is met (the test ends as run) or a stop was asked."""
+        if self.limit is not None and self.session.clock() - self.started >= self.limit:
+            self.result["reason"] = "time limit reached"
+            return True
+        if self.session.stop():
+            self._end("aborted", "stopped on request", "stopped")
+            return True
+        return False
+
+    def _burst(self, n, entry):
+        """Steps 1 to 6 of one burst; sets `ended` when the test cannot go on."""
+        s = self.session
+        script, seed, count = self._script(n, entry)
+        relative = f"bursts/b{n:03d}.mks"
+        burst = {"n": n, "seed": seed, "events": count, "eventsFile": relative, "injected": 0, "stoppedBy": None,
+                 "rssMb": None, "stressor": None, "findings": [], "recovery": False, "reopened": False,
+                 "back": False, "escaped": []}
+        self.result["bursts"].append(burst)
+        (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1)
+        change = monkey.put_script(self.device, self.journal, script)
+        cost = sum(events._cost(line) for line in events._script_lines(script))  # Monkey's event count: drags are many
+        run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
+        burst["injected"] = run.injected
+        stopped_by = ({**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None)
+        burst["stoppedBy"] = stopped_by
+        self.crashed = self.crashed or stopped_by is not None
+        if run.error:
+            self._fail(run.error)
+            return burst
+        if not run.finished and stopped_by is None:  # Monkey quit by itself with no crash and no ANR (FR-K3)
+            self._fail(f"Monkey did not finish: {run.tail}")
+            return burst
+        reached = events.position(script, run.injected)
+        if count > 0 and reached == 0 and stopped_by is None:  # the loop would send the same events for ever
+            self._fail(f"Monkey made no progress: {run.injected} events injected, none of the {count} listed begun")
+            return burst
+        self.sent += reached
+        self.pids = self._measure(reached, burst)
+        triggers = self._hooks(n, burst, run)
+        if self.ended:
+            return burst
+        if triggers and not self._recover(n, burst, "; ".join(triggers)):
+            return burst
+        if self.ended:
+            return burst
+        self._check(n, burst)
+        if not self.ended:
+            self._undo_last()
+        return burst
+
+    def _script(self, n, entry):
+        """`(text, seed, number of events)` of burst `n`: generated, or the recorded file's bytes unchanged."""
+        if entry is not None:
+            base = Path(self.replay.get("folder") or self.folder)
+            path = Path(entry["eventsFile"])
+            path = path if path.is_absolute() else base / path
+            text = path.read_bytes().decode("utf-8")
+            seed = entry["seed"] if isinstance(entry.get("seed"), int) and not isinstance(entry.get("seed"), bool) else None
+            return text, seed, events.count_events(text)
+        seed = events.burst_seed(self.test["seed"], n)
+        count = min(self.burst_size, self.planned - self.sent)
+        return events.make_burst(seed, self.recipe, self.area, count, f"{self.id}b{n}"), seed, count
+
+    def _measure(self, reached, burst):
+        """The one reading of this boundary, before anything that could kill the process; the pids for the next one."""
+        burst["rssMb"] = self.meter.boundary(self.pids, reached)["rssMb"]
+        return self.meter.pids
+
+    def _hooks(self, n, burst, run):
+        """What Monkey and the detectors found: findings, a backend change, and the reasons to recover (FR-K1)."""
+        triggers = []
+        if run.crash:
+            triggers.append(f"Monkey: crash of {run.crash['process']}: {run.crash['shortMsg']}")
+        if run.anr:
+            triggers.append(f"Monkey: ANR in {run.anr['process']}: {run.anr['reason']}")
+        backend = None
+        for found in self._hook("boundary", self.id, n) or []:
+            if not isinstance(found, dict):
+                continue
+            kind = found.get("kind")
+            if kind == "backend":
+                backend = backend or found
+                continue
+            burst["findings"].append(found)
+            self.result["findings"].append(found)
+            if kind in RECOVERY_KINDS:
+                triggers.append(f"{kind} found in the log")
+        if backend is not None:
+            self._end("aborted", f"backend changed: {backend.get('host') or 'unknown host'}", "backend")
+        return triggers
+
+    # -- recovery and reopen --------------------------------------------------------------------
+
+    def _recover(self, n, burst, detail):
+        """FR-K1: force-stop, put the device back, reopen the screen. False when the test cannot go on."""
+        if len(self.result["recoveries"]) >= MAX_RECOVERIES:
+            self.device.shell(f"am force-stop {self.package}")  # no dialog of the last crash is left on the screen
+            return self._end("aborted", f"The app failed again after {MAX_RECOVERIES} recoveries ({detail}); the test ends.")
+        self.device.shell(f"am force-stop {self.package}")
+        try:
+            problems = self.journal.restore()
+        except Exception as error:
+            problems = [f"restore failed: {type(error).__name__}: {error}"]
+        if problems:
+            detail += "; not put back: " + ", ".join(getattr(p, "key", str(p)) for p in problems)
+        self.undo = None  # the restore turned the radios back on
+        self.result["recoveries"].append({"burst": n, "detail": detail})
+        burst["recovery"] = True
+        self._emit("recovery", test=self.id, burst=n, detail=detail)
+        ready.keep_screen_on(self.journal)
+        self.boundary.rebaseline()  # the restore moved settings the guard had in its baseline
+        if not self.replay:
+            self._read_area()
+        self._reopen()
+        return not self.ended
+
+    def _reopen(self):
+        """Open the screen again; True when it opened. Three failures in a row end the test (FR-K2)."""
+        self.result["reopens"] += 1
+        opened, why = self._open()
+        if opened is not None:
+            self.meter.record_launch_ms(opened.launch_ms)
+            if ready.on_login_screen(opened.activity, self.session.profile):
+                return self._end("aborted", "logged out", "logged-out")
+            why = opened.reason
+        self._more_pids()
+        if opened is not None and opened.state != "not-opened":
+            self.failed_reopens = 0
+            return True
+        self.failed_reopens += 1
+        self.last_failure = why
+        if self.failed_reopens >= MAX_FAILED_REOPENS:
+            self._end("aborted", f"The screen did not reopen {MAX_FAILED_REOPENS} times in a row: {why}")
+        return False
+
+    def _more_pids(self):
+        """A process came up: the next boundary reads it too (and still the old ones, so a loss is noted)."""
+        self.pids = sorted(set(self.pids) | set(self._app_pids()))
+
+    # -- the boundary ---------------------------------------------------------------------------
+
+    def _check(self, n, burst):
+        check = self.boundary.check(n)
+        burst["back"] = check["back"]
+        burst["escaped"] = list(check["escapes"])
+        for escape in check["escapes"]:
+            finding = {"kind": "input-escaped", "burst": n, **escape}
+            burst["findings"].append(finding)
+            self.result["findings"].append(finding)
+        for note in check["notes"]:
+            if note not in self.notes:
+                self.notes.append(note)
+        if check["signal"] == "locked":
+            self._end("aborted", "screen locked", "locked")
+        elif check["signal"] == "logged-out":
+            self._end("aborted", "logged out", "logged-out")
+        elif check["reopen"]:
+            burst["reopened"] = True
+            self._reopen()
+        else:
+            self.failed_reopens = 0  # the screen was right at this boundary: the row of failures is broken
+
+    # -- stressors ------------------------------------------------------------------------------
+
+    def _undo_last(self):
+        """(6) Take back the last stressor that has an undo; the guard is told, or it would put it back as an escape."""
+        if self.undo is None:
+            return
+        table, record = self.undo
+        self.undo = None
+        try:
+            note = table["undo"](self.session, record["values"])
+        except Exception as error:
+            note = f"undo failed: {type(error).__name__}: {error}"
+        self.boundary.rebaseline()
+        if note:
+            record["detail"] = f"{record['detail']}; undo: {note}" if record["detail"] else f"undo: {note}"
+            self._emit("stressor", test=self.id, burst=record["burst"], name=record["name"], label=record["label"],
+                       effect=record["effect"], detail=f"undo: {note}", values=record["values"])
+
+    def _next_stressor(self, n):
+        """`(name, values)` to apply after burst `n`, or None."""
+        s = self.session
+        available = [name for name in s.stressors if name not in s.skipped]
+        name = events.stressor_for(self.test["seed"], n + 1, self.recipe, available)
+        if name is None:
+            return None
+        return name, s.stressors[name]["pick"](events.values_rng(self.test["seed"], n + 1), s.facts)
+
+    def _stress(self, n):
+        if self.replay:
+            chosen = [(item.get("name"), item.get("values")) for item in self.replay.get("stressors") or []
+                      if _whole(item.get("burst"), None, 0) == n]
+        else:
+            found = self._next_stressor(n)
+            chosen = [found] if found else []
+        for name, values in chosen:
+            if self.ended:
+                break
+            self._apply(n, name, dict(values or {}))
+
+    def _apply(self, n, name, values):
+        s = self.session
+        table = s.stressors.get(name)
+        if table is None or name in s.skipped:
+            result = {"name": name, "label": str(name), "values": values, "effect": "no-effect",
+                      "detail": "this stressor is not available on this device", "reopen": False, "killed": False}
+            table = None
+        else:
+            try:
+                result = table["apply"](s, values)
+            except Exception as error:  # apply never raises for a device problem; this is the last wall (FR-K3)
+                result = {"name": name, "label": str(name), "values": values, "effect": "failed",
+                          "detail": f"{type(error).__name__}: {error}", "reopen": False, "killed": False}
+        record = {"order": len(self.result["stressors"]) + 1, "burst": n, **result}
+        self.result["stressors"].append(record)
+        self.result["bursts"][-1]["stressor"] = {key: result.get(key) for key in ("name", "label", "effect", "detail", "values")}
+        self._emit("stressor", test=self.id, burst=n, name=result["name"], label=result["label"], effect=result["effect"],
+                   detail=result["detail"], values=result["values"])
+        if table is not None and table.get("undo"):
+            self.undo = (table, record)
+        self.boundary.rebaseline()
+        if table is not None and table.get("display") and not self.replay:
+            self._read_area()
+        if result.get("killed"):
+            self._more_pids()
+        if result.get("reopen"):
+            self._reopen()
+
+    # -- ending ---------------------------------------------------------------------------------
+
+    def _end(self, state, reason, signal=None):
+        """Set the end state once; the first one wins. Returns False so callers can `return self._end(...)`."""
+        if not self.ended:
+            self.ended = True
+            self.result["state"], self.result["reason"], self.result["signal"] = state, reason, signal
+        return False
+
+    def _fail(self, detail):
+        """A failure inside Strata or Monkey: the test ends as `error`, and the log says why (FR-K3)."""
+        self._emit("strata-error", test=self.id, detail=detail)
+        self._end("error", f"Strata error: {detail}")
+
+    def _finish(self):
+        result = self.result
+        result["events"]["sent"] = self.sent
+        if self.meter is not None:
+            try:
+                result["metrics"] = self.meter.summary()
+            except Exception as error:
+                self._emit("strata-error", test=self.id, detail=f"metrics: {type(error).__name__}: {error}")
+        if self.notes:
+            result["notes"] = list(self.notes)
+        if not self.ended and (result["findings"] or self.crashed):
+            result["state"] = "found"
+        self._hook("test_ended", result)
+        if self.notes:
+            result["notes"] = list(self.notes)  # also a note that the hook itself caused
+        self._emit("test-ended", test=self.id, state=result["state"], reason=result["reason"])
+
+    # -- plumbing -------------------------------------------------------------------------------
+
+    def _emit(self, kind, **fields):
+        try:
+            self.session.runlog.emit(kind, **fields)
+        except Exception:  # a log that cannot be written never stops a test; the engine notes it at its own writes
+            pass
+
+    def _hook(self, name, *args):
+        function = getattr(getattr(self.session, "hooks", None), name, None)
+        if function is None:
+            return None
+        try:
+            return function(*args)
+        except Exception as error:  # a detector or evidence failure costs that part, never the test
+            detail = f"hook {name}: {type(error).__name__}: {error}"
+            self._emit("strata-error", test=self.id, detail=detail)
+            if detail not in self.notes:  # the report shows a detector that was blind
+                self.notes.append(detail)
+                if "notes" in self.result:
+                    self.result["notes"] = list(self.notes)
+            return None
