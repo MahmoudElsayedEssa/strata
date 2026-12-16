@@ -432,8 +432,28 @@ class ReportTest(unittest.TestCase):
         words = text_of(shareable)
         for word in kept:
             self.assertIn(word, words)
-            self.assertNotIn("[host]", word)
         self.assertIn("[host]", words)
+
+    def test_a_known_host_joined_to_a_word_is_still_left_out(self):
+        results = small(backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "test", "calls": 3},
+                                                               {"host": "my_svc.stg.etisalat.eg", "kind": "test", "calls": 1}]})
+        for text in ("x_mab.etisalat.com.eg", "my_svc.stg.etisalat.eg", "\u0645\u0635\u0631mab.etisalat.com.eg"):
+            with self.subTest(text=text):
+                shareable = report.render(dict(results, notes=["called %s twice" % text]), shareable=True)
+                self.assertNotIn("etisalat", shareable)
+                self.assertIn("[host]", text_of(shareable))
+
+    def test_an_address_with_a_port_is_a_host_and_only_the_devices_is_the_serial(self):
+        results = small(device={"model": "Pixel 8", "serial": "192.168.1.5:5555"},
+                        notes=["lost 192.168.1.5:5555 once"],
+                        findings=[finding(stack=["java.net.ConnectException: connect to 10.1.2.3:8443 failed", "at com.example.A.b(A.kt:9)"])])
+        shareable = report.render(results, shareable=True)
+        words = text_of(shareable)
+        self.assertNotIn("192.168.1.5", shareable)
+        self.assertNotIn("10.1.2.3", shareable)
+        self.assertIn("lost [serial] once", words)
+        self.assertIn("connect to [host] failed", words)
+        self.assertNotIn("connect to [serial]", words)
 
     def test_ip_addresses_v4_and_v6_are_left_out_but_times_and_code_stay(self):
         results = small(notes=["tried 2001:db8::1, [fe80::1]:443, fe80::1%wlan0 and 10.0.2.2 at 12-16 10:00:00.123 then a 12:30:45 b in Foo::bar"])

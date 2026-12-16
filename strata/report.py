@@ -138,11 +138,13 @@ _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 # Shareable copy (FR-S13): the device serial and the backend hosts are left out of every text, best effort.
 # Known gaps, named on purpose: (1) only hosts the run saw are known (results.json does not carry the profile's hosts, FR-R7),
 # so a 2-label host the run never saw (foo.eg) is not guessed and can leak; (2) dict keys are never scrubbed, only values;
-# (3) a serial under 4 characters is not scrubbed: too likely to hit ordinary words.
-_SERIAL_FORMS = re.compile(r"emulator-[0-9]+|[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+")
+# (3) a serial under 4 characters is not scrubbed: too likely to hit ordinary words; (4) the guess takes a package whose root
+# is a country code (eg.etisalat.app) and R8-obfuscated frames (c.b.a.dk) for hosts and replaces them, on purpose.
+# An address with a port is the serial only when it is the device's own (the serial pattern); any other is a host (IPv4 rule).
+_SERIAL_FORMS = re.compile(r"emulator-[0-9]+")
 _IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?(?![0-9])")
 _IPV6 = re.compile(r"\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?|(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
-_NAME_TOKEN = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::[0-9]{1,5})?(?![\w-])")
+_NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+(?::[0-9]{1,5})?(?![\w-])")
 _BACKEND_CHANGED = re.compile(r"(backend changed: ).*")
 _BACKEND_CHANGED_HOST = re.compile(r"backend changed: ([^\s,;]+)")
 SERIAL_LEFT_OUT = "[serial]"
@@ -190,7 +192,7 @@ def _known_pattern(hosts):
     if not hosts:
         return None
     names = "|".join(re.escape(host) for host in sorted(hosts, key=len, reverse=True))
-    return re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)*(?:%s)(?::[0-9]{1,5})?(?![\w-])" % names, re.IGNORECASE)
+    return re.compile(r"(?<![A-Za-z0-9-])(?:[A-Za-z0-9-]+\.)*(?:%s)(?::[0-9]{1,5})?(?![\w-])" % names, re.IGNORECASE)
 
 
 def _ipv6_part(match):
