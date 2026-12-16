@@ -337,6 +337,32 @@ class PrepareTest(unittest.TestCase):
         self.assertLess(clock.now, prepare.COLD_START_S)
         self.assertEqual(result.calls["mab.etisalat.com.eg"], 1)
 
+    def test_cold_start_does_not_read_a_non_http_tag_line_as_a_test_call(self):
+        lines = [log_line(50, APP_PID, "--> GET https://stg.etisalat.eg/track", tag="Analytics")]
+        _, result, _ = self.cold(lines)
+        self.assertEqual(result.backend.cls, "unknown")
+        self.assertEqual(result.backend.hosts_by_kind["test"], [])
+
+    def test_cold_start_stops_at_a_production_host_from_any_tag(self):
+        lines = [log_line(50, APP_PID, request("https://stg.etisalat.eg/a")),
+                 log_line(51, APP_PID, "--> GET https://mab.etisalat.com.eg/x", tag="Network")]
+        _, result, clock = self.cold(lines)
+        self.assertEqual(result.backend.cls, "production")
+        self.assertLess(clock.now, prepare.COLD_START_S)
+
+    def test_passive_backend_does_not_read_a_non_http_tag_line_as_a_test_call(self):
+        recent = log_line(50, APP_PID, "--> GET https://stg.etisalat.eg/track", tag="Analytics")
+        self.device.answers.update({"logcat -d -t 2000": recent, PS: "PID RSS NAME\n%d 1000 %s" % (APP_PID, PACKAGE)})
+        result = prepare.passive_backend(self.open())
+        self.assertEqual(result.backend.cls, "unknown")
+
+    def test_passive_backend_sees_a_production_host_from_any_tag(self):
+        recent = "\n".join([log_line(50, APP_PID, request("https://stg.etisalat.eg/a")),
+                            log_line(51, APP_PID, "--> GET https://mab.etisalat.com.eg/x", tag="Network")])
+        self.device.answers.update({"logcat -d -t 2000": recent, PS: "PID RSS NAME\n%d 1000 %s" % (APP_PID, PACKAGE)})
+        result = prepare.passive_backend(self.open())
+        self.assertEqual(result.backend.cls, "production")
+
     def test_cold_start_with_no_calls_is_unknown(self):
         prepared, result, clock = self.cold([log_line(50, APP_PID, "onCreate", tag="MainActivity")])
         self.assertEqual(result.backend.cls, "unknown")

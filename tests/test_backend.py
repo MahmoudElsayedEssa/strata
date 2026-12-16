@@ -224,11 +224,51 @@ class HttpTagTest(unittest.TestCase):
         self.assertEqual(backend.cls, "unknown")
         self.assertEqual(backend.evidence, [])
 
-    def test_the_watch_ignores_a_production_looking_line_from_a_non_http_tag(self):
+    def test_the_watch_stops_on_a_production_host_from_any_tag(self):
         staging = request("https://stg.etisalat.eg/v1/profile")
-        watch = BackendWatch(classify([staging], self.profile), self.profile)
-        self.assertIsNone(watch.see(ANALYTICS + "--> GET https://mab.etisalat.com.eg/x"))
+        for tag in ("Analytics", "Network", "ApiClient", "System.out"):
+            with self.subTest(tag=tag):
+                watch = BackendWatch(classify([staging], self.profile), self.profile)
+                line = "12-16 17:08:50.207 23414 23665 D %s: --> GET https://mab.etisalat.com.eg/x" % tag
+                self.assertEqual(watch.see(line), "stop")
+                self.assertEqual(watch.cls, "production")
+
+    def test_the_watch_stops_on_an_unlisted_host_from_any_tag(self):
+        watch = BackendWatch(classify([request("https://stg.etisalat.eg/a")], self.profile), self.profile)
+        self.assertEqual(watch.see(ANALYTICS + "--> GET https://tracker.unlisted.example.test/c"), "stop")
+
+    def test_the_watch_ignores_a_test_host_from_a_non_http_tag(self):
+        watch = BackendWatch(classify([request("https://stg.etisalat.eg/a")], self.profile), self.profile)
+        self.assertIsNone(watch.see(ANALYTICS + "--> GET https://stg.etisalat.eg/track"))
         self.assertEqual(watch.cls, "test")
+
+    def test_a_production_host_from_a_non_http_tag_pulls_classify_to_production(self):
+        lines = [request("https://stg.etisalat.eg/a"), ANALYTICS + "--> GET https://mab.etisalat.com.eg/x"]
+        self.assertEqual(classify(lines, self.profile).cls, "production")
+        self.assertEqual(classify(lines[1:], self.profile).cls, "production")
+
+    def test_an_unlisted_host_from_a_non_http_tag_pulls_classify_to_unknown(self):
+        lines = [request("https://stg.etisalat.eg/a"), ANALYTICS + "--> GET https://tracker.unlisted.example.test/c"]
+        self.assertEqual(classify(lines, self.profile).cls, "unknown")
+
+    def test_a_test_host_from_a_non_http_tag_next_to_an_http_one_adds_no_evidence(self):
+        lines = [request("https://stg.etisalat.eg/a"), ANALYTICS + "--> GET https://stg2.etisalat.eg/c"]
+        self.profile["hosts"]["test"] = ["stg.etisalat.eg", "stg2.etisalat.eg"]
+        try:
+            self.assertEqual(classify(lines, self.profile).evidence, [("stg.etisalat.eg", "test")])
+        finally:
+            self.profile["hosts"]["test"] = ["stg.etisalat.eg"]
+
+    def test_any_tag_reads_the_host_whatever_the_tag(self):
+        line = ANALYTICS + "--> GET https://mab.etisalat.com.eg/x"
+        self.assertIsNone(call_host(line, self.profile))
+        self.assertEqual(call_host(line, self.profile, any_tag=True), "mab.etisalat.com.eg")
+
+    def test_a_profiles_http_tags_replace_the_defaults(self):
+        profile = dict(self.profile, http_tags=["analytics"])
+        okhttp_line = request("https://stg.etisalat.eg/v1/profile")
+        self.assertIsNone(call_host(okhttp_line, profile))
+        self.assertEqual(call_host(ANALYTICS + "--> GET https://stg.etisalat.eg/t", profile), "stg.etisalat.eg")
 
 
 class IsHttpTagTest(unittest.TestCase):

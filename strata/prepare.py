@@ -242,14 +242,11 @@ def ask_consent(prepared: Prepared, tests, yes: bool, interactive: bool, json_mo
 # -- the backend ----------------------------------------------------------------------------------
 
 def _call(line: str, profile: dict):
-    """(host, text) for a log line that names a call. The profile's patterns may start with `^` and then match
-    only the message part of a threadtime line, so the message is tried when the whole line does not match."""
-    host = backend.call_host(line, profile)
-    if host:
-        return host, line
-    parsed = detectors.parse_line(line)
-    host = backend.call_host(parsed.msg, profile) if parsed else None
-    return (host, parsed.msg) if host else (None, None)
+    """(host, line) for a log line that counts as backend evidence, else (None, None). The FULL line is kept so
+    `classify` sees its tag: a test host under a non-HTTP tag is not evidence of a test backend, a production or
+    unlisted host under any tag is (`backend.counted_host`)."""
+    host = backend.counted_host(line, profile)
+    return (host, line) if host else (None, None)
 
 
 def _device_stamp(device) -> Optional[str]:
