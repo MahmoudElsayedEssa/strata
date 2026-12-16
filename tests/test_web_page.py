@@ -3,7 +3,10 @@
 The page is three files under `strata/web/`. The server's own tests (tests/test_web.py) cover what it serves; these
 read the files and hold them to the rules the server's policy and the Contract set: nothing from another host, no
 inline script, no markup built from text, every call a relative address, every flag one `strata run` accepts."""
+import json
 import re
+import shutil
+import subprocess
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -31,6 +34,22 @@ class Tags(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, {key: value if value is not None else "" for key, value in attrs}))
+
+
+def snippet(script, name):
+    """The source of one top-level `const name = ...;` line or `function name(...) {...}` block."""
+    found = re.search(r"^(const %s = [^\n]*;|(?:async )?function %s\(.*?\n\})$" % (name, name), script, re.M | re.S)
+    assert found, name
+    return found.group(1)
+
+
+def in_node(names, expression):
+    """Run the named top-level pieces of app.js in node and print the JSON of `expression`."""
+    script = read("app.js")
+    program = "\n".join(snippet(script, name) for name in names) + "\nconsole.log(JSON.stringify(%s));" % expression
+    done = subprocess.run(["node", "-e", program], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
 
 
 def tags(name="index.html"):
@@ -148,6 +167,12 @@ class PlacesTest(unittest.TestCase):
         self.assertTrue(confirm)
         self.assertEqual(len(re.findall(r"startRun\(true\)", script)), 1)  # only the dialog's own button
         self.assertIn("startRun(true)", confirm.group(1))
+        opened = re.search(r"function openConsent\(keys\) \{(.*?)\n\}", script, re.S).group(1)
+        for named in ("d.model", "d.serial"):  # the person sees which phone they agree for
+            self.assertIn(named, opened)
+        self.assertIn("const d = deviceFacts();", opened)
+        # Escape closes the dialog too: the kept body goes with it, whichever way it closes (set once, at the start)
+        self.assertEqual(script.count("$('#consent').addEventListener('close', () => { S.asked = null; });"), 1)
         self.assertRegex(script, r"startRun\(false\)")  # the Start button asks without it
 
 
@@ -185,7 +210,7 @@ class PlansAndStateTest(unittest.TestCase):
     def test_a_restore_waits_while_a_run_is_going(self):  # FR-S13
         script = read("app.js")
         banner = re.search(r"function drawBanner\(\) \{(.*?)\n\}", script, re.S).group(1)
-        self.assertIn("S.running.length", banner)
+        self.assertIn("\n  const going = S.running.length > 0;\n", banner)
         self.assertIn("A run is going", banner)
         self.assertIn("disabled: S.restoring || S.running.length > 0", banner)
         self.assertIn("disabled: S.restoring || S.running.length > 0", re.search(r"function pendingSection\(\) \{(.*?)\n\}", script, re.S).group(1))
@@ -194,21 +219,56 @@ class PlansAndStateTest(unittest.TestCase):
         refresh = re.search(r"async function refreshRuns\(\) \{(.*?)\n\}", script, re.S).group(1)
         self.assertIn("drawBanner();", refresh)
 
+    def test_when_the_last_run_ends_the_device_is_read_again_and_the_pending_heading_follows_it(self):  # FR-R9
+        script = read("app.js")
+        refresh = re.search(r"async function refreshRuns\(\) \{(.*?)\n\}", script, re.S).group(1)
+        self.assertIn("if (before > 0 && S.running.length === 0) refreshDevice(false);", refresh)
+        pending = re.search(r"function pendingSection\(\) \{(.*?)\n\}", script, re.S).group(1)
+        self.assertIn("S.running.length ? 'While a run is going' : 'From a run that ended without restoring'", pending)
+
     def test_a_number_that_is_not_whole_is_said_and_stops_start(self):  # FR-U2
         script = read("app.js")
+        self.assertIn("Use a whole number above 0.", script)
         self.assertIn("Use a whole number.", script)
         reasons = re.search(r"function startReasons\(\) \{(.*?)\n\}", script, re.S).group(1)
-        self.assertIn("badNumbers()", reasons)
-        self.assertRegex(script, r"function badNumbers\(\) \{")
+        self.assertIn("\n  if (badNumbers()) why.push('Events and the time limit need whole numbers above 0, the seed a whole number.');", "\n" + reasons)
+        self.assertEqual(snippet(script, "badNumbers"),
+                         "function badNumbers() {\n  return !eventsOk(S.sel.events) || !seedOk(S.sel.seed) || !eventsOk(S.sel.limit);\n}")
+        self.assertIn("    const ok = key === 'seed' ? seedOk : eventsOk;\n    const bad = !ok(S.sel[key]);\n", script)
+        self.assertEqual(len(re.findall(r"\[0-9\]", script)), 1)  # one rule for a whole number
+        self.assertNotIn("1e9", script)
+        self.assertNotIn("isNumberText", script)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_one_rule_for_whole_numbers_and_a_loaded_plan_fills_only_what_it_has(self):  # FR-U6, FR-U2
+        names = ["wholeNumber", "eventsOk", "seedOk", "planFields"]
+        rules = in_node(names, "[wholeNumber('000000001'), wholeNumber('0000000001'), eventsOk('0'), eventsOk(''), eventsOk('000000001'), "
+                               "eventsOk('0000000001'), seedOk('0'), seedOk('1.5'), seedOk('1234567890'), eventsOk('12a')]")
+        # one rule: up to nine digits; the same text is taken or refused by the field, the command and the request
+        self.assertEqual(rules, [1, None, False, True, True, False, True, False, False, False])
+        bare = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'taps'}, {screen: 'B', recipe: 'taps'}]}, null)")
+        self.assertEqual((bare["events"], bare["seed"], bare["limit"], bare["differ"]), ("", "", "", False))
+        shared = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'x', events: 100, seed: 7}, {screen: 'B', recipe: 'x', events: 100, seed: 7}]}, 20)")
+        self.assertEqual((shared["events"], shared["seed"], shared["limit"], shared["differ"]), ("100", "7", "20", False))
+        mixed = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'x', events: 100, seed: 7}, {screen: 'B', recipe: 'x', events: 50, seed: 8}]}, null)")
+        self.assertEqual((mixed["events"], mixed["seed"], mixed["differ"]), ("", "", True))
+        planned = in_node(names, "planFields({seed: 42, tests: [{screen: 'A', recipe: 'x'}]}, null)")
+        self.assertEqual(planned["seed"], "42")
+        wide = in_node(names, "planFields({seed: 4503599627370495, tests: [{screen: 'A', recipe: 'x', seed: -3, events: 0}]}, null)")
+        self.assertEqual((wide["seed"], wide["events"]), ("", ""))  # not a number the field takes: drawn again
 
 
 class HelperTest(unittest.TestCase):
     def test_the_element_helper_refuses_event_and_style_attributes(self):  # FR-S10
         script = read("app.js")
         helper = re.search(r"function h\(tag, attrs, \.\.\.kids\) \{(.*?)\n\}", script, re.S).group(1)
-        self.assertIn("/^on./i.test(key) && key !== 'on'", helper)
-        self.assertIn("key === 'style'", helper)
-        self.assertIn("throw new Error(", helper)
+        on_guard = "      if (/^on./i.test(key) && key !== 'on') throw new Error('An element gets no event attribute: ' + key);\n"
+        style_guard = "      if (key === 'style') throw new Error('An element gets no style attribute.');\n"
+        self.assertIn(on_guard, helper)  # each guard is its own line with its own throw
+        self.assertIn(style_guard, helper)
+        for guard in (on_guard, style_guard):
+            self.assertLess(helper.index(guard), helper.index("setAttribute"))  # before anything is set
+        self.assertEqual(helper.count("throw new Error("), 2)
         for number, line in enumerate(script.splitlines(), 1):  # no handler or style key in any object
             code = line.split("//")[0]
             self.assertNotRegex(code, r"[{,]\s*on[a-z]+\s*:", "line %d" % number)

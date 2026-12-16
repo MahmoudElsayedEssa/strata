@@ -151,6 +151,7 @@ async function refreshRuns() {
     S.running = r.data.running.filter(run => run.status === 'running');
     drawTop();
     if (before !== S.running.length) { drawBanner(); drawPlace(); }
+    if (before > 0 && S.running.length === 0) refreshDevice(false);
   }
 }
 async function restoreNow() {
@@ -256,7 +257,7 @@ function pendingSection() {
   if (!waiting.length && !S.restoreResult) return null;
   const parts = [];
   if (waiting.length) {
-    parts.push(h('div', { class: 'sechead' }, h('h2', null, 'Waiting to be put back'), h('span', null, 'From a run that ended without restoring')));
+    parts.push(h('div', { class: 'sechead' }, h('h2', null, 'Waiting to be put back'), h('span', null, S.running.length ? 'While a run is going' : 'From a run that ended without restoring')));
     parts.push(h('div', { class: 'st-card scroll' }, h('table', { class: 'st-table' },
       h('thead', null, h('tr', null, h('th', null, 'Change'), h('th', null, 'It was'))),
       h('tbody', null, waiting.map(x => h('tr', null, h('td', null, x.key), h('td', { class: 'mono' }, String(x.original))))))));
@@ -338,6 +339,8 @@ function chosenRecipes() {
   return (S.sel.recipes || defaultRecipes()).map(recipeBy).filter(r => r && !refused(r)).map(r => r.name);
 }
 const wholeNumber = text => (/^[0-9]{1,9}$/.test(text) ? Number(text) : null);
+const eventsOk = text => text === '' || wholeNumber(text) > 0;
+const seedOk = text => text === '' || wholeNumber(text) !== null;
 
 function customRecipe() {
   const stressors = {};
@@ -360,9 +363,9 @@ function buildCommand() {
   if (customOn()) parts.push('--recipe custom.json');
   const events = wholeNumber(S.sel.events);
   if (events) parts.push('--events ' + events);
-  if (S.sel.seed !== '' && wholeNumber(S.sel.seed) !== null) parts.push('--seed ' + wholeNumber(S.sel.seed));
-  const limit = Number(S.sel.limit);
-  if (S.sel.limit !== '' && limit > 0) parts.push('--max-minutes ' + limit);
+  if (wholeNumber(S.sel.seed) !== null) parts.push('--seed ' + wholeNumber(S.sel.seed));
+  const limit = wholeNumber(S.sel.limit);
+  if (limit > 0) parts.push('--max-minutes ' + limit);
   if (S.sel.captures === 'none') parts.push('--no-captures');
   if (restricted() && S.sel.ack) parts.push('--allow-production-backend');
   return parts.join(' ');
@@ -375,15 +378,14 @@ function requestBody() {
   };
   const events = wholeNumber(S.sel.events);
   if (events) body.events = events;
-  if (S.sel.seed !== '' && wholeNumber(S.sel.seed) !== null) body.seed = wholeNumber(S.sel.seed);
-  const limit = Number(S.sel.limit);
-  if (S.sel.limit !== '' && limit > 0) body.maxMinutes = limit;
+  if (wholeNumber(S.sel.seed) !== null) body.seed = wholeNumber(S.sel.seed);
+  const limit = wholeNumber(S.sel.limit);
+  if (limit > 0) body.maxMinutes = limit;
   return body;
 }
 
-const isNumberText = text => text === '' || (/^[0-9]+$/.test(text) && Number(text) < 1e9);
 function badNumbers() {
-  return !isNumberText(S.sel.events) || !isNumberText(S.sel.seed) || (S.sel.limit !== '' && !(Number(S.sel.limit) > 0));
+  return !eventsOk(S.sel.events) || !seedOk(S.sel.seed) || !eventsOk(S.sel.limit);
 }
 
 function startReasons() {
@@ -392,7 +394,7 @@ function startReasons() {
   else if (!appFacts()) why.push('The app is not on the device.');
   else if (appFacts().debuggable === false) why.push('The app is not debuggable.');
   if (S.running.length) why.push('A run is going on this device.');
-  if (badNumbers()) why.push('Events and seed need whole numbers, the time limit a number above 0.');
+  if (badNumbers()) why.push('Events and the time limit need whole numbers above 0, the seed a whole number.');
   if (!S.sel.screens.length) why.push('Pick at least one screen.');
   else if (!chosenRecipes().length && !customOn()) why.push('Pick at least one recipe.');
   if (customOn()) why.push('A custom recipe is not sent by the page yet: save it as a file and use the command.');
@@ -589,12 +591,13 @@ function field(label, hint, input) {
 function digits(key, id, label, hint) {
   const note = h('span', { class: 'st-field-hint' }, hint);
   const show = () => {
-    const bad = key === 'limit' ? S.sel.limit !== '' && !(Number(S.sel.limit) > 0) : !isNumberText(S.sel[key]);
-    note.textContent = bad ? (key === 'limit' ? 'Use a number above 0.' : 'Use a whole number.') : hint;
+    const ok = key === 'seed' ? seedOk : eventsOk;
+    const bad = !ok(S.sel[key]);
+    note.textContent = bad ? (key === 'seed' ? 'Use a whole number.' : 'Use a whole number above 0.') : hint;
     note.className = bad ? 'st-field-hint error-line' : 'st-field-hint';
   };
   const input = h('input', { class: 'st-input st-input-mono', id, inputmode: 'numeric', value: S.sel[key], on: { input: e => {
-    S.sel[key] = e.target.value.replace(/[^0-9.]/g, '');
+    S.sel[key] = e.target.value.replace(/\D/g, '');
     if (e.target.value !== S.sel[key]) e.target.value = S.sel[key];
     show();
     drawSide();
@@ -661,6 +664,22 @@ async function savePlan() {
   if (r.ok) { S.planNote = 'Saved the plan ' + name + '.'; await loadPlans(); } else S.planError = errorText(r);
   drawPlans();
 }
+// What a plan file gives the Limits fields: only a whole number the field takes, else the field stays empty.
+function planFields(plan, maxMinutes) {
+  const tests = plan.tests;
+  const same = (key, low) => {
+    const v = tests.length ? tests[0][key] : undefined;
+    const ok = typeof v === 'number' && Number.isInteger(v) && wholeNumber(String(v)) !== null && v >= low;
+    return ok && tests.every(x => x[key] === v) ? String(v) : '';
+  };
+  const uniform = key => tests.every(x => x[key] === tests[0][key]);
+  const planSeed = typeof plan.seed === 'number' && Number.isInteger(plan.seed) && wholeNumber(String(plan.seed)) !== null ? String(plan.seed) : '';
+  return {
+    events: same('events', 1), seed: same('seed', 0) || planSeed,
+    limit: typeof maxMinutes === 'number' && Number.isInteger(maxMinutes) && maxMinutes > 0 ? String(maxMinutes) : '',
+    differ: !uniform('events') || !uniform('seed'),
+  };
+}
 async function loadPlan() {
   S.planError = null;
   S.planNote = null;
@@ -682,10 +701,10 @@ async function loadPlan() {
   S.sel.screens = screens;
   S.sel.recipes = names;
   S.sel.custom = {};
-  const same = key => (tests.length && tests.every(t => t[key] === tests[0][key]) ? String(tests[0][key]) : '');
-  S.sel.events = same('events');
-  S.sel.seed = same('seed');
-  S.sel.limit = r.data.maxMinutes == null ? '' : String(r.data.maxMinutes);
+  const fields = planFields(r.data.plan, r.data.maxMinutes);
+  S.sel.events = fields.events;
+  S.sel.seed = fields.seed;
+  S.sel.limit = fields.limit;
   for (const [key, id] of [['events', 'f-events'], ['seed', 'f-seed'], ['limit', 'f-limit']]) $('#' + id).value = S.sel[key];
   $('#plan-name').value = name;
   N.checkers.forEach(show => show());
@@ -699,8 +718,8 @@ async function loadPlan() {
     'is not a plain grid of screens and recipes; the page runs every screen with every recipe.');
   if (leftOut.length) notes.push('Recipes left out: ' + leftOut.join(', ') + ' (not a built-in recipe name, or not allowed on this backend).');
   if (inline) notes.push(plural(inline, 'test', 'tests') + ' with a recipe written inside the plan left out; run the plan file from the command line for those.');
-  if (tests.length && !(same('events') && same('seed'))) notes.push('Events and seeds that differ per test do not carry over.');
-  if (!same('seed')) notes.push('Seeds are drawn again unless you type one.');
+  if (fields.differ) notes.push('Events and seeds that differ per test do not carry over.');
+  if (!fields.seed) notes.push('Seeds are drawn again unless you type one.');
   S.planNote = notes.join(' ');
   drawPlans();
 }
@@ -765,12 +784,14 @@ async function startRun(consented) {
 
 function openConsent(keys) {
   const dialog = $('#consent');
+  const d = deviceFacts();
   fill(dialog, h('h2', { id: 'consent-title' }, 'First run on this phone'),
+    h('p', null, h('b', null, 'Phone: '), mono(d ? d.model + ' (' + d.serial + ')' : 'the connected phone')),
     h('p', null, 'Strata changes these settings during a run and puts each one back afterwards. It asks once for each phone.'),
     h('ul', null, keys.length ? keys.map(k => h('li', { class: 'mono' }, k)) : h('li', null, 'No setting is changed by this plan.')),
     h('p', { class: 'small muted' }, 'If a run is cut short, the Device place shows what is waiting to be put back.'),
     h('div', { class: 'row' },
-      h('button', { class: 'st-btn', type: 'button', on: { click: () => { S.asked = null; dialog.close(); } } }, 'Cancel'),
+      h('button', { class: 'st-btn', type: 'button', on: { click: () => dialog.close() } }, 'Cancel'),
       h('button', { class: 'st-btn st-btn-primary', type: 'button', on: { click: confirmConsent } }, 'Continue on this phone')));
   if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
 }
@@ -834,6 +855,7 @@ async function loadCatalogue() {
   if (N.built) changed();
 }
 
+$('#consent').addEventListener('close', () => { S.asked = null; });
 window.addEventListener('hashchange', () => {
   drawPlace();
   $('#main').focus({ preventScroll: true });
