@@ -1055,6 +1055,9 @@ class EndOfRunTest(RunCase):
             ("nt, forward slashes", "nt", "C:\\Users\\Ahmed", "C:/Users/Ahmed/sdk", "~/sdk"),
             ("nt, a longer name", "nt", "C:\\Users\\Ahmed", "C:\\Users\\Ahmed2\\x", "C:\\Users\\Ahmed2\\x"),
             ("nt, a trailing backslash", "nt", "C:\\Users\\Ahmed\\", "C:\\Users\\Ahmed\\sdk", "~\\sdk"),
+            ("nt, a drive root", "nt", "C:\\", "C:\\Windows\\System32\\adb.exe", "C:\\Windows\\System32\\adb.exe"),
+            ("nt, a drive root with a slash", "nt", "C:/", "C:\\Windows\\adb.exe", "C:\\Windows\\adb.exe"),
+            ("nt, a long path", "nt", "C:\\Users\\Ahmed", "\\\\?\\C:\\Users\\Ahmed\\sdk", "\\\\?\\~\\sdk"),
             ("posix keeps the case", "posix", "/Users/Ahmed", "/users/ahmed/x", "/users/ahmed/x"),
         )
         for name, os_name, home, text, expected in cases:
@@ -1132,6 +1135,52 @@ class EndOfRunTest(RunCase):
         self.assertEqual(self.device.log.count(second), 1)
         self.assertEqual(self.device.log[-1], second)  # nothing was sent after the Ctrl-C
 
+    def test_a_journal_file_with_an_entry_counts_as_pending_when_memory_is_empty(self):
+        """A run that died after `open_device` wrote an entry; a Ctrl-C in `reload` leaves memory empty."""
+        self.cold(log_line(50, APP_PID, request(STAGING)))
+        self.device.settings["system font_scale"] = "1.0"
+
+        def reload_after_a_late_entry(journal):
+            late = Journal(self.device, EMULATOR_SERIAL, self.journal)
+            late.change("font", read="settings get system font_scale", apply="settings put system font_scale 1.5",
+                        restore="settings put system font_scale {original}")
+            raise KeyboardInterrupt()
+
+        with mock.patch.object(Journal, "reload", reload_after_a_late_entry):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["exitCode"], data["restored"], outcome.exit_code), (4, False, 4))
+        self.assertIn("strata restore", json.dumps(data["problems"]))
+        self.assertEqual(self.locks_left(), [])
+
+    def test_anything_pending_counts_an_error_or_no_device_as_pending(self):
+        prepared = mock.Mock()
+        prepared.journal.pending.side_effect = RuntimeError("no list")
+        self.assertTrue(runner._anything_pending(prepared))
+        prepared.journal.pending.side_effect = KeyboardInterrupt()
+        self.assertTrue(runner._anything_pending(prepared))
+        prepared.journal.pending.side_effect = None
+        prepared.journal.pending.return_value = []
+        prepared.journal.load.side_effect = RuntimeError("no file")
+        self.assertTrue(runner._anything_pending(prepared))
+        prepared.journal.load.side_effect = None
+        prepared.journal.load.return_value = []
+        self.assertFalse(runner._anything_pending(prepared))
+        self.assertTrue(runner._anything_pending(None))
+
+    def test_a_pending_list_that_cannot_be_read_exits_4_after_an_interrupt_in_take_device(self):
+        self.cold(log_line(50, APP_PID, request(STAGING)))
+
+        def cold_prepared(*args, **kwargs):
+            raise KeyboardInterrupt()
+
+        with mock.patch.object(prepare, "take_device", cold_prepared), \
+                mock.patch.object(Journal, "pending", side_effect=RuntimeError("no list")):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["exitCode"], data["restored"]), (4, False))
+        self.assertIn("strata restore", json.dumps(data["problems"]))
+
     def test_a_detached_plan_run_keeps_its_plan_name(self):
         _, _, _, tests = runner.tests_for(self.run_options(), self.env())
         for name, given, expected in (("a name", "checkout", "checkout"), ("not a text", 5, None),
@@ -1149,6 +1198,12 @@ class EndOfRunTest(RunCase):
                 data = self.results_of(outcome)
                 self.assertEqual(data["status"], "completed")
                 self.assertEqual(data["plan"]["name"], expected)
+
+    def test_an_empty_plan_name_in_the_request_is_no_name(self):
+        _, _, _, tests = runner.tests_for(self.run_options(), self.env())
+        run_id, folder = runfolder.new_run(self.runs, datetime.datetime(2026, 12, 17, 11, 0, 0))
+        runfolder.write_json(folder / runfolder.REQUEST, {"schema": "strata/1", "options": {}, "plan": ""})
+        self.assertIsNone(runner._given_tests(self.run_options(from_request=str(folder)), tests)["name"])
 
     def test_given_tests_without_a_readable_request_have_no_plan_name(self):
         _, _, _, tests = runner.tests_for(self.run_options(), self.env())

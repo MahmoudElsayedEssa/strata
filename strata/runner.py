@@ -288,7 +288,7 @@ def _given_tests(options, tests):
     if options.from_request:  # a detached run keeps the name of its plan (the request's top-level `plan`)
         try:
             given = runfolder.read_json(Path(options.from_request) / runfolder.REQUEST).get("plan")
-            name = given if isinstance(given, str) else None
+            name = given if isinstance(given, str) and given else None
         except Exception:
             name = None
     return {"name": name, "maxMinutes": options.max_minutes}
@@ -337,17 +337,21 @@ def _guarded(action):
 def _home_as_tilde(text, home=None, os_name=os.name):
     """The home folder shown as `~`, only where it is a whole path start (a shareable report keeps these lines).
 
-    On Windows the folder also shows doubled backslashes (an `OSError` text) and forward slashes, in any case."""
+    On Windows the folder also shows doubled backslashes (an `OSError` text) and forward slashes, in any case, and
+    after the long-path prefix `\\\\?\\`."""
     if home is None:
         home = os.path.expanduser("~")
     home = home.rstrip("/\\")
-    if len(home) <= 1:
+    if len(home) <= 1 or re.fullmatch(r"[A-Za-z]:", home):  # a drive root would match every path on that drive
         return text
     forms = [home]
     if os_name == "nt":
         forms += [home.replace("\\", "\\\\"), home.replace("\\", "/")]
     forms = sorted(set(forms), key=len, reverse=True)
-    pattern = r"(?<![\w.~/\\-])(?:" + "|".join(re.escape(form) for form in forms) + r")(?![\w-])(?!\.\w)"
+    start = r"(?<![\w.~/\\-])"
+    if os_name == "nt":
+        start = r"(?:" + start + r"|(?<=\\\\\?\\))"
+    pattern = start + r"(?:" + "|".join(re.escape(form) for form in forms) + r")(?![\w-])(?!\.\w)"
     return re.sub(pattern, "~", text, flags=re.IGNORECASE if os_name == "nt" else 0)
 
 
@@ -508,11 +512,12 @@ def _build_data(recording, run_id, folder, context, tests, findings, summary, er
 
 
 def _anything_pending(prepared):
-    """Whether the journal still lists a change to put back; an error reading it counts as yes (the in-memory list)."""
+    """Whether the journal still lists a change to put back, in memory or in its file (read fresh: another run may
+    have written it after this one loaded the journal; no device command). An error reading either counts as yes."""
     if prepared is None:
         return True
     try:
-        return bool(prepared.journal.pending())
+        return bool(prepared.journal.pending()) or bool(prepared.journal.load())
     except (Exception, KeyboardInterrupt):
         return True
 
