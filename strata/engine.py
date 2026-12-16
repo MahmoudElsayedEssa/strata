@@ -388,6 +388,9 @@ class _Run:
             if not self.closing:
                 raise
             self.quiet = True  # a stop at once while closing: no more log lines, the summary is still returned
+            if self.log_problem is None:
+                self.log_problem = {"key": "run log", "expected": "written",
+                                    "actual": "stopped at once while closing; run-ended not written"}
         except Exception as error:
             if self.log_problem is None:
                 self.log_problem = {"key": "run log", "expected": "written", "actual": f"{type(error).__name__}: {error}"}

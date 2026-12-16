@@ -747,6 +747,19 @@ class LateFailureTest(unittest.TestCase):
         self.assertEqual([t["state"] for t in run["tests"]], ["passed", "notrun", "notrun"])
         self.assertEqual(run["status"], "stopped")
 
+    def test_a_stop_at_once_while_closing_is_a_problem(self):
+        """FR-K4: the log went quiet while closing, so the run says run-ended was not written."""
+        class Closing(FailingLog):
+            def emit(self, kind, **fields):
+                if kind == "run-ended":
+                    raise KeyboardInterrupt()
+                self.inner.emit(kind, **fields)
+        r = rig(self)
+        r.session.runlog = Closing(r.runlog, 99)
+        run = r.run()
+        self.assertIn({"key": "run log", "expected": "written",
+                       "actual": "stopped at once while closing; run-ended not written"}, run["problems"])
+        self.assertEqual(sum(1 for p in run["problems"] if p["key"] == "run log"), 1)
 
 
 class BootIdTest(unittest.TestCase):

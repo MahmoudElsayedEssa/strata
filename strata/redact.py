@@ -1,4 +1,5 @@
-"""Text evidence: keep little, then redact (FR-S7). Best effort, never "safe"."""
+"""Text evidence: keep little, then redact (FR-S7): secrets, tokens, phone numbers and device paths.
+Best effort, never "safe"."""
 import re
 
 REDACTED = "<redacted>"
@@ -15,12 +16,15 @@ _LINE = re.compile(
     r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(?P<pid>\d+)\s+\d+\s+[VDIWEF]\s+(?P<tag>\S+?)\s*:\s?(?P<msg>.*)$")
 
 # Device paths hold personal names (a file named after a user, a downloaded document): after the
-# app's own folders and the shared storage only the root stays. `/system/...` and `/data/app/...`
-# have no personal data and native frames need them, so they are left alone.
+# app's own folders and the shared storage only the root stays. The mask runs to the next `: `, ` (`,
+# quote, comma or the end of the line, not to the first space, so a name with spaces (`Ahmed Salem CV.pdf`)
+# is masked whole. `/system/...` and `/data/app/...` have no personal data and native frames need them,
+# so they are left alone.
 PATH_MASK = "<path>"
 _APP_PATH = re.compile(
     r"(?<![\w.~-])(?P<root>/data/user/[0-9]+/[\w.]+/|/data/data/[\w.]+/|/data/user_de/[0-9]+/[\w.]+/|"
-    r"/storage/emulated/[0-9]+/|/sdcard/)[^\s\"'()\[\],;<>]+")
+    r"/storage/emulated/[0-9]+/|/storage/self/primary/|/storage/[0-9A-F]{4}-[0-9A-F]{4}/|"
+    r"/data/media/[0-9]+/|/mnt/sdcard/|/sdcard/)(?:(?!: | \()[^\"',\n])+")
 _COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
 _DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
 _REPLACED_WHOLE = [
@@ -55,7 +59,7 @@ _KEY_THEN_VALUE = re.compile(
 def _mask_path(match):
     """The root and the mask; a colon or dot that ends the sentence (`: No such file`) stays outside."""
     rest = match.group(0)[len(match.group("root")):]
-    tail = rest[len(rest.rstrip(":.")):]
+    tail = rest[len(rest.rstrip(": .")):]
     return match.group("root") + PATH_MASK + tail
 
 
@@ -98,7 +102,10 @@ def keep_line(line, app_pids, package):
 
 
 def is_http_tag(tag, http_tags=HTTP_TAGS):
-    """True when the log tag contains one of the HTTP client tag names, ignoring case."""
+    """True when the log tag contains one of the HTTP client tag names, ignoring case.
+
+    The match is a substring: a short custom tag such as `net` also matches `NetworkAnalytics`.
+    """
     return any(t.lower() in tag.lower() for t in http_tags)
 
 
