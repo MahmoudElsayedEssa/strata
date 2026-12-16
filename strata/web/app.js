@@ -21,14 +21,15 @@ const RULE_WORD = {
   unknown: 'Treated like production until the calls are seen: no-tap recipes only.',
 };
 const MAX_SCREENS_SHOWN = 60;
+const own = (table, key, fallback) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : fallback);
 
 const S = {
   device: null, deviceBusy: true, deviceError: null, checkedAt: null,
   catalogue: [], catalogueError: null, recipes: [], recipeProblems: [], plans: [], running: [], lastRun: null,
   sel: { screens: [], recipes: null, custom: {}, events: '', seed: '', limit: '', captures: 'normal', ack: false, query: '' },
   estimate: null, estimateError: null, estimating: false, estimateSeq: 0, estimateTimer: null,
-  starting: false, startError: null, restoreResult: null, restoring: false, showCommand: false,
-  planName: '', planNote: null, planError: null,
+  starting: false, asked: null, startError: null, restoreResult: null, restoring: false, showCommand: false,
+  planNote: null, planError: null,
 };
 const N = {};
 
@@ -49,6 +50,8 @@ function h(tag, attrs, ...kids) {
   if (attrs) {
     for (const [key, value] of Object.entries(attrs)) {
       if (value === false || value == null) continue;
+      if (/^on./i.test(key) && key !== 'on') throw new Error('An element gets no event attribute: ' + key);
+      if (key === 'style') throw new Error('An element gets no style attribute.');
       if (key === 'class') el.className = value;
       else if (key === 'on') for (const [name, fn] of Object.entries(value)) el.addEventListener(name, fn);
       else if (PROPS.has(key)) el[key] = value;
@@ -68,9 +71,9 @@ const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
 function backendBadge(cls, small) {
   if (!cls) return null;
-  const word = BACKEND_WORD[cls] || BACKEND_WORD.unknown;
+  const word = own(BACKEND_WORD, cls, BACKEND_WORD.unknown);
   const title = cls === 'test' ? 'Every recipe is allowed' : 'No-tap recipes only';
-  return h('span', { class: 'st-backend st-backend-' + (BACKEND_WORD[cls] ? cls : 'unknown'), title }, h('span', null, word));
+  return h('span', { class: 'st-backend st-backend-' + (Object.prototype.hasOwnProperty.call(BACKEND_WORD, cls) ? cls : 'unknown'), title }, h('span', null, word));
 }
 
 function toast(message) {
@@ -125,6 +128,7 @@ const backendClass = () => (backendFacts() && backendFacts().class) || 'unknown'
 const restricted = () => !backendFacts() || backendFacts().class !== 'test';
 
 async function refreshDevice(launch) {
+  const before = backendClass();
   S.deviceBusy = true;
   S.deviceError = null;
   drawEverything();
@@ -133,6 +137,7 @@ async function refreshDevice(launch) {
   if (r.ok && r.data) {
     S.device = r.data;
     S.checkedAt = new Date();
+    if (backendClass() !== before) S.sel.ack = false;
   } else {
     S.deviceError = errorText(r);
   }
@@ -145,10 +150,11 @@ async function refreshRuns() {
     const before = S.running.length;
     S.running = r.data.running.filter(run => run.status === 'running');
     drawTop();
-    if (before !== S.running.length) drawPlace();
+    if (before !== S.running.length) { drawBanner(); drawPlace(); }
   }
 }
 async function restoreNow() {
+  if (S.restoring || S.running.length) return;
   S.restoring = true;
   drawEverything();
   const r = await api('api/restore', {});
@@ -189,11 +195,15 @@ function drawBanner() {
   const waiting = pending();
   const banner = $('#banner');
   if (!deviceFacts() || !waiting.length) { fill(banner); return; }
-  fill(banner, h('div', { class: 'st-banner', role: 'status' }, glyph('aborted'),
-    h('span', null, h('b', null, 'Device not restored.'), ' ' + plural(waiting.length, 'change', 'changes') +
-      ' from an earlier run ' + (waiting.length === 1 ? 'is' : 'are') + ' waiting: ' + waiting.map(x => x.key).join(', ') + '.'),
+  const going = S.running.length > 0;
+  const words = going
+    ? [h('b', null, 'A run is going.'), ' The device shows ' + plural(waiting.length, 'change', 'changes') + ' while it runs: ' + waiting.map(x => x.key).join(', ') +
+      '. They are put back when it ends; Restore now waits until then.']
+    : [h('b', null, 'Device not restored.'), ' ' + plural(waiting.length, 'change', 'changes') +
+      ' from an earlier run ' + (waiting.length === 1 ? 'is' : 'are') + ' waiting: ' + waiting.map(x => x.key).join(', ') + '.'];
+  fill(banner, h('div', { class: 'st-banner', role: 'status' }, glyph(going ? 'running' : 'aborted'), h('span', null, words),
     h('a', { class: 'st-btn st-btn-sm', href: '#device' }, 'Show changes'),
-    h('button', { class: 'st-btn st-btn-sm st-btn-primary', type: 'button', disabled: S.restoring, on: { click: restoreNow } },
+    h('button', { class: 'st-btn st-btn-sm st-btn-primary', type: 'button', disabled: S.restoring || S.running.length > 0, on: { click: restoreNow } },
       S.restoring ? 'Putting back' : 'Restore now')));
 }
 
@@ -212,7 +222,7 @@ function factList(rows) {
 }
 
 function checkRow(c) {
-  const [shape, tone, word] = CHECK_LOOK[c.state] || CHECK_LOOK.warning;
+  const [shape, tone, word] = own(CHECK_LOOK, c.state, CHECK_LOOK.warning);
   return h('div', { class: 'st-check st-check-' + tone }, glyph(shape), h('span', { class: 'st-check-title' }, c.title),
     h('span', { class: 'check-state' }, word),
     c.detail ? h('span', { class: 'st-check-detail' }, c.detail) : null,
@@ -224,7 +234,7 @@ function backendSection() {
   if (!b) return null;
   const cls = b.class || 'unknown';
   const evidence = b.evidence || [];
-  const body = [h('p', null, h('b', null, RULE_WORD[cls] || RULE_WORD.unknown), cls === 'unknown' ? '' : ' Decided from the hosts the app called after it started.')];
+  const body = [h('p', null, h('b', null, own(RULE_WORD, cls, RULE_WORD.unknown)), cls === 'unknown' ? '' : ' Decided from the hosts the app called after it started.')];
   if (evidence.length) {
     const table = h('table', { class: 'st-table' },
       h('thead', null, h('tr', null, h('th', null, 'Host called'), h('th', null, 'Kind'), h('th', { class: 'st-n' }, 'Calls'))),
@@ -251,7 +261,8 @@ function pendingSection() {
       h('thead', null, h('tr', null, h('th', null, 'Change'), h('th', null, 'It was'))),
       h('tbody', null, waiting.map(x => h('tr', null, h('td', null, x.key), h('td', { class: 'mono' }, String(x.original))))))));
     parts.push(h('div', { class: 'row' },
-      h('button', { class: 'st-btn st-btn-primary', type: 'button', disabled: S.restoring, on: { click: restoreNow } }, S.restoring ? 'Putting back' : 'Restore now'),
+      h('button', { class: 'st-btn st-btn-primary', type: 'button', disabled: S.restoring || S.running.length > 0, on: { click: restoreNow } }, S.restoring ? 'Putting back' : 'Restore now'),
+      S.running.length ? h('span', { class: 'small muted' }, 'A run is going; this waits until it ends.') : null,
       h('span', { class: 'small muted' }, 'The same as'), cmd('strata restore')));
   }
   const result = S.restoreResult;
@@ -370,12 +381,18 @@ function requestBody() {
   return body;
 }
 
+const isNumberText = text => text === '' || (/^[0-9]+$/.test(text) && Number(text) < 1e9);
+function badNumbers() {
+  return !isNumberText(S.sel.events) || !isNumberText(S.sel.seed) || (S.sel.limit !== '' && !(Number(S.sel.limit) > 0));
+}
+
 function startReasons() {
   const why = [];
   if (!deviceFacts()) why.push('Connect a device first.');
   else if (!appFacts()) why.push('The app is not on the device.');
   else if (appFacts().debuggable === false) why.push('The app is not debuggable.');
   if (S.running.length) why.push('A run is going on this device.');
+  if (badNumbers()) why.push('Events and seed need whole numbers, the time limit a number above 0.');
   if (!S.sel.screens.length) why.push('Pick at least one screen.');
   else if (!chosenRecipes().length && !customOn()) why.push('Pick at least one recipe.');
   if (customOn()) why.push('A custom recipe is not sent by the page yet: save it as a file and use the command.');
@@ -534,7 +551,8 @@ function drawSide() {
         S.startError ? h('p', { class: 'error-line', role: 'alert' }, S.startError) : null,
         why.length ? h('p', { class: 'why' }, why.join(' ')) : null,
         h('details', { open: S.showCommand, on: { toggle: e => { S.showCommand = e.target.open; } } }, h('summary', { class: 'small' }, 'Show command'),
-          h('div', { class: 'top-gap' }, cmd(buildCommand())))));
+          h('div', { class: 'top-gap' }, cmd(buildCommand()),
+            h('p', { class: 'note-line' }, 'If you started strata ui with --profile or --runs, add the same to this command.')))));
     fill(N.side, callouts, card);
   });
 }
@@ -569,13 +587,21 @@ function field(label, hint, input) {
   return h('label', { class: 'st-field' }, h('span', { class: 'st-label' }, label), input, h('span', { class: 'st-field-hint' }, hint));
 }
 function digits(key, id, label, hint) {
+  const note = h('span', { class: 'st-field-hint' }, hint);
+  const show = () => {
+    const bad = key === 'limit' ? S.sel.limit !== '' && !(Number(S.sel.limit) > 0) : !isNumberText(S.sel[key]);
+    note.textContent = bad ? (key === 'limit' ? 'Use a number above 0.' : 'Use a whole number.') : hint;
+    note.className = bad ? 'st-field-hint error-line' : 'st-field-hint';
+  };
   const input = h('input', { class: 'st-input st-input-mono', id, inputmode: 'numeric', value: S.sel[key], on: { input: e => {
     S.sel[key] = e.target.value.replace(/[^0-9.]/g, '');
     if (e.target.value !== S.sel[key]) e.target.value = S.sel[key];
+    show();
     drawSide();
     scheduleEstimate();
   } } });
-  return field(label, hint, input);
+  N.checkers = (N.checkers || []).concat([show]);
+  return h('label', { class: 'st-field' }, h('span', { class: 'st-label' }, label), input, note);
 }
 
 function ensureNewRun() {
@@ -595,7 +621,7 @@ function ensureNewRun() {
   N.planNote = h('p', { class: 'note-line' });
   const search = h('input', { class: 'st-input', id: 'screen-search', type: 'search', placeholder: 'Search by name, id or keyword (English or Arabic)',
     'aria-label': 'Search screens', on: { input: e => { S.sel.query = e.target.value; drawPicker(); } } });
-  const planName = h('input', { class: 'st-input', 'aria-label': 'Plan name', placeholder: 'Name for the plan', on: { input: e => { S.planName = e.target.value; } } });
+  const planName = h('input', { class: 'st-input', id: 'plan-name', 'aria-label': 'Plan name', placeholder: 'Name for the plan' });
   const caps = h('select', { class: 'st-input', id: 'f-caps', on: { change: e => { S.sel.captures = e.target.value; changed(); } } },
     h('option', { value: 'normal' }, 'For findings only'), h('option', { value: 'none' }, 'None'));
   const left = h('div', null,
@@ -626,7 +652,7 @@ async function loadPlans() {
 async function savePlan() {
   S.planError = null;
   S.planNote = null;
-  const name = S.planName.trim();
+  const name = $('#plan-name').value.trim();
   if (!name) S.planError = 'Give the plan a name first.';
   else if (!S.sel.screens.length || !chosenRecipes().length) S.planError = 'Pick at least one screen and one recipe first.';
   else if (customOn()) S.planError = 'A custom recipe cannot be saved in a plan by the page yet.';
@@ -661,10 +687,21 @@ async function loadPlan() {
   S.sel.seed = same('seed');
   S.sel.limit = r.data.maxMinutes == null ? '' : String(r.data.maxMinutes);
   for (const [key, id] of [['events', 'f-events'], ['seed', 'f-seed'], ['limit', 'f-limit']]) $('#' + id).value = S.sel[key];
-  S.planName = name;
-  S.planNote = 'Loaded the plan ' + name + ': ' + plural(tests.length, 'test', 'tests') + '. Seeds are drawn again unless you type one.' +
-    (inline ? ' ' + plural(inline, 'test uses', 'tests use') + ' a recipe written inside the plan; run the plan file from the command line for those.' : '');
+  $('#plan-name').value = name;
+  N.checkers.forEach(show => show());
   changed();
+  const shown = planLines().length;
+  const leftOut = names.filter(n => !recipeBy(n) || refused(recipeBy(n)));
+  const grid = inline === 0 && tests.length === screens.length * names.length &&
+    tests.every((a, i) => tests.findIndex(b => b.screen === a.screen && b.recipe === a.recipe) === i);
+  const notes = ['Loaded the plan ' + name + ': ' + plural(shown, 'test', 'tests') + ' (screens times recipes), as the plan card shows.'];
+  if (!grid) notes.push('The file ' + (tests.length === shown ? 'has the same number of tests but ' : 'has ' + plural(tests.length, 'test', 'tests') + ' and ') +
+    'is not a plain grid of screens and recipes; the page runs every screen with every recipe.');
+  if (leftOut.length) notes.push('Recipes left out: ' + leftOut.join(', ') + ' (not a built-in recipe name, or not allowed on this backend).');
+  if (inline) notes.push(plural(inline, 'test', 'tests') + ' with a recipe written inside the plan left out; run the plan file from the command line for those.');
+  if (tests.length && !(same('events') && same('seed'))) notes.push('Events and seeds that differ per test do not carry over.');
+  if (!same('seed')) notes.push('Seeds are drawn again unless you type one.');
+  S.planNote = notes.join(' ');
   drawPlans();
 }
 
@@ -697,7 +734,8 @@ async function runEstimate() {
 
 async function startRun(consented) {
   if (S.starting) return;
-  const body = requestBody();
+  if (consented && !S.asked) return;
+  const body = Object.assign({}, consented ? S.asked : requestBody());
   if (consented) body.consent = true;
   S.starting = true;
   S.startError = null;
@@ -705,16 +743,20 @@ async function startRun(consented) {
   const r = await api('api/runs', body);
   S.starting = false;
   if (r.status === 409 && r.data && Array.isArray(r.data.consentNeeded)) {
+    S.asked = Object.assign({}, body);
+    delete S.asked.consent;
     drawSide();
     openConsent(r.data.consentNeeded);
     return;
   }
+  S.asked = null;
   if (!r.ok) {
     S.startError = errorText(r);
     drawSide();
     return;
   }
   S.lastRun = r.data.runId;
+  S.sel.ack = false;
   toast('Run ' + r.data.runId + ' started');
   await refreshRuns();
   location.hash = '#live';
@@ -728,7 +770,7 @@ function openConsent(keys) {
     h('ul', null, keys.length ? keys.map(k => h('li', { class: 'mono' }, k)) : h('li', null, 'No setting is changed by this plan.')),
     h('p', { class: 'small muted' }, 'If a run is cut short, the Device place shows what is waiting to be put back.'),
     h('div', { class: 'row' },
-      h('button', { class: 'st-btn', type: 'button', on: { click: () => dialog.close() } }, 'Cancel'),
+      h('button', { class: 'st-btn', type: 'button', on: { click: () => { S.asked = null; dialog.close(); } } }, 'Cancel'),
       h('button', { class: 'st-btn st-btn-primary', type: 'button', on: { click: confirmConsent } }, 'Continue on this phone')));
   if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
 }
