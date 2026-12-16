@@ -184,6 +184,321 @@ Builder's own run: `python3 -m unittest tests.test_redact tests.test_captures -v
 7. Do not run `gate.sh` or the whole suite; the verifier does.
 8. Commit on your step branch; report DONE, CHECKPOINT or BLOCKED.
 
+### Steps 3d, 3e, 4 and 6 (review follow-ups, device interface, screens, detectors and evidence)
+
+Planner (Opus), 2026-12-16. Base branch `T-001` for every step; gate `sh scripts/agent/gate.sh T-001` (the verifier runs it, not the builder). No migrations in this project, so no version is reserved. Python 3.9, standard library, `unittest`; every new test is seen failing for the right reason before its code exists (the one exception is named). No step edits `tests/fakes.py` or `strata/adb.py` except 3e. No count of tests is pinned anywhere; no existing test needs a count update.
+
+**Order (who waits for whom).** Each wave's steps share no file.
+- Wave 1, all parallel: **3d-1**, **3d-2**, **3e**, **4a**, **6b**.
+- Wave 2: **4b** after 3e (uses `FakeDevice.emu`); **6a** after 3d-1 (`evidence_line(http_tags=)`) and 3e (`stream`). 4b and 6a in parallel.
+- Wave 3, parallel: **4c** after 4a (both edit `strata/cli.py`, `tests/test_cli.py`, `profiles/myetisalat/profile.json`); **6c** after 6a (imports `Detection`, `Keeper`); **6d** after 6a (imports `Detection`).
+- **4d** (Codesoul as a source) waits for the owner's decision D1 (end of this section), then runs after 4c.
+- 3d goes in wave 1, not alone: it edits only step-2/3 modules, which 4 and 6 import but never edit; the two things later steps use from it are named in Shared names, and 6a waits for them. Step 5 needs 3d, 3e, 4a, 4b; step 7 needs 4c, 6c, 6d.
+
+| Step | Creates | Edits |
+|---|---|---|
+| 3d-1 | — | `strata/redact.py`, `strata/captures.py`, `tests/test_redact.py`, `tests/test_captures.py` |
+| 3d-2 | — | `strata/device.py`, `strata/capabilities.py`, `strata/lock.py`, `strata/rules.py`, `tests/test_device.py`, `tests/test_capabilities.py`, `tests/test_lock.py`, `tests/test_rules.py`, `tests/test_journal.py` |
+| 3e | `tests/test_fakes.py` | `strata/adb.py`, `tests/fakes.py`, `tests/test_adb.py` |
+| 4a | `strata/profile.py`, `profiles/myetisalat/profile.json`, `tests/test_profile.py`, `tests/fixtures/profiles/sample/{profile.json,catalogue.json}` | `strata/cli.py`, `tests/test_cli.py` |
+| 4b | `strata/screens.py`, `strata/ready.py`, `tests/test_screens.py`, `tests/test_ready.py`, `tests/fixtures/device/written/screens/` | — |
+| 4c | `strata/build_profile.py`, `tests/test_build_profile.py`, `tests/fixtures/source/` | `strata/cli.py`, `tests/test_cli.py`, `profiles/myetisalat/profile.json` |
+| 4d | `strata/codesoul.py`, `profiles/myetisalat/codesoul.rules.yaml`, `tests/test_codesoul.py`, `tests/fixtures/codesoul/` | `strata/build_profile.py` |
+| 6a | `strata/detectors.py`, `strata/logstream.py`, `tests/test_detectors.py`, `tests/test_logstream.py`, `tests/fixtures/device/written/detectors/` | — |
+| 6b | `strata/measure.py`, `tests/test_measure.py`, `tests/fixtures/device/written/measure/` | — |
+| 6c | `strata/evidence.py`, `strata/findings.py`, `strata/manifest.py`, `tests/test_evidence.py`, `tests/test_findings.py`, `tests/test_manifest.py` | `docs/schema.md` (manifest section only) |
+| 6d | `strata/http.py`, `tests/test_http.py` | — |
+
+**Shared names (added to step 3's; later steps rely on them; a change goes here first).**
+- Profile folder `profiles/<name>/`: `profile.json`, `catalogue.json` (reviewed), `catalogue.proposed.json` (written by `strata profile build`, never read by a run), `codesoul.rules.yaml` (4d). Spec NFR-10's `profiles/myetisalat.json` becomes this folder; the lead updates that spec line.
+- Profile keys beyond step 3's: `name`; `http_tags` (list, default `list(redact.HTTP_TAGS)`); `http_patterns.failed` (optional regex with group `error`; default `http.DEFAULT_FAILED = r"^<-- HTTP FAILED: (?P<error>.+)$"`); `login_activities` (list); `blocked_screens` (list); `app_frame_prefixes` (list); `open` = `{"entry_activity": class name, "deeplink_template": "...{id}..."}`; `snapshot` (emulator snapshot name or null); `hot_battery_c` (default 40); `codesoul` = `{"rules": file name in the profile folder, "branch": name}`; `source` = `{"registry_file", "registry_pattern" (groups id, cls, optional name, extras), "endpoint_pattern" (groups method, path), "blocked_words": {"en": [], "ar": []}, "no_capture_words": []}`. `load_profile` returns a plain `dict` with defaults filled; patterns stay strings (compiled at load only to check them).
+- Catalogue entry (docs/schema.md `catalogue.json`): `id`, `name`, `open{kind, url?, activity?, extras?}` (`kind`: `app`|`deeplink`|`activity`), `expectedActivity`, `confirm` (`activity`|`marker`|`unconfirmed`), `keywords[]`, `marker{ids[], texts[]}`, `gatedBy[{flag, default}]`, `blocked{ids[], texts[]}`, `noCapture`, `source` (`codesoul`|`source-files`|`person`), `evidence` (`file:line`).
+- `redact.evidence_line(line, app_pids, package, patterns, extra_patterns=(), http_tags=HTTP_TAGS)` (3d-1).
+- Device interface (3e): `Adb.exec_out(command, timeout=30) -> bytes`; `Adb.emu(command, timeout=30) -> str` (argv `adb -s <serial> emu <command split on spaces>`); `Adb.stream(command) -> LineStream` with `lines()` (UTF-8 text lines, errors replaced), `alive()`, `stop()`; `Adb(..., popen=subprocess.Popen)`. `FakeDevice(..., binary=None, emu_answers=None, streams=None)`: `exec_out` answers from `binary` (default `b""`), `emu` from `emu_answers` (default `"OK"`), `stream` pops the next list of lines from `streams` (empty when none) and its `alive()` turns false once its lines are read; every call goes into `log` as `exec-out <cmd>`, `emu <cmd>`, `stream <cmd>`; `shell` is unchanged.
+- `strata/detectors.py` (6a): `@dataclass Detection(kind, signature, frame, stack, time, pid, detail, approximate=False)`; `kind` from docs/schema.md findings (`crash`, `native-crash`, `anr`, `process-death`, `leak`, `strictmode`, `http-error`, `http-loop`, `input-escaped`); `stack` is a list of message texts, not yet redacted; `time` the device time text of the first line (`MM-DD HH:MM:SS.mmm`).
+- Signatures (FR-F1): crash `<exception type>|<first app frame without line number>` (the root `Caused by:` type when there is one; the first frame starting with an `app_frame_prefixes` entry, else the first frame); native `<signal name>|<first frame in a library under the package's path, else frame #00, without pc>`; ANR `<component>|<Reason text with digits and parenthesised times removed>`; leak LeakCanary's `Signature:` value; HTTP error `<METHOD> <endpoint> <status or "failed">`; HTTP loop `<METHOD> <endpoint>`; process death `process-death|<activity in front>`; StrictMode `<violation class>|<first app frame>`; input escaped `input-escaped|<setting>`.
+- Replay command (6c writes it, step 7 parses it): `strata replay <F-NNNN|tN> --run <runId> [--until-first]`. Replay classes `same-input`, `same-input-env`, `best-effort`.
+- Not in these steps: sending a replay and the `replay` command (steps 5 and 7); calling the lock, logout and measurement functions from the run loop (step 5); `doctor` (step 7).
+
+**Where each review follow-up went.** 3a: emulator by `ro.boot.qemu`/`ro.hardware`, missing SDK test, profile launcher of another package or LeakCanary, `--package` outside the candidates, `min_api` default, weak assertion → 3d-2; `dark_mode` min API → manual check T3-2. 3c: R5 HTTP tags → parameter in 3d-1, profile value in 4a; R8 ANR `Reason:` and tombstone lines → 6a; R9 compile at load → 4a; escaped JSON keys, more key names, quoted values with spaces, `cookies:`, `Digest`, `[ "Basic x" ]`, `user:p@ss@host`, tighten `strata-runs/`, whitespace activity, JWT bound → 3d-1. 3b: `os.link` fallback, Windows `OpenProcess` set-up, empty-file way out, full paths, `FileNotFoundError` in `_read`, consent union, `--yes` wording, test temp folders → 3d-2; the real Windows call → manual check T3-1; `IndexError` on a pattern with no `url` group → 4a (refused at load). Written fixtures replaced by recorded ones → manual check T3-3.
+
+**Manual checks for T-003 (need a device or Windows; not tests).**
+- T3-1 Windows: `python -m unittest tests.test_lock`, then a real `DeviceLock` held by a live process is refused and one held by an ended process is taken over.
+- T3-2 Emulators API 26, 28, 29: `cmd uimode night yes` takes effect (read back with `cmd uimode night`); set `dark_mode` `min_api` to the lowest that works.
+- T3-3 Record `getprop`, `wm`, `dumpsys battery`, `pm list`, `dumpsys package`, launcher query, `dumpsys window` (keyguard), `dumpsys activity activities`, a `uiautomator dump`, a Java crash, a native crash, an ANR, a StrictMode line and a LeakCanary leak; replace every file under `tests/fixtures/device/written/` and rerun the suite.
+- T3-4 `strata profile build myetisalat --repo <MyEtisalat checkout>` gives 315 screens plus `app` (324 entries before case-insensitive duplicates); the repo's `git status` is unchanged after it.
+- T3-5 A deeplink screen confirmed by activity, one by marker (`AdminTool.CardList` on Home) and one left "opened, not confirmed" on the Xiaomi.
+- T3-6 Lock the phone mid-run: the test ends aborted "screen locked", the run waits and goes on after unlock; `screen_off_timeout` is back after the run.
+- T3-7 Emulator: logged out mid-run with a snapshot named in the profile loads it and carries on; with a snapshot of an older build the run ends interrupted.
+- T3-8 A `FLAG_SECURE` screen (`SubscribeUsingNewCardActivity`) gives a flat black raw screenshot recorded as "screenshot blocked" (item 20).
+
+#### Step 3d-1: text and capture follow-ups (3c reviews)
+
+`tests/test_redact.py` (FR-S7)
+- `test_escaped_json_keys_are_redacted` — `{\"token\":\"abc123\"}` inside a logged string: the value is gone.
+- `test_more_secret_key_names_are_redacted` — values after `secret_key=`, `privateKey:`, `pwd=`, `pass=` are replaced; `passenger=x` and `compass=y` are left alone.
+- `test_quoted_value_with_spaces_is_redacted_whole` — `password: "my long pass"`: no word of the value remains.
+- `test_cookies_header_is_redacted` — `cookies: a=1; b=2` to the end of the line.
+- `test_digest_credentials_are_redacted` — `Authorization: Digest username="u1", realm="r", nonce="n1", response="ab12"`: none of `u1`, `n1`, `ab12` remains.
+- `test_bracketed_basic_with_a_space_is_redacted` — `[ "Basic dXNl..." ]` (built by concatenation).
+- `test_user_info_with_at_sign_in_password_is_stripped` — `https://user:p@ss@host.example.test/a`: host is `host.example.test`; the formatted line holds neither `user` nor `ss@`.
+- `test_jwt_is_replaced_whole_and_only_as_a_token` — a JWT after `=`, `:` or a quote is replaced including `-`/`_` in its signature; a word that only contains `eyJ` in its middle is left alone.
+- `test_http_tags_come_from_the_caller` (R5) — `evidence_line(..., http_tags=("myhttp",))` drops a header line from tag `MyHttp`; with the default tags the same line is kept (redacted); the default stays `HTTP_TAGS`.
+
+`tests/test_captures.py` (FR-S12, FR-S13)
+- `test_whitespace_only_activity_counts_as_unknown` — `may_take("  ", None)` is false when `no_capture_screens` is non-empty.
+- `test_existing_runs_folder_is_tightened_to_owner_only` — `make_private_folder(path, root=runs)`: an existing `runs` folder at 0o755 owned by the user becomes 0o700; folders above `root` are untouched (`skipUnless(os.name == "posix")`).
+
+Own run: `python3 -m unittest tests.test_redact tests.test_captures -v`.
+
+#### Step 3d-2: device, lock and consent follow-ups (3a and 3b reviews)
+
+`tests/test_device.py` (FR-D3, FR-D4)
+- `test_emulator_is_recognised_by_boot_qemu_and_hardware` — serial `192.168.1.5:5555` with `ro.boot.qemu=1`, or `ro.hardware` `ranchu` or `goldfish`: emulator and network adb; the Xiaomi stays a USB phone.
+- `test_missing_sdk_level_is_refused` — getprop without `ro.build.version.sdk`: `Refused` naming the serial and "API level". This pins existing behaviour, so it passes at once; say so in the Log.
+- `test_profile_launcher_of_another_package_or_leakcanary_is_refused` — `find_launcher(dev, "com.etisalat", "com.other/.Main")` and `"com.etisalat/leakcanary.internal.activity.LeakLauncherActivity"`: `Refused` naming the activity and why.
+- `test_package_flag_outside_the_profile_is_refused` — `choose_package(dev, ["com.etisalat"], chosen="com.other")` with `com.other` installed: `Refused` naming the profile's packages.
+- Change `test_both_packages_installed_need_package_flag` (weak: `com.etisalat` is a substring of `com.etisalat_testing`): assert `com.etisalat` as a whole name, for example `re.search(r"\bcom\.etisalat\b(?!_)", message)`.
+
+`tests/test_capabilities.py` (FR-D5)
+- `test_stressor_without_min_api_needs_api_26` — `{"name": "x"}` on facts with `api=25` is skipped with a reason naming 26.
+
+`tests/test_lock.py` (FR-D7)
+- `test_takeover_without_hard_links_never_overwrites_a_fresh_lock` — `os.link` patched to raise `OSError`; the dead lock vanishes and another run's fresh lock appears before the taker writes: `Refused` naming the new run id; the fresh lock's content is unchanged (the fallback uses `O_EXCL`, never `os.replace`).
+- `test_windows_kernel32_is_set_up_for_last_error` — `windows_pid_alive(pid, ctypes_module)` with a fake module: `WinDLL("kernel32", use_last_error=True)`, `OpenProcess.restype` and `.argtypes` and `CloseHandle.argtypes` set, and the error read through `ctypes_module.get_last_error`; `pid_alive` on `nt` calls it.
+- `test_empty_lock_file_message_says_how_to_get_out` — names the lock file's full path and says to delete it if no run is starting.
+- `test_lock_messages_name_the_full_path` — the live-holder refusal holds `str(lock.path)` (absolute).
+- `test_lock_that_vanishes_while_being_read_is_refused` — `_create` fails and the file is gone on both reads: `Refused` saying to try again; no `FileNotFoundError` escapes `acquire`.
+
+`tests/test_rules.py` (FR-S14, FR-C5)
+- `test_consent_keys_are_merged_not_replaced` — record `["a"]`, then `["b"]`: `consent_needed(..., ["a", "b"])` is false.
+- `test_yes_refusal_speaks_to_the_person_running_strata` — names `--yes`; does not contain "product owner".
+
+Temp folders: `tests/test_journal.py`, `tests/test_lock.py`, `tests/test_rules.py` use `tempfile.TemporaryDirectory()` with `self.addCleanup(tmp.cleanup)`; no new test (reviewer check: `grep -n mkdtemp tests/` prints nothing).
+
+Own run: `python3 -m unittest tests.test_device tests.test_capabilities tests.test_lock tests.test_rules tests.test_journal -v`.
+
+#### Step 3e: device interface additions for steps 4 and 6
+
+API as in Shared names. `tests/test_adb.py` (NFR-4, NFR-5)
+- `test_exec_out_returns_raw_bytes` (FR-E1) — argv `[adb, -s, serial, exec-out, "screencap"]`, bytes unchanged.
+- `test_exec_out_timeout_becomes_device_timeout`.
+- `test_emu_sends_a_console_command` (FR-SC8) — `emu("avd snapshot load clean")` runs `[adb, -s, emulator-5554, emu, avd, snapshot, load, clean]`.
+- `test_stream_yields_utf8_lines_and_says_when_it_ended` — a fake `popen` whose stdout gives bytes with Arabic text; `lines()` gives `str` lines; `alive()` false after EOF; `stop()` terminates the process.
+
+`tests/test_fakes.py`
+- `test_fake_device_answers_bytes_emulator_commands_and_streams` — `binary`, `emu_answers`, `streams` (popped in order, `alive()` false when read), each call logged with its prefix; `shell` answers and settings as before.
+
+Own run: `python3 -m unittest tests.test_adb tests.test_fakes tests.test_journal -v`.
+
+#### Step 4a: profile file and loader, `strata screens` (FR-SC1, FR-SC6, NFR-10)
+
+API: `strata/profile.py`: `load_profile(name_or_path) -> dict` (a name is looked up in `profiles/` beside the `strata` package; a path is used as is), `load_catalogue(profile) -> list`, `search(screens, text) -> list` (id, name, keywords; case-insensitive; Arabic). Every problem raises `Refused` (exit 2) naming the file and the key. `profiles/myetisalat/profile.json`, exact values: `packages` `["com.etisalat", "com.etisalat_testing"]`; `hosts.production` `["mab.etisalat.com.eg"]`, `hosts.test` `["stg.etisalat.eg"]`, `hosts.neutral` `["api.twistmena.com"]`; `open.entry_activity` `com.etisalat.view.splash.SplashActivity`; `open.deeplink_template` `https://app.eand.com.eg/?appScreen={id}`; `app_frame_prefixes` `["com.etisalat."]`; `no_capture_screens` `["SubscribeUsingNewCardActivity", "CashRoutingFlutterActivity"]`; `login_activities` `[]` (open item below); `codesoul` `{"rules": "codesoul.rules.yaml", "branch": "Production"}`; `snapshot` null; no `source` key (4c adds it). Unlisted hosts fail closed already (unknown = production rules).
+
+`tests/test_profile.py`
+- `test_profile_loads_with_defaults` — the sample without `http_patterns`/`http_tags` gets `redact.DEFAULT_HTTP_PATTERNS` and `list(redact.HTTP_TAGS)`.
+- `test_bad_regex_is_refused_at_load` (R9) — `redact_patterns: ["(unclosed"]`: the message names the file, `redact_patterns[0]` and the `re.error` text.
+- `test_http_pattern_without_its_groups_is_refused` (R9, 3b `IndexError`) — request without `url` or `method`, response without `url` or `status`: refused naming `http_patterns.request`/`.response` and the group.
+- `test_failed_pattern_needs_an_error_group` (FR-DT7).
+- `test_http_tags_come_from_the_profile` (R5) — `["MyHttp"]` is kept; an empty list is refused.
+- `test_unknown_key_is_refused_with_the_closest_known_key` (fail closed: a misspelt `no_capure_screens` would turn a safety list off silently) — uses `difflib`.
+- `test_required_keys_are_checked` — missing `packages` or `hosts` refused.
+- `test_launcher_activity_must_belong_to_the_profile_and_not_be_leakcanary` (FR-D3).
+- `test_catalogue_entries_are_checked` (FR-SC1) — a case-insensitive duplicate id, an `open.kind` outside the three, a missing `expectedActivity` on a non-`app` screen: refused naming the entry.
+- `test_myetisalat_profile_is_valid` (NFR-10) — the shipped file loads with the values above.
+- `test_profile_by_name_or_path` — an unknown name is refused listing the available names.
+
+`tests/test_cli.py` (FR-SC6, FR-R8)
+- `test_screens_lists_and_searches_the_catalogue` — `python3 -m strata screens usage --profile tests/fixtures/profiles/sample`: exit 0, `MyUsage` listed, others not; an Arabic keyword finds it too.
+- `test_screens_json_output` — `--json` prints `{"schema": "strata/1", "screens": [...]}`.
+- `test_screens_with_a_bad_or_missing_catalogue_exits_2` — the message says how to build one (`strata profile build`).
+
+Own run: `python3 -m unittest tests.test_profile tests.test_cli -v`.
+
+#### Step 4b: open, confirm, why not; locked screen and logged out (FR-SC3 to SC5, SC7, SC8, SC11, FR-D9)
+
+Commands (the fake keys on these exact strings; written fixtures in `tests/fixtures/device/written/screens/` with a README saying they are written, not recorded, and T-003 replaces them): open deeplink `am start -W -n <package>/<entry_activity> -a android.intent.action.VIEW -d '<url>'`; open activity `am start -W -n <package>/<activity>` plus `--es <key> <value>` per string extra in catalogue order; open `app` `AppFacts.launch_command`; front activity `dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:'`; lock state `dumpsys window | grep -E 'mKeyguardShowing|isKeyguardShowing'`; UI dump through the journal: key `file:/data/local/tmp/strata-ui.xml`, read `ls /data/local/tmp/strata-ui.xml 2>/dev/null`, apply `uiautomator dump /data/local/tmp/strata-ui.xml`, restore `rm -f /data/local/tmp/strata-ui.xml`, then `cat /data/local/tmp/strata-ui.xml`; screen timeout key `settings system screen_off_timeout`, apply `settings put system screen_off_timeout 1800000`, restore `settings put system screen_off_timeout {original}`; snapshot `device.emu("avd snapshot load <name>")`, then `dumpsys package <pkg>` for `versionCode` and `lastUpdateTime`. Clock and sleep are passed in; no real sleeps.
+
+API: `strata/screens.py`: `open_screen(device, entry, package, profile, app, journal, policy, clock, sleep, timeout=10) -> Opened(state, activity, reason, launch_ms)` with `state` `confirmed`|`unconfirmed`|`not-opened`; `top_activity(device)`; `marker_seen(xml, marker)`. `strata/ready.py`: `screen_locked(device)`, `refuse_if_locked(device)`, `wait_for_unlock(device, clock, sleep, limit=60)`, `keep_screen_on(journal)`, `on_login_screen(activity, profile)`, `after_logout(device, profile, start_app, emulator) -> (outcome, reason)` with outcome `continue`|`interrupted`.
+
+`tests/test_screens.py`
+- `test_deeplink_is_sent_to_the_entry_activity_by_name` (FR-SC3) — exact command; for `com.etisalat_testing` the component is `com.etisalat_testing/com.etisalat.view.splash.SplashActivity`.
+- `test_app_screen_opens_through_the_named_launcher` (FR-SC3, FR-D3).
+- `test_screen_is_confirmed_when_the_expected_activity_is_in_front` (FR-SC4) — in front on the second read; `launch_ms` from `TotalTime`.
+- `test_shared_activity_screen_without_marker_is_opened_not_confirmed` (FR-SC4) — `unconfirmed`, no UI dump taken.
+- `test_marker_confirms_a_screen_inside_one_activity` (FR-SC4) — resource id `AdminTool.CardList` or an Arabic text in the written dump: `confirmed`; the dump went through the journal and the file is gone after `journal.restore()`.
+- `test_marker_not_seen_means_not_opened` (FR-SC4, FR-SC5) — reason says the marker was not seen.
+- `test_screen_that_does_not_open_ends_with_a_reason_not_a_finding` (FR-SC5) — Home in front after the timeout: `not-opened`, reason names expected and shown activity.
+- `test_reason_names_the_flags_that_gate_the_screen` (FR-SC11) — `gatedBy [{"flag": "Data_Advocate_Enable", "default": false}]` gives "`Data_Advocate_Enable` is false by default" beside what the app showed.
+- `test_no_ui_dump_while_a_no_capture_screen_is_in_front` (FR-S12, FR-E2) — no dump command sent; `unconfirmed` with "capture withheld".
+- `test_waiting_reads_the_device_a_bounded_number_of_times` (NFR-3) — timeout 10 s, interval 1 s: at most 11 front-activity reads.
+
+`tests/test_ready.py`
+- `test_locked_screen_is_seen` (FR-D9) — locked and unlocked fixtures.
+- `test_unreadable_lock_state_counts_as_locked` (fail closed).
+- `test_locked_before_the_run_is_refused_saying_unlock` (FR-D9).
+- `test_lock_mid_run_waits_up_to_60_seconds` (FR-D9) — unlocked at 30 s: true; never: false at 60 s.
+- `test_screen_timeout_is_raised_through_the_journal` (FR-D9, FR-S4) — entry saved before the put; restore puts the original back.
+- `test_login_screen_is_recognised_by_profile_activity_names` (FR-SC7).
+- `test_logged_out_with_a_snapshot_loads_it_and_checks_the_build` (FR-SC8) — `emu avd snapshot load clean` logged; same build: `continue`.
+- `test_snapshot_with_another_build_interrupts_the_run` (FR-SC8) — the reason says the snapshot holds a different build.
+- `test_logged_out_without_a_snapshot_marks_the_rest_not_run` (FR-SC8) — `interrupted`, reason `not run: logged out`.
+- `test_snapshot_is_never_loaded_on_a_real_phone` (FR-SC8) — no `emu` call.
+
+Own run: `python3 -m unittest tests.test_screens tests.test_ready tests.test_journal -v`.
+
+#### Step 4c: profile builder from source files, `strata profile build` (FR-SC2, FR-SC10)
+
+The app repo is opened read-only; output goes only to `profiles/<name>/catalogue.proposed.json` (a person reviews it and copies it to `catalogue.json`). Fixtures in `tests/fixtures/source/`: a made-up `DeeplinkRegistry.kt` (5 entries, one a case-insensitive duplicate, two sharing one activity), `values/strings.xml` and `values-ar/strings.xml`, a Retrofit interface. If the lead gives the MyEtisalat checkout path, add the `source` block to `profiles/myetisalat/profile.json` matching the real `DeeplinkRegistry.kt` (read-only); otherwise leave it out and say so in the Log.
+
+`tests/test_build_profile.py`
+- `test_screens_come_from_the_registry_with_source_and_evidence` (FR-SC2, SC10) — id, `expectedActivity` from `cls`, extras, name from `searchName`; `source` `source-files`; `evidence` `file:line`.
+- `test_case_insensitive_duplicates_are_kept_once` (FR-SC2) — 4 screens plus `app`; the dropped id is in the notes.
+- `test_deeplink_url_comes_from_the_profile_template` (FR-SC3).
+- `test_screen_in_a_shared_activity_is_marked_unconfirmed` (FR-SC4).
+- `test_blocked_texts_come_from_strings_in_english_and_arabic` (FR-SC10).
+- `test_no_capture_candidates_are_listed_not_applied` (FR-SC10, FR-S12) — candidates named by `no_capture_words`; the profile's `no_capture_screens` is not changed.
+- `test_endpoints_are_listed_for_http_grouping` (FR-SC10) — `@GET("v1/users/{id}")` gives `GET /v1/users/{id}`.
+- `test_without_codesoul_markers_and_flags_are_empty_and_the_note_says_so` (FR-SC12, ADR 0005).
+- `test_build_never_writes_into_the_app_repo` — the fixture copy's files and mtimes are unchanged.
+- `test_build_never_overwrites_the_reviewed_catalogue` (FR-SC10).
+
+`tests/test_cli.py`
+- `test_profile_build_writes_a_proposed_catalogue` — `python3 -m strata profile build --profile <temp copy of sample> --repo tests/fixtures/source`: exit 0, prints the file and the counts.
+
+Own run: `python3 -m unittest tests.test_build_profile tests.test_cli tests.test_profile -v`.
+
+#### Step 4d: Codesoul as the first source (FR-SC10, FR-SC12) — waits for D1
+
+Outline only; the Contract is finished once D1 is answered and Codesoul's answers are recorded as fixtures (spec item 24). Tests to come: `test_missing_codesoul_falls_back_to_source_files`, `test_rules_file_from_the_profile_is_passed_with_each_call`, `test_codesoul_runs_outside_the_app_repo_and_writes_nothing_there`, `test_answers_record_the_commit_they_describe`, `test_answer_for_another_branch_is_reported`, `test_markers_flags_strings_and_endpoints_fill_the_catalogue_with_source_codesoul`.
+
+#### Step 6a: detectors and the log stream (FR-DT1 to DT6, DT8, FR-S7 R8)
+
+Written fixtures in `tests/fixtures/device/written/detectors/` (README: written from the documented formats, T-003 replaces them): `crash.txt` (`AndroidRuntime` `FATAL EXCEPTION: main`, `Process: com.etisalat, PID: 31687`, a `Caused by:`), `native-crash.txt` (`DEBUG` lines from a `crash_dump64` pid: `*** *** ***`, `Build fingerprint`, `pid: 31687, tid: 31687, name: ...  >>> com.etisalat <<<`, `signal 11 (SIGSEGV)`, `backtrace:`, `#00 pc ...`), `anr.txt` (`ActivityManager` `ANR in com.etisalat (com.etisalat/.mvvm.presentation.screens.home.MainActivity)`, `PID:`, `Reason: Input dispatching timed out (...)`, `Load:`, CPU lines), `strictmode.txt`, `leakcanary.txt` (LeakCanary 2.x text: `Dumping heap`, `HEAP ANALYSIS RESULT`, `1 APPLICATION LEAKS`, `Signature: <hex>`; 3.0-alpha unverified, item 8). Made-up values only.
+
+API: `LogScanner(package, app_frame_prefixes).feed(line) -> [Detection]`, `.flush()`, `.heap_dumped`; `process_death(old_pids, new_pids, app_in_front, killed_by_stressor, crash_seen, time, activity)`; `escaped(setting, before, after, time)`; `LeakWait(clock, limit_s)`. `strata/logstream.py`: `LogStream(device, start_time)` (command `logcat -v threadtime -T '<time>'` through `device.stream`), `.lines()`, `.gaps`; `Keeper(package, profile)` with `.pids`, `.see_pids(pids)`, `.store(line) -> str or None`.
+
+`tests/test_detectors.py`
+- `test_java_crash_gives_type_and_first_app_frame` (FR-DT1, FR-F1).
+- `test_crash_with_caused_by_uses_the_root_cause` (FR-F1).
+- `test_crash_of_another_package_is_ignored` (FR-DT1).
+- `test_crash_without_an_app_frame_uses_the_first_frame` (FR-F1).
+- `test_native_crash_from_tombstone_lines` (FR-DT2) — another package's tombstone gives nothing.
+- `test_anr_takes_the_component_and_the_reason_line` (FR-DT3, FR-F1) — digits and times removed from the signature.
+- `test_process_death_without_a_crash_line` (FR-DT4) — none when a stressor killed it, a crash was seen, or the app was not in front.
+- `test_leak_signature_comes_from_leakcanary_and_is_approximate` (FR-DT5).
+- `test_heap_dump_is_noise_not_a_finding` (FR-M7).
+- `test_end_of_run_waits_for_a_running_leak_analysis_up_to_the_limit` (FR-DT5) — virtual clock.
+- `test_strictmode_violation` (FR-DT6).
+- `test_input_escaped_detection` (FR-DT8).
+
+`tests/test_logstream.py`
+- `test_stream_starts_from_a_device_timestamp` (5.6).
+- `test_dead_stream_restarts_from_the_last_line_and_notes_the_gap` (5.6) — no line given twice.
+- `test_app_pids_follow_start_proc_lines_and_boundary_reads` (FR-S7).
+- `test_anr_reason_and_following_lines_are_kept` (R8) — not for another package's ANR.
+- `test_tombstone_lines_are_kept_once_the_header_names_the_package` (R8) — the lines before the header are held and released; another package's are dropped.
+- `test_stored_lines_are_redacted_and_http_reduced_with_the_profiles_tags` (FR-S7) — a body line from the profile's HTTP tag is dropped.
+
+Own run: `python3 -m unittest tests.test_detectors tests.test_logstream tests.test_redact -v`.
+
+#### Step 6b: measurements at burst boundaries (FR-M1 to M4, M6, M7, NFR-3)
+
+Recorded fixtures `gfxinfo.txt`, `proc-stat.txt`, `ps-rss.txt`, `meminfo.txt`, `am-start-launch.txt`; written `tests/fixtures/device/written/measure/gfxinfo-api30.txt` (one `Janky frames` line, no legacy) with README. One shell call per boundary: `dumpsys gfxinfo <pkg>; echo ---strata---; cat /proc/<pid>/stat ...; echo ---strata---; ps -A -o PID,RSS,NAME`; test start sends `dumpsys gfxinfo <pkg> reset`. `CLK_TCK` 100 unless the caller passes another. API: `parse_gfxinfo`, `parse_proc_stat`, `parse_ps_rss`, `parse_meminfo_pss`, `parse_launch_ms`, `Meter(device, package)` with `start_test()`, `boundary(pids, events)`, `summary()` (schema `metrics`), `context(...)`, `noise(heap_dumped, temp_start_c, temp_end_c, hot_c=40)`.
+
+`tests/test_measure.py`
+- `test_gfxinfo_headline_is_the_deadline_janky_figure` (FR-M1) — 10697 total, 30 (0.28%); legacy 9117 kept beside it.
+- `test_gfxinfo_before_android_12_has_one_janky_figure` (FR-M1).
+- `test_frames_are_summed_over_process_lives_and_percentiles_come_from_the_summed_histogram` (FR-M1).
+- `test_slow_frame_causes_are_read` (FR-M1).
+- `test_frame_counters_are_reset_at_test_start` (FR-M1).
+- `test_cpu_is_summed_over_process_lives_and_marked_at_least_when_a_process_died` (FR-M2) — 8609 + 2269 ticks = 108.78 s; per 1,000 events.
+- `test_rss_peak_and_trend_from_ps` (FR-M3).
+- `test_total_pss_from_meminfo` (FR-M3).
+- `test_start_time_from_am_start` (FR-M4) — "Activity not started" gives None with a note.
+- `test_unreadable_figure_is_none_with_a_note_never_zero` (schema `metrics`).
+- `test_one_device_call_per_boundary` (NFR-3).
+- `test_nothing_is_read_between_boundaries` (AGENTS: never polled) — `summary()` alone makes no device call and starts no thread.
+- `test_context_says_numbers_compare_only_on_the_same_device_and_build` (FR-M6).
+- `test_noise_flag_for_heap_dump_or_hot_device` (FR-M7).
+
+Own run: `python3 -m unittest tests.test_measure -v`.
+
+#### Step 6c: evidence, findings, manifest (FR-E1 to E3, FR-F1 to F3, F6, FR-S12, FR-K5)
+
+Raw `screencap` (12-byte header width, height, format; 16 bytes with a colour-space field on newer Android) through `device.exec_out("screencap")`; PNG written with `zlib`/`struct` only when kept. Run folder layout: `strata-runs/<folder>/tests/<tN>/manifest.json`, `.../evidence/<F-NNNN>.png`. The UI dump is a callable passed in (4b's journaled dump, wired by step 5). Update docs/schema.md "Not settled yet" with the manifest shape below.
+
+Manifest keys (FR-F6): `schema`, `strata`, `app{package, versionName, versionCode, buildType, installTime}`, `backend{class, evidence}`, `device{model, android, widthPx, heightPx, density, rotation, fontScale, darkMode, language, navigation}`, `start{cold, snapshot, loggedIn, screen{id, confirmed}}`, `recipe` (full dict), `seed`, `bursts[{n, seed, eventsFile, injected}]`, `stressors[{order, burst, name, values, effect}]`, `recoveries[{burst, detail}]`, `ended{state, reason}`.
+
+`tests/test_evidence.py`
+- `test_screenshot_is_taken_raw_with_exec_out` (FR-E1) — never `screencap -p`.
+- `test_only_the_last_two_screenshots_are_held` (FR-E1).
+- `test_finding_evidence_is_the_last_screenshot_before_it` (FR-E1).
+- `test_passing_test_leaves_no_capture_on_disk` (FR-S12 a, DoD).
+- `test_black_screenshot_is_recorded_as_blocked` (FR-E3) — no image written.
+- `test_no_capture_screen_gives_withheld_and_captures_off_gives_off` (FR-S12 b, c).
+- `test_ui_dump_only_after_a_finding` (FR-E2) — never at a boundary.
+- `test_log_window_is_30_seconds_before_to_5_after` (FR-E1).
+- `test_stored_evidence_holds_no_http_header_or_body` (FR-S7, DoD).
+
+`tests/test_findings.py`
+- `test_findings_are_grouped_by_kind_and_signature` (FR-F1).
+- `test_finding_has_every_schema_field` (FR-F2).
+- `test_first_position_is_test_burst_event_and_a_leak_is_approximate` (FR-F2, FR-DT5).
+- `test_finding_ids_are_sequential` — `F-0001`, `F-0002`.
+- `test_stacks_are_redacted_when_stored` (FR-S7).
+- `test_replay_command_names_the_finding_and_the_run` (FR-F3).
+- `test_replay_class_and_what_differs` (FR-F3) — lists changed: `best-effort`; same lists and environment: `same-input-env`; same lists, other build or device: `same-input` with `differs`.
+
+`tests/test_manifest.py`
+- `test_manifest_holds_every_fr_f6_field` (FR-F6).
+- `test_manifest_keeps_the_full_recipe_not_its_name` (FR-F6).
+- `test_manifest_is_written_after_every_burst_atomically` (FR-K5).
+- `test_manifest_round_trips_for_replay` (FR-F3) — event-list files and stressor order read back.
+- `test_manifest_is_in_a_private_run_folder` (FR-S13, POSIX only).
+
+Own run: `python3 -m unittest tests.test_evidence tests.test_findings tests.test_manifest -v`.
+
+#### Step 6d: HTTP errors, loops and network figures (FR-DT7, FR-M5)
+
+API `strata/http.py`: `DEFAULT_FAILED`, `endpoint(method, path)`, `HttpTracker(patterns, loop_count=8, loop_seconds=10)` with `feed(line) -> [Detection]` and `stats()` (schema `metrics.http`). Fixture: recorded `http-lines-cold-start.txt`; other lines inline with `api.staging.example.test`.
+
+`tests/test_http.py`
+- `test_endpoint_is_method_and_path_with_ids_replaced` — numbers, long hex, UUIDs become `{id}`; query values dropped.
+- `test_recorded_cold_start_gives_requests_and_latency` (FR-M5) — 9 requests, 9 durations, p50 and p90.
+- `test_4xx_and_5xx_are_errors_per_endpoint` (FR-DT7).
+- `test_failed_call_is_paired_with_the_request_on_the_same_thread` (FR-DT7, spec 8.1).
+- `test_same_endpoint_more_than_8_times_in_10_seconds_is_a_loop` (FR-DT7) — 9 in 10 s: one loop; 8: none.
+- `test_lines_belong_to_a_test_by_device_time` (FR-DT7).
+- `test_latency_not_available_without_durations` (FR-M5).
+- `test_profile_patterns_are_used` (FR-DT7).
+
+Own run: `python3 -m unittest tests.test_http -v`.
+
+#### Gate and Definition of Done (each of 3d-1, 3d-2, 3e, 4a, 4b, 4c, 6a, 6b, 6c, 6d)
+- Gate (verifier): `sh scripts/agent/gate.sh T-001`; receipt `build/agent-receipt.md` GREEN.
+- [ ] Every named test written first and seen failing for the right reason (3d-2's `test_missing_sdk_level_is_refused` excepted, logged); the Log names the failure.
+- [ ] The step's tests and all earlier tests (113 plus merged steps) green.
+- [ ] Standard library only; Python 3.9 syntax; only the files in the table above changed.
+- [ ] Every device change goes through the journal (4b: UI dump file, screen timeout); nothing is read from the device during a burst (6b).
+- [ ] No real secret-shaped strings in tests (build them by concatenation); no file written into the app repo (4c).
+- [ ] Log line with who, model, test count; Handoff updated; manual checks T3-1 to T3-8 copied into `tasks/T-003-*.md` by the lead.
+
+#### Builder brief (one per step; fill in the step)
+1. Task `tasks/T-001-strata-p1.md`, step <id>; base `T-001`; no migration.
+2. Read "Shared names" and your step only; change only the files in your row of the table.
+3. Write the named tests first, run your own run command, see them fail, then write the code.
+4. Command strings, keys, signatures and the replay format are fixed here; do not rename them.
+5. Written fixtures go in your own `written/<area>/` folder with a README line; made-up values only.
+6. Virtual clock and fake device only: no real sleeps, no device, no network, no write outside temp folders.
+7. Python 3.9, standard library, `unittest`.
+8. Do not run `gate.sh` or the whole suite; the verifier does.
+9. Commit on your step branch; report DONE, CHECKPOINT or BLOCKED.
+
+#### Open: for the product owner, and data gaps
+- **D1 (owner: Codesoul is the owner's tool).** FR-SC12 says Strata reads Codesoul's JSON answers with Strata's own rules passed per call. Codesoul 0.2.0's query commands (`deeplink`, `flags`, `strings`, `endpoints`) take `--rules` but print text, with no JSON option; `codesoul mcp` speaks JSON but takes no `--rules`; `codesoul ui` serves JSON with `--rules` but is a server. Options: (a) add `--json` to Codesoul's query commands: smallest and sturdiest for Strata, work in Codesoul; (b) Strata starts `codesoul ui --rules <file> --port 0` per build and reads its JSON on 127.0.0.1: no Codesoul change, but a server per build, and its port and token must be read from its output; (c) parse the text output: no Codesoul change, breaks on any wording change and contradicts FR-SC12. Planner's lean: (a). Step 4d waits on it; nothing else does.
+- Data gap (not a decision): MyEtisalat's login activity names for `login_activities` and its OTP, card and ID screens for `no_capture_screens`; and the path of a MyEtisalat checkout for 4c's `source` block. The lead fills them in or asks the owner; until then FR-SC7 never fires on MyEtisalat.
+
 
 ## Constraints
 - AGENTS.md "What the business depends on": no app changes, never stop the plan, evidence kept small and redacted, measure at boundaries only, standard library only.
