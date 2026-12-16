@@ -1,0 +1,38 @@
+{
+  "schema": "strata/1",
+  "screens": [
+    {
+      "id": "app",
+      "name": "App",
+      "open": {"kind": "app"},
+      "confirm": "unconfirmed",
+      "keywords": ["launch"]
+    },
+    {
+      "id": "MyUsage",
+      "name": "My usage",
+      "open": {"kind": "deeplink", "url": "https://example.test/?appScreen=MyUsage"},
+      "expectedActivity": "com.example.shop.usage.UsageActivity",
+      "confirm": "activity",
+      "keywords": ["usage", "data", "استهلاك"],
+      "source": "person"
+    },
+    {
+      "id": "Home",
+      "name": "Home page",
+      "open": {"kind": "deeplink", "url": "https://example.test/?appScreen=Home"},
+      "expectedActivity": "com.example.shop.HomeActivity",
+      "confirm": "activity",
+      "keywords": ["main", "start"]
+    },
+    {
+      "id": "PayBill",
+      "name": "Pay a bill",
+      "open": {"kind": "activity", "activity": "com.example.shop.pay.BillActivity", "extras": {"mode": "bill"}},
+      "expectedActivity": "com.example.shop.pay.BillActivity",
+      "confirm": "marker",
+      "marker": {"ids": ["bill_list"], "texts": []},
+      "keywords": ["pay", "invoice"]
+    }
+  ]
+}

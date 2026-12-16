@@ -1,0 +1,17 @@
+{
+  "schema": "strata/1",
+  "name": "sample",
+  "packages": ["com.example.shop", "com.example.shop_testing"],
+  "hosts": {
+    "production": ["api.shop.example.test"],
+    "test": ["stg.shop.example.test"],
+    "neutral": ["cdn.example.test"]
+  },
+  "open": {
+    "entry_activity": "com.example.shop.splash.SplashActivity",
+    "deeplink_template": "https://example.test/?appScreen={id}"
+  },
+  "app_frame_prefixes": ["com.example.shop."],
+  "no_capture_screens": ["PinEntryActivity"],
+  "login_activities": ["com.example.shop.login.LoginActivity"]
+}
