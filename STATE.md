@@ -5,7 +5,14 @@ Where agent work stands. The lead updates this at the end of each session so a f
 - **Updated:** 2026-12-16 by Claude Code (Sonnet 5.5), lead (autopilot).
 - **Phase:** building P1, test-first. Spec closed for P1 ([docs/spec.md](docs/spec.md) draft 5); design in `design/`; device findings in [docs/device-check.md](docs/device-check.md).
 - **Current task:** T-001, wave 1 of the step 3d/3e/4/6 Contracts is in flight (list below). Steps 2 and 3 are merged into the local branch `T-001` (gate GREEN, 113 tests; guard fix merged). `T-001` is not merged into `main` and nothing is pushed: both need the owner's yes.
-- **In flight (autopilot, 2026-12-16):** step branches cut from `T-001`, builder worktrees under `.claude/worktrees/`: `T-001--s3d1`, `--s3d2`, `--s3e` (MERGED into T-001; follow-up 3e-2 for stream cleanup, 6a waits for it, see task Handoff), `--s4a`, `--s6b`. Each: builder DONE -> `verifier` (gate with base `T-001`) -> fresh `reviewer` -> merge into `T-001` only when GREEN, `merge-ready` and branch SHA = `REVIEWED_SHA`, then `sh scripts/agent/gate.sh T-001` (no --reuse). Merging two step branches conflicts only in the task file's Log and Handoff lines: keep both sides. Next waves: 4b after 3e; 6a after 3d-1 and 3e; then 4c after 4a, 6c and 6d after 6a. The order and the file table are in the task file, section "Steps 3d, 3e, 4 and 6". Copy manual checks T3-1 to T3-8 from there into `tasks/T-003-*.md` (not done yet).
+- **In flight (autopilot, 2026-12-16, T-001 wave 1; step branches cut from `T-001`, worktrees under `.claude/worktrees/`):**
+  - `T-001--s3e`: MERGED (b21cb21), gate on `T-001` GREEN, 120 tests. Follow-up 3e-2 (stream cleanup, task Handoff) is not built; **6a waits for it**.
+  - `T-001--s3d1` @ d4a14ff: gate GREEN, reviewer running.
+  - `T-001--s3d2` @ 1b304da: gate GREEN, reviewer running.
+  - `T-001--s4a` @ 146c379: DONE, verifier running.
+  - `T-001--s6b`: builder still working.
+  - Each step: builder DONE -> `verifier` (gate base `T-001`) -> fresh `reviewer` -> merge into `T-001` only when GREEN, `merge-ready` and branch SHA = `REVIEWED_SHA`, then `sh scripts/agent/gate.sh T-001` (no --reuse). Merge conflicts are only the task file's Log and Handoff lines: keep both sides. A bounced step goes back to its builder (SendMessage), max 2 rounds, then one rung up.
+  - Next: 3e-2; then 4b (after 3e), 6a (after 3d-1 and 3e-2), 4c (after 4a), 6c and 6d (after 6a). Order and file table: task file, section "Steps 3d, 3e, 4 and 6". Copy manual checks T3-1 to T3-8 from there into `tasks/T-003-*.md` (not done yet). The lead session was near 250k tokens; continue in a fresh session ("continue the autopilot").
 - **Waiting on people:** T-003 (emulator and a staging or mockup build).
 - **Open decisions for the product owner:** D1 (Codesoul has no JSON for its query commands; blocks only step 4d; options in the task file, "Open"); MyEtisalat login and OTP/card screen names and a checkout path (data gap); spec section 11 (taps on a production backend; unknown backend; input mechanism). ADRs 0002 to 0005 are Proposed.
 
