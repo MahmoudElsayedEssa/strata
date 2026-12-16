@@ -1,0 +1,6 @@
+12-16 17:08:48.101   999   999 I SystemUI: keyguard done
+12-16 17:08:49.200  4242  4242 D MainActivity: onResume
+12-16 17:08:49.350  4242  4301 I okhttp.OkHttpClient: --> GET https://stg.etisalat.eg/api/profile http/1.1
+12-16 17:08:49.900  4242  4301 I okhttp.OkHttpClient: <-- 200 https://stg.etisalat.eg/api/profile (550ms)
+12-16 17:08:50.010  4242  4301 I okhttp.OkHttpClient: --> GET https://cdn.example.test/logo.png http/1.1
+12-16 17:08:50.500   999   999 D WifiService: scan done
