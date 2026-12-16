@@ -1,0 +1,196 @@
+import unittest
+from pathlib import Path
+
+from strata import redact
+
+FIXTURES = Path(__file__).parent / "fixtures" / "device" / "xiaomi-25080RABDG-api37"
+PKG = "com.etisalat"
+PATTERNS = redact.DEFAULT_HTTP_PATTERNS
+
+
+def line(pid, tag, message, level="I"):
+    return f"12-16 17:08:48.691 {pid:5d} 23644 {level} {tag}: {message}"
+
+
+class RedactTest(unittest.TestCase):
+    def test_only_the_apps_own_lines_are_kept(self):
+        own = line(23414, "MyTag", "hello")
+        other = line(999, "MyTag", "hello")
+        self.assertTrue(redact.keep_line(own, {23414}, PKG))
+        self.assertFalse(redact.keep_line(other, {23414}, PKG))
+        self.assertFalse(redact.keep_line("not a logcat line", {23414}, PKG))
+
+    def test_system_lines_about_the_app_are_kept(self):
+        fixture = (FIXTURES / "screen-open-lines-cold-start.txt").read_text().splitlines()
+        self.assertTrue(fixture)
+        for text in fixture:
+            self.assertTrue(redact.keep_line(text, {23414}, PKG), text)
+            self.assertFalse(redact.keep_line(text.replace(PKG, "com.other.app"), {23414}, PKG))
+        anr = line(2259, "ActivityManager", f"ANR in {PKG} ({PKG}/.Main)", "E")
+        crash = line(2259, "AndroidRuntime", f"Process: {PKG}, PID: 23414", "E")
+        self.assertTrue(redact.keep_line(anr, {23414}, PKG))
+        self.assertTrue(redact.keep_line(crash, {23414}, PKG))
+        self.assertFalse(redact.keep_line(anr.replace(PKG, "com.other.app"), {23414}, PKG))
+        longer = line(2259, "ActivityManager", f"ANR in {PKG}.lite ({PKG}.lite/.Main)", "E")
+        self.assertFalse(redact.keep_line(longer, {23414}, PKG))
+        wrong_tag = line(2259, "SomethingElse", f"mentions {PKG}")
+        self.assertFalse(redact.keep_line(wrong_tag, {23414}, PKG))
+
+    def test_http_request_and_response_are_reduced(self):
+        request = line(23414, "okhttp.OkHttpClient",
+                       "--> GET https://mab.example.com:11003/rest/profile?msisdn=1&token=2 http/1.1")
+        got = redact.reduce_http(request, PATTERNS)
+        self.assertEqual(got["method"], "GET")
+        self.assertEqual(got["host"], "mab.example.com")
+        self.assertEqual(got["path"], "/rest/profile?msisdn&token")
+        self.assertIsNone(got["status"])
+        response = line(23414, "okhttp.OkHttpClient",
+                        "<-- 200 OK https://mab.example.com:11003/rest/profile?msisdn=1 (1151ms)")
+        got = redact.reduce_http(response, PATTERNS)
+        self.assertEqual(got["status"], 200)
+        self.assertEqual(got["ms"], 1151)
+        self.assertEqual(got["path"], "/rest/profile?msisdn")
+        self.assertNotIn("=1", redact.format_http(got))
+        lines = (FIXTURES / "http-lines-cold-start.txt").read_text().splitlines()
+        reduced = [redact.reduce_http(x, PATTERNS) for x in lines]
+        self.assertTrue(any(r and r["status"] == 200 and r["ms"] == 142 for r in reduced))
+        self.assertTrue(any(r and r["method"] == "POST" for r in reduced))
+
+    def test_http_headers_and_bodies_are_never_kept(self):
+        tag = "okhttp.OkHttpClient"
+        secret = "abc" + "def123"
+        for message in (
+            "Authorization: Bearer " + secret,
+            "Cookie: JSESSIONID=" + secret,
+            '{"token":"' + secret + '","balance":12}',
+            "Content-Type: application/json",
+        ):
+            self.assertIsNone(redact.reduce_http(line(23414, tag, message), PATTERNS), message)
+            self.assertIsNone(redact.evidence_line(line(23414, tag, message), {23414}, PKG, PATTERNS))
+
+    def test_evidence_line_reduces_http_and_redacts_the_rest(self):
+        tag = "okhttp.OkHttpClient"
+        got = redact.evidence_line(
+            line(23414, tag, "--> GET https://h.example.com/p?a=1 http/1.1"), {23414}, PKG, PATTERNS)
+        self.assertIn("GET", got)
+        self.assertNotIn("a=1", got)
+        got = redact.evidence_line(line(23414, "App", "token=" + "x" * 12), {23414}, PKG, PATTERNS)
+        self.assertIn("<redacted>", got)
+        self.assertIsNone(redact.evidence_line(line(1, "App", "hi"), {23414}, PKG, PATTERNS))
+
+    def test_tokens_cookies_jwts_sessions_and_phone_numbers_are_redacted(self):
+        jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0In0" + "." + "c2lnbmF0dXJl"
+        cases = {
+            "bearer": ("sent Bearer " + "q1w2e3r4t5y6u7i8", "q1w2e3r4t5y6u7i8"),
+            "token": ("access_token=" + "zzTop99secret", "zzTop99secret"),
+            "cookie": ("Set-Cookie: sid=" + "cookieval123; Path=/", "cookieval123"),
+            "jwt": ("id " + jwt + " end", jwt),
+            "session": ("JSESSIONID=" + "sess0123456789", "sess0123456789"),
+            "phone": ("user +20 " + "100 123 4567 called", "123 4567"),
+            "fcm": ("fcmToken=" + "fcmval12345", "fcmval12345"),
+            "session_token": ("sessionToken: " + "sesstok999", "sesstok999"),
+            "api_token": ("apiToken=" + "apival4567", "apival4567"),
+            "device": ("deviceToken=" + "devval7890", "devval7890"),
+            "new_password": ("newPassword=" + "pw0rdvalue", "pw0rdvalue"),
+            "csrf": ("csrftoken=" + "csrfval321", "csrfval321"),
+            "phone_local": ("msisdn 0" + "1012345678 x", "1012345678"),
+        }
+        for name, (text, secret) in cases.items():
+            out = redact.redact(text)
+            self.assertIn("<redacted>", out, name)
+            self.assertNotIn(secret, out, name)
+        self.assertEqual(redact.redact("12-16 17:08:48.691 23414 23644 I Tag: plain"),
+                         "12-16 17:08:48.691 23414 23644 I Tag: plain")
+
+    def test_ordinary_words_that_contain_a_key_word_are_left_alone(self):
+        for text in ("the tokenizer ran", "passwordless login ok", "inside=1 outside: 2",
+                     "tokenizer: fast", "secretary: Ann"):
+            self.assertEqual(redact.redact(text), text)
+
+    def test_secrets_are_redacted_on_every_line_of_a_block(self):
+        value = "blockval" + "123456"
+        for head in ("Cookie: s=", "Authorization: Bearer ", "token="):
+            out = redact.redact(f"first\n{head}{value}\nlast")
+            self.assertNotIn(value, out, head)
+            self.assertTrue(out.startswith("first\n") and out.endswith("\nlast"), out)
+        self.assertEqual(redact.redact("token:\nnext line"), "token:\nnext line")
+
+    def test_profile_patterns_are_added_to_the_built_in_ones(self):
+        text = "account ACC-" + "99887766 opened token=" + "abcdef123456"
+        out = redact.redact(text, [r"ACC-\d+"])
+        self.assertNotIn("99887766", out)
+        self.assertNotIn("abcdef123456", out)
+        self.assertIn("99887766", redact.redact(text))
+
+    def test_redaction_note_never_calls_evidence_safe(self):
+        note = redact.redaction_note().lower()
+        self.assertIn("best effort", note)
+        start = 0
+        while True:
+            at = note.find("safe to share", start)
+            if at < 0:
+                break
+            self.assertIn("not", note[max(0, at - 8):at])
+            start = at + 1
+
+    def test_authorization_headers_are_redacted_with_their_scheme(self):
+        value = "q1w2e3r4" + "t5y6"
+        for text in ("Authorization: Bearer " + value, "Authorization: Basic " + value,
+                     "token: Bearer " + value, "authorization=Bearer " + value,
+                     "{Authorization=[Bearer " + value + "]}",
+                     '"Authorization": ["Basic ' + value + '"]'):
+            out = redact.redact(text)
+            self.assertNotIn(value, out, text)
+            self.assertIn("<redacted>", out, text)
+
+    def test_whole_cookie_header_is_redacted_to_the_end_of_the_line(self):
+        for text in ("Cookie: theme=dark; session=abc; auth=xyz",
+                     "Set-Cookie: theme=dark; Path=/; auth=xyz"):
+            out = redact.redact(text)
+            for part in ("dark", "abc", "xyz"):
+                self.assertNotIn(part, out, text)
+
+    def test_more_phone_forms_are_redacted(self):
+        for text, digits in (("call 00" + "201001234567 now", "201001234567"),
+                             ("call 010-" + "1234-5678 now", "1234-5678"),
+                             ("call 010 " + "1234 5678 now", "1234 5678")):
+            out = redact.redact(text)
+            self.assertNotIn(digits, out, text)
+            self.assertIn("<redacted>", out, text)
+
+    def test_stored_http_lines_are_redacted_too(self):
+        tag = "okhttp.OkHttpClient"
+        phone = "0" + "1012345678"
+        got = redact.evidence_line(
+            line(23414, tag, f"--> GET https://h.example.com/users/{phone}/bills;jsessionid=ABC123 http/1.1"),
+            {23414}, PKG, PATTERNS)
+        self.assertNotIn(phone, got)
+        self.assertNotIn("ABC123", got)
+        got = redact.evidence_line(
+            line(23414, tag, "--> GET https://h.example.com/p http/1.1"), {23414}, PKG, PATTERNS,
+            [r"/p\b"])
+        self.assertNotIn("/p ", got + " ")
+
+    def test_a_query_part_without_a_name_is_a_value(self):
+        phone = "0" + "1012345678"
+        got = redact.reduce_http(
+            line(23414, "okhttp.OkHttpClient", f"--> GET https://h.example.com/p?{phone}&a=1 http/1.1"),
+            PATTERNS)
+        self.assertEqual(got["path"], "/p?a")
+
+    def test_user_info_in_the_url_is_never_stored(self):
+        pw = "hunter" + "2pass"
+        got = redact.reduce_http(
+            line(23414, "okhttp.OkHttpClient", f"--> GET https://user:{pw}@h.example.com/p http/1.1"),
+            PATTERNS)
+        self.assertEqual(got["host"], "h.example.com")
+        self.assertEqual(got["path"], "/p")
+        got = redact.reduce_http(
+            line(23414, "okhttp.OkHttpClient", f"--> GET https://h.example.com?next=a@b#x@y http/1.1"),
+            PATTERNS)
+        self.assertEqual(got["host"], "h.example.com")
+        self.assertEqual(got["path"], "/?next")
+
+
+if __name__ == "__main__":
+    unittest.main()

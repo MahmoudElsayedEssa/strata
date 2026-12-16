@@ -1,0 +1,121 @@
+"""Text evidence: keep little, then redact (FR-S7). Best effort, never "safe"."""
+import re
+
+REDACTED = "<redacted>"
+
+DEFAULT_HTTP_PATTERNS = {
+    "request": r"^--> (?P<method>[A-Z]+) (?P<url>https?://\S+)",
+    "response": r"^<-- (?P<status>\d{3})\b.*?(?P<url>https?://\S+?)(?: \((?P<ms>\d+)ms\))?\s*$",
+}
+
+HTTP_TAGS = ("okhttp", "httplogging", "retrofit")
+SYSTEM_TAGS = ("ActivityTaskManager", "ActivityManager", "AndroidRuntime")
+
+_LINE = re.compile(
+    r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(?P<pid>\d+)\s+\d+\s+[VDIWEF]\s+(?P<tag>\S+?)\s*:\s?(?P<msg>.*)$")
+
+_COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookie[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
+_REPLACED_WHOLE = [
+    re.compile(r"Bearer\s+[\w\-.~+/=]{6,}", re.I),
+    re.compile(r"eyJ[\w\-]{5,}\.[\w\-]{5,}\.[\w\-]*"),
+    re.compile(r"\+\d[\d \-]{8,14}\d"),
+    re.compile(r"(?<!\d)00\d{10,13}(?!\d)"),
+    re.compile(r"(?<!\d)0\d{2,3}[ -]\d{3,4}[ -]\d{4}(?!\d)"),
+    re.compile(r"(?<!\d)0\d{9,10}(?!\d)"),
+    re.compile(r"(?<!\d)(?:20)?1[0125]\d{8}(?!\d)"),
+]
+_KEY_THEN_VALUE = re.compile(
+    r"(?P<key>(?:\b\w*(?:token|api[_-]?key|password|passwd|secret|authorization|"
+    r"session[_-]?id|jsessionid)|\bsid)"
+    r"[\"']?[ \t]*[:=][ \t]*[\[(]?[\"']?(?:(?:Bearer|Basic|Token)[ \t]+)?)[^\s\"'&,;})\]]+", re.I)
+
+
+def redact(text, extra_patterns=()):
+    """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
+    out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
+    out = _KEY_THEN_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
+    for pattern in _REPLACED_WHOLE:
+        out = pattern.sub(REDACTED, out)
+    for pattern in extra_patterns or ():
+        out = re.sub(pattern, REDACTED, out)
+    return out
+
+
+def redaction_note():
+    return ("Redaction is best effort and can miss secrets. Treat this evidence as "
+            "private: it is not safe to share as it is.")
+
+
+def _parse(line):
+    return _LINE.match(line)
+
+
+def _package_in(text, package):
+    return re.search(r"(?<![\w.])" + re.escape(package) + r"(?![\w-]|\.\w)", text) is not None
+
+
+def keep_line(line, app_pids, package):
+    """Keep the app's own lines and the system's lines about the app; drop the rest."""
+    m = _parse(line)
+    if not m:
+        return False
+    if int(m.group("pid")) in {int(p) for p in app_pids}:
+        return True
+    return m.group("tag") in SYSTEM_TAGS and _package_in(m.group("msg"), package)
+
+
+def _is_http_tag(tag):
+    return any(t in tag.lower() for t in HTTP_TAGS)
+
+
+def reduce_http(line, patterns):
+    """Method, host, path (query names only), status, ms; None for anything else."""
+    m = _parse(line)
+    if not m:
+        return None
+    msg = m.group("msg")
+    request = re.search(patterns["request"], msg)
+    response = None if request else re.search(patterns["response"], msg)
+    found = request or response
+    if not found:
+        return None
+    groups = found.groupdict()
+    url = re.match(r"(?:\w+://)?(?:[^/?#@]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
+                   groups["url"])
+    if not url:
+        return None
+    path = url.group("path") or "/"
+    if url.group("query") is not None:
+        names = [p.split("=", 1)[0] for p in url.group("query").split("&") if "=" in p]
+        path += "?" + "&".join(names)
+    status = groups.get("status")
+    ms = groups.get("ms")
+    return {
+        "method": groups.get("method"),
+        "host": url.group("host"),
+        "path": path,
+        "status": int(status) if status else None,
+        "ms": int(ms) if ms else None,
+    }
+
+
+def format_http(reduced):
+    head = reduced["method"] if reduced["method"] else str(reduced["status"])
+    text = f"{head} {reduced['host']}{reduced['path']}"
+    if reduced["method"] and reduced["status"]:
+        text = f"{reduced['status']} {text}"
+    if reduced["ms"] is not None:
+        text += f" ({reduced['ms']}ms)"
+    return text
+
+
+def evidence_line(line, app_pids, package, patterns, extra_patterns=()):
+    """What may be stored for one log line: reduced HTTP, redacted text, or None."""
+    if not keep_line(line, app_pids, package):
+        return None
+    reduced = reduce_http(line, patterns)
+    if reduced:
+        return redact(format_http(reduced), extra_patterns)
+    if _is_http_tag(_parse(line).group("tag")):
+        return None
+    return redact(line, extra_patterns)
