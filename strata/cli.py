@@ -213,6 +213,9 @@ def run_profile_build(args):
 _failures = []  # write errors that were not a closed pipe: `main` reports the first (exit 3)
 
 
+_NULL = []  # the one stream that replaces a stdout or stderr that has no file descriptor to redirect
+
+
 def _silence(stream_name):
     """The reader of this stream went away or it cannot be written: send what is left to the null device, quietly,
     so that nothing fails again at the interpreter's exit (exit 120)."""
@@ -225,7 +228,9 @@ def _silence(stream_name):
             os.close(null)
     except (OSError, ValueError, AttributeError):  # no real file behind it (a test, an embedded caller)
         try:
-            setattr(sys, stream_name, open(os.devnull, "w"))
+            if not _NULL:
+                _NULL.append(open(os.devnull, "w"))
+            setattr(sys, stream_name, _NULL[0])
         except OSError:
             pass
 
@@ -237,7 +242,7 @@ def _close_stdout():
 def _say(text=""):
     try:
         print(text)
-    except BrokenPipeError:
+    except (BrokenPipeError, ValueError):  # a reader that is gone, or a stream that is closed
         _close_stdout()
     except OSError as error:  # disk full, file too large: the output is lost, which `main` reports (exit 3)
         _failures.append(error)
@@ -683,7 +688,10 @@ def main(argv):
     if failure is not None:  # exit 3 (Strata could not do its job), whatever the command meant to say
         _close_stdout()
         _err(f"strata: the output could not be written: {type(failure).__name__}")
-        return 3
+        # FR-R8: the highest of 4, 2, 3, 1, 0 wins; what the output was to say is lost, but 4 and 2 must stay
+        # visible (the device was not put back; nothing ran). An argparse usage error is a SystemExit with code 2.
+        wanted = stop.code if stop is not None else code
+        return wanted if wanted in (4, 2) else 3
     if stop is not None:
         raise stop
     return code

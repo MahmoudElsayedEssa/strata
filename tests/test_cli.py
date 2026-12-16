@@ -1003,6 +1003,68 @@ class CommandLineTest(unittest.TestCase):
                 self.assertIsNone(command)
                 self.assertIn(folder, note)
 
+    def test_a_failed_write_keeps_the_exit_code_when_it_is_4_or_2(self):
+        class FullDisk:
+            encoding = "utf-8"
+
+            def write(self, text):
+                raise OSError(28, "No space left on device")
+
+            def flush(self):
+                raise OSError(28, "No space left on device")
+
+        run = self.patch("strata.runner.run")
+        wait = self.patch("strata.control.wait")
+        cases = [(["run", "--screen", "A", "--recipe", "taps", "--json"], 4, 4), (["status", "x", "--json"], 2, 2),
+                 (["run", "--screen", "A", "--recipe", "taps"], 3, 3), (["run", "--screen", "A", "--recipe", "taps"], 1, 3),
+                 (["wait", "run-1", "--json"], 4, 4), (["wait", "run-1", "--json"], 1, 3), (["wait", "run-1", "--json"], 0, 3),
+                 (["bogus", "--json"], None, 2)]
+        for argv, code, wanted in cases:
+            with self.subTest(argv=argv, code=code):
+                run.return_value = runner.Outcome(code, "run-1", None)
+                wait.return_value = {"status": "completed", "exitCode": code}
+                self.patch("strata.control.status", side_effect=Refused("no such run"))
+                err = io.StringIO()
+                with contextlib.redirect_stdout(FullDisk()), contextlib.redirect_stderr(err):
+                    self.assertEqual(cli.main(argv), wanted)
+                self.assertEqual(err.getvalue(), "strata: the output could not be written: OSError\n")  # one line
+
+    def test_a_refusal_under_a_file_size_limit_is_still_exit_2(self):
+        if os.name == "nt":
+            self.skipTest("RLIMIT_FSIZE is a POSIX limit")
+        import resource
+
+        def no_file_may_grow():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        for argv in (["wait", "nope", "--json", "--runs", str(self.tmp / "none")], ["bogus", "--json"],
+                     ["wait", "nope", "--runs", str(self.tmp / "none")]):
+            with self.subTest(argv=argv):
+                with open(self.tmp / "out.txt", "wb") as sink:
+                    done = subprocess.run([sys.executable, "-m", "strata", *argv], cwd=ROOT, stdout=sink,
+                                          stderr=subprocess.PIPE, preexec_fn=no_file_may_grow, timeout=30)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertNotIn(b"Exception ignored", done.stderr)
+
+    def test_a_closed_standard_output_stream_is_like_a_closed_pipe(self):
+        closed = io.StringIO()
+        closed.close()
+        err = io.StringIO()
+        with mock.patch.object(sys, "stdout", closed), contextlib.redirect_stderr(err):
+            cli._say("x")  # must not raise
+        self.assertEqual(err.getvalue(), "")
+        with mock.patch.object(sys, "stdout", closed), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["recipes"]), 0)
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_the_null_stream_that_replaces_stdout_is_opened_once(self):
+        seen = []
+        for _ in range(2):
+            with mock.patch.object(sys, "stdout", types.SimpleNamespace()):  # no file descriptor behind it
+                cli._close_stdout()
+                seen.append(sys.stdout)
+        self.assertIs(seen[0], seen[1])
+
     def test_a_closed_pipe_is_quiet_and_a_plain_error_is_exit_3(self):
         class Closed:
             encoding = "utf-8"
