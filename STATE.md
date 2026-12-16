@@ -8,9 +8,9 @@ Where agent work stands. The lead updates this at the end of each session so a f
 - **In flight (autopilot, 2026-12-16, T-001 wave 1; step branches cut from `T-001`, worktrees under `.claude/worktrees/`):**
   - `T-001--s3e`: MERGED (b21cb21), gate on `T-001` GREEN, 120 tests. Follow-up 3e-2 (stream cleanup, task Handoff) is not built; **6a waits for it**.
   - `T-001--s3d1` @ d4a14ff: gate GREEN, reviewer running.
-  - `T-001--s3d2` @ 1b304da: gate GREEN, reviewer running.
-  - `T-001--s4a` @ 146c379: DONE, verifier running.
-  - `T-001--s6b`: builder still working.
+  - `T-001--s3d2`: MERGED (3aa3994), gate on `T-001` GREEN, 132 tests. Small leftovers in the task Handoff ("Step 3d-2 review left").
+  - `T-001--s4a` @ 146c379: gate GREEN, reviewer running.
+  - `T-001--s6b` @ 3774fa7: DONE, verifier running.
   - Each step: builder DONE -> `verifier` (gate base `T-001`) -> fresh `reviewer` -> merge into `T-001` only when GREEN, `merge-ready` and branch SHA = `REVIEWED_SHA`, then `sh scripts/agent/gate.sh T-001` (no --reuse). Merge conflicts are only the task file's Log and Handoff lines: keep both sides. A bounced step goes back to its builder (SendMessage), max 2 rounds, then one rung up.
   - Next: 3e-2; then 4b (after 3e), 6a (after 3d-1 and 3e-2), 4c (after 4a), 6c and 6d (after 6a). Order and file table: task file, section "Steps 3d, 3e, 4 and 6". Copy manual checks T3-1 to T3-8 from there into `tasks/T-003-*.md` (not done yet). The lead session was near 250k tokens; continue in a fresh session ("continue the autopilot").
 - **Waiting on people:** T-003 (emulator and a staging or mockup build).
