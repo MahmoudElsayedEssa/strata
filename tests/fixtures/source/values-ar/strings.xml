@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">المتجر</string>
+    <string name="pay_now">ادفع الآن</string>
+    <string name="confirm_order">تأكيد الطلب</string>
+    <string name="menu_logout">تسجيل الخروج</string>
+    <string name="otp_hint">أدخل رمز التحقق</string>
+    <string name="usage_title">استهلاكي</string>
+</resources>

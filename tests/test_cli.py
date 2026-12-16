@@ -80,6 +80,35 @@ class CliTest(unittest.TestCase):
                 stuck.reconfigure = lambda **kwargs: (_ for _ in ()).throw(error("no"))
                 with mock.patch.object(sys, "stdout", stuck), mock.patch.object(sys, "stderr", stuck):
                     cli._utf8_output()
+    def test_profile_build_writes_a_proposed_catalogue(self):
+        from tests.test_build_profile import SOURCE_BLOCK
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name) / "sample"
+        shutil.copytree(SAMPLE, folder)
+        data = json.loads((folder / "profile.json").read_text(encoding="utf-8"))
+        data["source"] = SOURCE_BLOCK
+        (folder / "profile.json").write_text(json.dumps(data), encoding="utf-8")
+        reviewed = (folder / "catalogue.json").read_bytes()
+        done = strata("profile", "build", "--profile", str(folder), "--repo", str(ROOT / "tests" / "fixtures" / "source"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        proposed = folder / "catalogue.proposed.json"
+        self.assertIn(str(proposed), done.stdout)
+        self.assertIn("5 screens", done.stdout)
+        self.assertIn("2 endpoints", done.stdout)
+        self.assertEqual([s["id"] for s in json.loads(proposed.read_text(encoding="utf-8"))["screens"]][:2],
+                         ["app", "MyUsage"])
+        self.assertEqual((folder / "catalogue.json").read_bytes(), reviewed)
+
+    def test_profile_build_refusals_exit_2(self):
+        done = strata("profile", "build", "--profile", str(SAMPLE), "--repo", str(ROOT / "tests" / "fixtures" / "source"))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("source.registry_file", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertFalse((SAMPLE / "catalogue.proposed.json").exists())
+        missing = strata("profile", "build", "--profile", str(SAMPLE), "--repo", str(ROOT / "no-such-folder"))
+        self.assertEqual(missing.returncode, 2)
+        self.assertNotIn("Traceback", missing.stderr)
 
 
 if __name__ == "__main__":
