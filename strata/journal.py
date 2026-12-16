@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional
 
-from strata.errors import Refused
+from strata.errors import NotRestored, Refused
 
 STOP_MONKEY = "pkill -f com.android.commands.monkey"
 
@@ -75,7 +75,7 @@ class Journal:
         self.entries = self.load()
 
     def load(self) -> List[Entry]:
-        entries = self._read(self.file)
+        entries = self._read(self.file, own=True)
         if self.old_file != self.file:
             # Both files can exist (an older build wrote the old name after a newer one wrote the
             # new): merge, new entries first, old ones whose key is not there yet.
@@ -83,22 +83,38 @@ class Journal:
             entries += [e for e in self._read(self.old_file) if e.key not in known]
         return entries
 
-    def _read(self, source: Path) -> List[Entry]:
-        if not self._exists(source):
+    def _read(self, source: Path, own: bool = False) -> List[Entry]:
+        if not self._exists(source, own):
             return []
         try:
-            return [Entry(**e) for e in json.loads(source.read_text(encoding="utf-8"))["entries"]]
-        except (ValueError, KeyError, TypeError, OSError) as error:  # ValueError covers bad JSON and bad bytes
+            entries = json.loads(source.read_text(encoding="utf-8"))["entries"]
+            if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+                raise TypeError("entries is not a list of objects")
+            for e in entries:
+                if not all(isinstance(e[name], str) for name in ("key", "read", "restore", "original")):
+                    raise TypeError("an entry field is not text")
+            return [Entry(**e) for e in entries]
+        except (ValueError, KeyError, TypeError, OSError, RecursionError) as error:  # ValueError covers bad JSON and bad bytes
             raise Refused("The journal file %s cannot be read (%s: %s). It may hold changes still to be put back "
                           "on the device: fix the file or move it away, then try again. Strata does not delete it."
                           % (source, type(error).__name__, error)) from error
 
     @staticmethod
-    def _exists(path: Path) -> bool:
+    def _exists(path: Path, own: bool = False) -> bool:
+        if not own:
+            try:  # an old raw serial is not always a valid file name (Windows): then there is no such file
+                return path.exists()
+            except (OSError, ValueError):
+                return False
         try:
-            return path.exists()
-        except OSError:  # a raw serial is not always a valid file name (Windows)
+            os.stat(path)  # not `Path.exists`: that swallows other errors on newer Pythons
+            return True
+        except (FileNotFoundError, NotADirectoryError):
             return False
+        except OSError as error:
+            raise Refused("The journal file %s cannot be checked (%s: %s). It may hold changes still to be put back "
+                          "on the device: check the folder and the file, then try again."
+                          % (path, type(error).__name__, error)) from error
 
     def _drop_old(self):
         if self.old_file != self.file:
@@ -167,13 +183,39 @@ class Journal:
 
     def restore(self) -> List[Problem]:
         self.device.shell(STOP_MONKEY)
-        problems, kept = [], []
-        for entry in reversed(self.entries):
-            self.device.shell(entry.restore.replace("{original}", entry.original))
-            actual = self.device.shell(entry.read)
-            if actual != entry.original:
-                problems.append(Problem(entry.key, entry.original, actual))
-                kept.insert(0, entry)
-        self.entries = kept
-        self.save()
+        problems, failed = [], None
+        try:
+            for entry in reversed(list(self.entries)):
+                self.device.shell(entry.restore.replace("{original}", entry.original))
+                actual = self.device.shell(entry.read)
+                if actual != entry.original:
+                    problems.append(Problem(entry.key, entry.original, actual))
+                else:
+                    # Saved after each entry: a timeout later on leaves only the entries not yet put back.
+                    self.entries = [e for e in self.entries if e is not entry]
+                    try:
+                        self.save()
+                    except OSError as error:  # the other entries still go back; the file is tried again below
+                        failed = error
+        except BaseException:
+            if failed is not None:  # the file must match memory on the way out; never mask what is raised
+                try:
+                    self.save()
+                except OSError:
+                    pass
+            raise
+        if failed is not None:
+            try:
+                self.save()
+                failed = None
+            except OSError as error:
+                failed = error
+        if failed is not None:
+            saved = "the journal file could not be saved: %s (%s: %s)" % (self.file, type(failed).__name__, failed)
+            if problems:
+                raise NotRestored("Changes are still on the device and could not be put back; not put back: %s; %s. "
+                                  "Run `strata restore` when the folder can be written."
+                                  % (", ".join(p.key for p in problems), saved)) from failed
+            raise Refused("The device was put back, but %s. The file may still list changes that are already "
+                          "undone; running `strata restore` again is harmless." % saved) from failed
         return problems

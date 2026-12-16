@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata.errors import Refused
+from strata.errors import NotRestored, Refused
 from strata.journal import Journal, file_name
 from tests.fakes import FakeDevice
 
@@ -336,6 +336,158 @@ class JournalTest(unittest.TestCase):
         self.change(self.journal(), "font", FONT)  # another run writes
         journal.reload()
         self.assertEqual([e.key for e in journal.pending()], ["font"])
+
+    def test_entry_fields_of_the_wrong_type_are_refused_naming_the_file(self):
+        path = self.folder / "phone-1.json"
+        good = {"key": "font", "read": "r", "restore": "s", "original": "1.0"}
+        for field, value in (("read", 1), ("restore", None), ("key", []), ("original", {})):
+            with self.subTest(field):
+                path.write_text(json.dumps({"entries": [dict(good, **{field: value})]}), encoding="utf-8")
+                with self.assertRaises(Refused) as caught:
+                    self.journal()
+                self.assertIn(str(path), str(caught.exception))
+                self.assertTrue(path.exists())
+
+    def test_a_very_deep_journal_is_refused(self):
+        path = self.folder / "phone-1.json"
+        path.write_text('{"entries": ' + "[" * 100000 + "]" * 100000 + "}", encoding="utf-8")
+        with self.assertRaises(Refused) as caught:
+            self.journal()
+        self.assertIn(str(path), str(caught.exception))
+
+    def test_a_journal_that_cannot_be_checked_is_refused_not_empty(self):
+        path = self.folder / "phone-1.json"
+        real = os.stat
+
+        def stat(target, *args, **options):
+            if str(target) == str(path):
+                raise PermissionError(13, "Permission denied")
+            return real(target, *args, **options)
+
+        with mock.patch("os.stat", stat):
+            with self.assertRaises(Refused) as caught:
+                self.journal()
+        self.assertIn(str(path), str(caught.exception))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "folder modes are not enforced on Windows or for root")
+    def test_a_journal_folder_that_cannot_be_entered_is_refused_not_empty(self):
+        self.change(self.journal(), "font", FONT)
+        os.chmod(self.folder, 0)
+        self.addCleanup(os.chmod, self.folder, 0o700)
+        with self.assertRaises(Refused) as caught:
+            self.journal()
+        self.assertIn(str(self.folder / "phone-1.json"), str(caught.exception))
+
+    def test_an_old_raw_serial_file_that_cannot_be_checked_counts_as_no_file(self):
+        serial = "10.0.0.2:5555"
+        journal = self.journal(serial)
+        old, real = journal.old_file, Path.exists
+
+        def exists(this, *args, **options):
+            if this == old:
+                raise PermissionError(13, "Permission denied")
+            return real(this, *args, **options)
+
+        with mock.patch.object(Path, "exists", exists):
+            self.assertEqual(self.journal(serial).pending(), [])
+
+    def test_entries_that_are_not_a_list_of_objects_are_refused_naming_the_file(self):
+        path = self.folder / "phone-1.json"
+        for text in ('{"entries": {}}', '{"entries": ""}', '{"entries": ["x"]}', '{"entries": [1]}'):
+            with self.subTest(text):
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(Refused) as caught:
+                    self.journal()
+                self.assertIn(str(path), str(caught.exception))
+
+    def test_a_save_that_fails_after_one_entry_does_not_stop_the_others_going_back(self):
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        real, calls = journal.save, []
+
+        def save():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            real()
+
+        journal.save = save
+        self.assertEqual(journal.restore(), [])
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual(self.device.settings["global wifi_on"], "1")
+        self.assertEqual(self.journal().pending(), [])
+
+    def test_a_save_that_keeps_failing_after_restore_is_refused_naming_the_file(self):
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        journal.save = mock.Mock(side_effect=OSError("disk full"))
+        with self.assertRaises(Refused) as caught:
+            journal.restore()
+        self.assertIn(str(journal.file), str(caught.exception))
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual([e.key for e in self.journal().pending()], ["font"])  # a later restore is harmless
+
+    def test_a_failed_save_with_an_entry_that_stayed_changed_is_not_restored_naming_it(self):
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        self.device.refuse.add("global wifi_on")  # wifi is restored first and does not go back
+        journal.save = mock.Mock(side_effect=OSError("disk full"))
+        with self.assertRaises(NotRestored) as caught:
+            journal.restore()
+        self.assertEqual(caught.exception.exit_code, 4)
+        text = str(caught.exception)
+        self.assertIn("not put back: wifi", text)
+        self.assertNotIn("font", text)
+        self.assertIn(str(journal.file), text)
+        self.assertNotIn("was put back", text)
+
+    def test_a_timeout_after_a_failed_save_still_leaves_the_file_matching_what_is_left(self):
+        from strata.adb import DeviceTimeout
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        real, calls = journal.save, []
+
+        def save():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            real()
+
+        journal.save = save
+        # wifi goes back first (its save fails), then the font command times out.
+        self.device.on("settings put system font_scale 1.0",
+                       lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(DeviceTimeout):
+            journal.restore()
+        self.assertEqual([e.key for e in self.journal().pending()], ["font"])
+
+    def test_a_timeout_is_not_masked_when_the_retry_save_fails_too(self):
+        from strata.adb import DeviceTimeout
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        journal.save = mock.Mock(side_effect=OSError("disk full"))
+        self.device.on("settings put system font_scale 1.0",
+                       lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(DeviceTimeout):
+            journal.restore()
+
+    def test_a_timeout_on_the_second_restore_keeps_only_that_entry(self):
+        from strata.adb import DeviceTimeout
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        # Restore goes last entry first: wifi goes back, then the font command times out.
+        self.device.on("settings put system font_scale 1.0",
+                       lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(DeviceTimeout):
+            journal.restore()
+        self.assertEqual([e.key for e in self.journal().pending()], ["font"])
+        self.assertEqual(self.device.settings["global wifi_on"], "1")
 
 
 if __name__ == "__main__":
