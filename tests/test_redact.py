@@ -388,6 +388,26 @@ class RedactTest(unittest.TestCase):
                 self.assertNotIn("x.log", got)
                 self.assertIn("<path>", got)
 
+    def test_a_secret_key_whose_value_is_a_path_with_spaces_is_redacted_whole(self):
+        """FR-S7: the value of a secret key is redacted to the end of the path, not to its first space."""
+        for text, want in (
+                ("token: /sdcard/Download/Ahmed Salem CV.pdf", "token: <redacted>"),
+                ("pwd: /data/user/0/com.x/files/Ahmed Salem", "pwd: <redacted>"),
+                ("token=/sdcard/a b.pdf: open failed: ENOENT", "token=<redacted>: open failed: ENOENT"),
+                ("token: /sdcard/a b.pdf password: hunter22", "token: <redacted> password: <redacted>")):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                self.assertEqual(got, want)
+                for leaked in ("Salem", "CV", "a b", "hunter22"):
+                    self.assertNotIn(leaked, got)
+
+    def test_a_secret_key_with_a_plain_value_is_unchanged(self):
+        self.assertEqual(redact.redact("token=abc123def more"), "token=<redacted> more")
+
+    def test_extra_patterns_run_before_the_path_mask(self):
+        got = redact.redact("open /sdcard/x.pdf", extra_patterns=[r"/sdcard/x"])
+        self.assertEqual(got, "open <redacted>.pdf")
+
     def test_a_masked_path_ends_at_a_tab_or_a_carriage_return(self):
         self.assertEqual(redact.redact("open /sdcard/a b.txt\tmore"), "open /sdcard/<path>\tmore")
         self.assertEqual(redact.redact("open /sdcard/a b.txt\r\nnext"), "open /sdcard/<path>\r\nnext")

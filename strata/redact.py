@@ -25,10 +25,11 @@ _LINE = re.compile(
 # from older runs once. `/system/...` and `/data/app/...` have no personal data and native frames need
 # them, so they are left alone. The mask runs after the secret passes, so it cannot hide a `key: value`.
 PATH_MASK = "<path>"
-_APP_PATH = re.compile(
-    r"(?<![\w.~-])(?P<root>/data/user/[0-9]+/[\w.]+/|/data/data/[\w.]+/|/data/user_de/[0-9]+/[\w.]+/|"
-    r"/storage/emulated/[0-9]+/|/storage/self/primary/|/storage/[0-9A-F]{4}-[0-9A-F]{4}/|"
-    r"/data/media/[0-9]+/|/mnt/sdcard/|/sdcard/)(?:(?!: | \()[^\"',\n\r\t])+")
+_PATH_ROOT = (r"/data/user/[0-9]+/[\w.]+/|/data/data/[\w.]+/|/data/user_de/[0-9]+/[\w.]+/|"
+              r"/storage/emulated/[0-9]+/|/storage/self/primary/|/storage/[0-9A-F]{4}-[0-9A-F]{4}/|"
+              r"/data/media/[0-9]+/|/mnt/sdcard/|/sdcard/")
+_PATH_REST = r"(?:(?!: | \()[^\"',\n\r\t])+"
+_APP_PATH = re.compile(r"(?<![\w.~-])(?P<root>" + _PATH_ROOT + r")" + _PATH_REST)
 _COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
 _DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
 _REPLACED_WHOLE = [
@@ -55,9 +56,13 @@ _QUOTED_VALUES = [
     # that is not itself preceded by a backslash
     re.compile(r"(?P<key>" + _KEY_SEP + r"\\[\"'])(?:.*?(?=(?<!\\)\\[\"'])|.*$)", re.I | re.M),
 ]
+# a secret key whose value is a device path: redacted to the end of the path (a name may hold spaces),
+# not to its first space, which `_KEY_THEN_VALUE` would do. `_KEY_THEN_VALUE` leaves an existing
+# `<redacted>` alone, so a colon that follows it (`token=<redacted>: open failed`) is not eaten.
+_KEY_THEN_PATH = re.compile(r"(?P<key>" + _KEY_SEP + r")(?:" + _PATH_ROOT + r")" + _PATH_REST, re.I)
 _KEY_THEN_VALUE = re.compile(
     r"(?P<key>" + _KEY_SEP + r"[\[(]?[ \t]*(?:\\?[\"'])?(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)"
-    r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))+", re.I)
+    r"(?!<redacted>(?!\w))(?:[^\s\"'&,;})\]\\]|\\(?![\"']))+", re.I)
 
 
 def _mask_path(match):
@@ -67,12 +72,31 @@ def _mask_path(match):
     return match.group("root") + PATH_MASK + tail
 
 
+def _redact_key_path(match):
+    """`key` and the redacted path; a colon, space or dot that ends the sentence stays outside, as in
+    `_mask_path`. A secret key's name that the path ran into (`... a b.pdf password: x`) stays too, so the
+    next pass redacts its value."""
+    text = match.group(0)
+    start = len(match.group("key"))
+    rest = text[start:]
+    own = re.search(r"[ \t](?:" + _KEY_NAME + r")(?:\\?[\"'])?$", rest, re.I)
+    if own:
+        return match.group("key") + REDACTED + rest[own.start():]
+    tail = rest[len(rest.rstrip(": .")):]
+    return match.group("key") + REDACTED + tail
+
+
 def redact(text, extra_patterns=()):
-    """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
+    """Replace secret-looking parts with <redacted>. The profile's patterns are added.
+
+    The order: cookie and digest, quoted values, a secret key's path value, key and value, whole tokens,
+    the profile's `extra_patterns`, then the path mask. So a profile pattern sees the path as logged, never
+    `<path>`."""
     out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
     out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
     for quoted in _QUOTED_VALUES:
         out = quoted.sub(lambda m: m.group("key") + REDACTED, out)
+    out = _KEY_THEN_PATH.sub(_redact_key_path, out)
     out = _KEY_THEN_VALUE.sub(lambda m: m.group("key") + REDACTED, out)
     for pattern in _REPLACED_WHOLE:
         out = pattern.sub(REDACTED, out)
