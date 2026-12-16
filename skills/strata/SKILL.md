@@ -1,0 +1,94 @@
+---
+name: strata
+description: Stress-test an Android app on one connected emulator or phone with Strata, which keeps going when the app breaks and reports what broke (crashes, ANRs, leaks, process death) with stacks, screenshots and a replay command. Use it when asked to find crashes or instability in a debuggable Android build, to re-check a fix, or to read the findings of an earlier run.
+---
+
+# Strata: stress-test an Android app from the command line
+
+Strata drives one connected device with the device's own tools (`adb`, Monkey, system settings) and changes nothing in the app. It runs tests (a screen plus a recipe), keeps going when the app crashes, and writes a report with findings. Debuggable builds only.
+
+## When to use it
+
+- You were asked to find crashes, ANRs, leaks or state-loss bugs in an Android app, or to check that a fix holds.
+- A run already exists in `strata-runs/` and you need its findings, stacks or a replay.
+- Do not use it on a release build, on a device holding real data you cannot lose, or for a task that is not about the app's stability.
+
+## Rules that are not yours to change
+
+- Never pass `--allow-production-backend`, and never pass `--yes` on a real phone, without the product owner's yes in this conversation; ask the person first, and stop if they have not answered.
+- On a production or unknown backend Strata never taps: only no-tap recipes (such as `sweep`) may run there, and `--allow-production-backend` only says the person knows where they are. A recipe with taps is refused with or without it.
+- Do not invent flags. If a flag is not in `strata <command> --help`, it does not exist.
+- Evidence is never safe to share. Redaction of logs and stacks is best effort, and screenshots and UI dumps cannot be redacted: they can show a logged-in account. Run folders are private and git-ignored; keep them so. `strata report <run> --shareable` writes a copy with no captures and no raw log lines, and a person still decides whether to send it.
+- `--no-captures` turns screenshots off for a run (use it near an OTP, payment or card screen).
+- Strata never prompts when `--json` or `--yes` is given or the input is not a terminal: a missing acknowledgement is an error that names the flag (exit code 2). Do not add the flag to make the error go away; ask the product owner.
+
+## Commands
+
+Every command takes `--json` and then prints only JSON: one object (with `"schema": "strata/1"`) for queries, one event per line for `run` and `replay`. Commands that read runs take `--runs <folder>` (default `strata-runs`); a run is named by its id, its folder name or `latest`.
+
+| Command | What it does |
+|---|---|
+| `strata doctor` | Checks the device, the app and the backend; `--launch` starts the app to read its backend (it changes the device). Exit 0 when ready, 2 when not. |
+| `strata devices` | Lists connected devices. |
+| `strata screens [text]` | Lists and searches the profile's screens (`--profile`). |
+| `strata profile build --repo <folder>` | Proposes a screen catalogue from the app's source files (read only). |
+| `strata recipes` | Lists the recipes and whether each uses taps. |
+| `strata run` | Runs tests: `--screen <id>` and `--recipe <name>` (each can repeat to make a grid), or `--plan <file>`; also `--events`, `--seed`, `--max-minutes`, `--skip-refused`, `--no-captures`, `--dry-run`, `--detach`, `--profile`, `--device`, `--package`. |
+| `strata status <run>` | Says how a run is; reads files only. |
+| `strata wait <run>` | Waits for a run to end and exits with its exit code; `--timeout <seconds>`. |
+| `strata stop <run>` | Asks a run to stop: once finishes the test and stops, twice stops at once. |
+| `strata findings <run>` | Lists findings with stacks, evidence paths and replay commands; `--kind crash` narrows it. |
+| `strata replay <F-0003 or t2> --run <run>` | Sends one recorded finding or test again; `--until-first`, `--detach`. |
+| `strata report <run>` | Rebuilds the HTML report; `--shareable` for the copy without captures. |
+| `strata history` | Lists runs; `--findings` lists findings across runs as `new`, `seen`, `quiet` or `uncovered`. |
+| `strata restore` | Puts back what a run left changed on the device (also `--device`). |
+| `strata schema` | Prints the data schema `strata/1`. |
+| `strata ui` | Starts the web page for a person (`--port`, `--no-browser`). |
+
+## The agent flow
+
+Never hold a command open for a long plan: start it detached, then wait in short turns.
+
+```
+strata doctor --json
+strata run --dry-run --json --screen <id> --recipe taps
+strata run --detach --json --screen <id> --recipe taps --events 500
+strata wait <run> --timeout 600 --json
+strata findings <run> --json
+strata replay <F-0003> --run <run> --until-first --json
+```
+
+1. `strata doctor --json`: stop on exit 2 and read the failed checks, each has a fix. Check `backend.class` before anything else: `test`, `production` or `unknown`.
+2. `strata run --dry-run --json ...` shows what would run, what the backend refuses and a time estimate. Nothing is sent to the device.
+3. `strata run --detach --json ...` prints one object at once, `{"runId": "...", "folder": "...", "pid": 1234}`, with no `type` and no `schema` key. Keep `runId`; the run goes on if your terminal closes. Without `--detach`, `--json` prints one event per line (`run-started`, `test-started`, `stressor`, `burst`, `finding`, `recovery`, `test-ended`, `strata-error`, `run-ended`).
+4. `strata wait <run> --timeout 600 --json` exits with the run's exit code when it ends. On a timeout it exits 3 with `"waited": "timeout"` and `"status": "running"`: the run is still going, so ask again. Read `status`, not only the exit code. `strata status <run> --json` answers at once.
+5. `strata findings <run> --json` prints `{"schema", "runId", "findings": [...]}`. Each finding has `id`, `kind`, `signature`, `frame` (the first app frame, so you know where to look), `stack`, `count`, `tests`, `first`, `last`, `history`, `evidence` and `replay`. Evidence files that were kept carry an absolute `path`. `replay.command` is the exact command to run again; when Strata cannot write one safely it is `null` and `replay.commandNote` says why. A finding Strata could not read in full has `"unreadable": true` and fewer fields.
+6. `strata replay <F-0003> --run <run> --until-first --json` sends the recorded events again (same seed and stressor values) and stops after the first burst with a finding. After a fix, run the replay and read its `run-ended` line: it is the check.
+
+## Exit codes
+
+When several apply the highest in this order wins: 4, 2, 3, 1, 0.
+
+| Code | Meaning |
+|---|---|
+| `0` | Complete, every test passed. |
+| `1` | Complete, with findings. |
+| `2` | Refused: nothing ran (no device, not debuggable, backend rule, bad plan, usage error). |
+| `3` | Not complete: a test was not run, was aborted or hit a Strata error; or `wait` timed out; or Strata could not write its output. Findings may exist too, in `results.json`. |
+| `4` | The device could not be put back as it was: run `strata restore` before anything else. |
+
+An error under `--json` is `{"error": "...", "exitCode": 2}`; for `run` and `replay` it is one `{"type": "run-ended", "status": "refused", "exitCode": 2, "reason": "..."}` line.
+
+## Run statuses
+
+Kept apart from findings: `running`, `completed` (every test reached an end state), `stopped` (ended early on request or by the time limit), `interrupted` (Strata could not go on: device lost, logged out, Strata failed) and `refused` (nothing ran). A test ends as `passed`, `found`, `aborted`, `error` or `notrun`. `status`, `wait` and `results.json` also say `restored` (the device was put back) and `reason`.
+
+## Reading a result
+
+- Go from `findings --json` to the code: `frame` and `stack` name the app's own frames; `evidence.capture` and `evidence.uiDump` hold the screen before the problem when they were kept (`state` says `kept`, `withheld` or `blocked`).
+- A finding `history.state` of `new` is the one to look at first; `quiet` means later runs covered its screen and did not see it again.
+- Never say a bug is fixed because a run found nothing: say the run did not find it again, and which screens and recipes it covered.
+
+## Installing this skill
+
+Copy `skills/strata/` from the Strata folder into the app repo's `.agents/skills/` (so the file is `.agents/skills/strata/SKILL.md`). The commands run from the app repo as `python3 -m strata <command>` when Strata is not on the path.
