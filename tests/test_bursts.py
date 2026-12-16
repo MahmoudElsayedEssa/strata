@@ -843,7 +843,7 @@ class LeaveBlockedTest(unittest.TestCase):
 
     def test_a_blocked_screen_left_in_front_by_a_stressor_is_left_before_the_next_burst(self):
         started, marks = [], []
-        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: started.append((n, len(r.device.log))))
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: started.append((n, len(r.device.log))))  # Back comes after
 
         def apply(session, values):
             marks.append(len(r.device.log))
@@ -858,21 +858,22 @@ class LeaveBlockedTest(unittest.TestCase):
         back = r.index(BACK)
         self.assertGreater(back, marks[0])  # after the stressor
         self.assertLess(back, r.indexes(MONKEY)[1])  # before the second Monkey
-        self.assertLess(back, started[1][1])  # and before the hook `burst_started` of burst 2
+        self.assertGreater(back, started[1][1])  # and after the hook `burst_started` of burst 2: the watcher is up first
         self.assertEqual(r.indexes(BACK), [back])
         self.assertTrue(any("blocked screen %s was in front before a burst: Back" % PIN_ACTIVITY in n
                             for n in result["notes"]))
 
     def test_a_blocked_screen_that_back_and_a_reopen_cannot_leave_ends_the_test_before_monkey(self):
-        started = []
-        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: started.append(n))
+        started, cuts = [], []
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: started.append(n),
+                                      burst_cut=lambda test_id, n: cuts.append(n))
         r = rig(self, events_planned=200, recipe={"stressors": {"fake": 1.0}},
                 stressors={"fake": stressor(apply=lambda session, values: r.device.answers.update({FRONT: PIN_FRONT}))},
                 profile=self.profile(), hooks=hooks)
         result = r.run()
         self.assertEqual(result["state"], "aborted")
         self.assertEqual(result["reason"], "blocked screen %s in front before a burst, after Back and a reopen" % PIN_ACTIVITY)
-        self.assertEqual((r.device.runs, started), (1, [1]))  # Monkey ran once, burst 2 never started
+        self.assertEqual((r.device.runs, started, cuts), (1, [1, 2], [1]))  # burst 2 started, Monkey did not run for it
         self.assertEqual(r.events("strata-error"), [])
 
     def test_no_front_read_before_a_burst_without_blocked_screens(self):
@@ -890,6 +891,76 @@ class LeaveBlockedTest(unittest.TestCase):
         result = listed.run()
         self.assertEqual(len(listed.indexes(FRONT)) - len(base.indexes(FRONT)), len(result["bursts"]))
         self.assertEqual(len(result["bursts"]), len(base_result["bursts"]))
+
+
+class FrontBeforeBurstTest(unittest.TestCase):
+    """7n-1 round 5 (FR-S9, NFR-3): the front is read after `burst_started`; an unreadable one is a note, not a stop."""
+
+    def profile(self, blocked=(PIN_ACTIVITY,)):
+        return {"login_activities": ["com.etisalat.view.login.LoginActivity"], "blocked_screens": list(blocked)}
+
+    def one_shot_front(self, r, state, value):
+        """The first FRONT read after `state["armed"]` is set answers `value` (an Exception is raised); later ones are normal."""
+        def act():
+            if state["armed"]:
+                state["armed"], state["restore"] = False, True
+                if isinstance(value, Exception):
+                    raise value
+                r.device.answers[FRONT] = value
+            elif state["restore"]:
+                state["restore"] = False
+                r.device.answers[FRONT] = MAIN_FRONT
+        r.device.on(FRONT, act)
+
+    def test_a_burst_start_abort_sends_no_back_and_reads_no_front(self):
+        marks = []
+
+        def abort(test_id, n):
+            marks.append(len(r.device.log))
+            r.device.answers[FRONT] = PIN_FRONT
+            return {"abort": "log not readable: the backend cannot be watched", "signal": None}
+
+        r = rig(self, events_planned=100, profile=LeaveBlockedTest.profile(self), hooks=types.SimpleNamespace(burst_started=abort))
+        result = r.run()
+        self.assertEqual(result["state"], "aborted")
+        after = r.device.log[marks[0]:]
+        self.assertEqual([c for c in after if c in (FRONT, BACK) or c.startswith("am start")], [])
+        self.assertEqual(r.device.runs, 0)
+
+    def test_the_front_is_read_after_burst_started(self):
+        marks = []
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: marks.append(len(r.device.log)))
+        r = rig(self, events_planned=100, profile=self.profile(["com.etisalat.NeverInFront"]), hooks=hooks)
+        r.run()
+        heredoc = [i for i, line in enumerate(r.device.log) if line.startswith(HEREDOC)][0]
+        between = [i for i in r.indexes(FRONT) if heredoc < i < marks[0]]
+        self.assertEqual(between, [])
+        self.assertTrue([i for i in r.indexes(FRONT) if marks[0] <= i < r.index(MONKEY)])
+
+    def test_an_unreadable_front_before_a_burst_is_a_note_and_the_burst_runs(self):
+        cases = (("timeout", DeviceTimeout("slow"), "The front activity before a burst could not be read (slow)."),
+                 ("no activity", "nothing here", "The front activity before a burst could not be read (no activity in the answer)."))
+        for name, value, note in cases:
+            with self.subTest(name):
+                state = {"armed": False, "restore": False}
+                hooks = types.SimpleNamespace(burst_started=lambda test_id, n: state.update(armed=n == 1))
+                r = rig(self, events_planned=200, profile=self.profile(), hooks=hooks)
+                self.one_shot_front(r, state, value)
+                result = r.run()
+                self.assertEqual(result["state"], "passed")
+                self.assertEqual(result["notes"].count(note), 1)
+                self.assertEqual(r.indexes(BACK), [])
+                self.assertEqual(r.device.runs, len(result["bursts"]))
+
+    def test_a_listed_class_of_another_package_in_front_is_not_left(self):
+        state = {"armed": False, "restore": False}
+        hooks = types.SimpleNamespace(burst_started=lambda test_id, n: state.update(armed=n == 1))
+        r = rig(self, events_planned=200, profile=self.profile(), hooks=hooks)
+        self.one_shot_front(r, state, activity("other.pkg", PIN_ACTIVITY))
+        result = r.run()
+        self.assertEqual(r.indexes(BACK), [])
+        self.assertFalse(any("before a burst" in n for n in result.get("notes", [])))
+        self.assertEqual(result["state"], "passed")
 
 
 class CutBurstTest(unittest.TestCase):

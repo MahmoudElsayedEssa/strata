@@ -919,7 +919,7 @@ class WatcherTest(unittest.TestCase):
         r.observer.boundary("t1", 1)
         self.assertEqual(seen, [old])
 
-    def test_a_blocked_line_after_the_first_read_still_sends_exactly_one_stop(self):
+    def test_a_blocked_line_after_the_first_read_sends_one_stop_per_read(self):
         r = self.rig()
         old = displayed(PIN, time="10:00:00.900")
         r.device.feeds[-1].pending.append(old)
@@ -928,9 +928,10 @@ class WatcherTest(unittest.TestCase):
         watcher = r.jobs.watched[-1]
         r.device.feeds[-1].pending.extend([started(PIN, time="10:00:02.000"), displayed(PIN, time="10:00:02.500")])
         r.jobs.run()
-        watcher.step()
-        watcher.step()
+        watcher.step()  # two blocked lines in one read: one stop
         self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+        watcher.step()  # a read after the cut stops Monkey again, whatever it reads
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 2)
         self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % PIN)
 
     def test_a_blocked_screen_opening_mid_burst_stops_monkey(self):
@@ -974,7 +975,7 @@ class WatcherTest(unittest.TestCase):
         r.observer.boundary("t1", 1)
         self.assertEqual(seen, [first, second, third])  # nothing is read twice
 
-    def test_the_watcher_sends_nothing_but_one_stop(self):
+    def test_the_watcher_sends_nothing_but_one_stop_per_read(self):
         r = self.rig()
         mark = len(r.device.log)
         watcher = self.watching(r, started(PIN), displayed(PIN))
@@ -982,7 +983,23 @@ class WatcherTest(unittest.TestCase):
         r.jobs.run()
         watcher.step()
         sent = [command for command in r.device.log[mark:] if not command.startswith("stream ")]  # the log's own restarts
-        self.assertEqual(sent, [STOP_MONKEY])
+        self.assertEqual(sent, [STOP_MONKEY, STOP_MONKEY])  # two blocked lines in one read: one; the next read: one more
+
+    def test_a_cut_judged_before_monkey_starts_still_stops_monkey(self):
+        r = self.rig(blocked=(PIN, "com.etisalat.view.other.OtherBlocked"))
+        r.device.on(STOP_MONKEY, lambda: None)  # Monkey does not exist yet: the stop does nothing
+        watcher = self.watching(r, started(PIN))
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+        watcher.step()
+        watcher.step()
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 3)  # every read until the burst ends stops it again
+        r.device.feeds[-1].pending.append(started("com.etisalat.view.other.OtherBlocked", time="10:00:03.000"))
+        r.jobs.run()
+        watcher.step()
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 4)
+        self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % PIN)  # the first class
+        watcher.step()  # the burst is over: Monkey is gone, the next burst's Monkey must not be hit
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 4)
 
     def test_a_failing_stop_is_a_note_and_never_raised(self):
         r = self.rig()

@@ -24,8 +24,9 @@ test after it starts clean. The refused test does not read the lines the blind o
 its log at "now": a production line lost in the gap is not read again.
 
 A blocked screen that opens in the middle of a burst (FR-S9): when the profile lists `blocked_screens`, `burst_started`
-starts a `_Watcher` that reads the log stream while Monkey runs, and sends `STOP_MONKEY` (once, and nothing else) when
-the app's own `START`/`Displayed` line names a listed activity. `burst_cut` stops the watcher and answers the cut text;
+starts a `_Watcher` that reads the log stream while Monkey runs, and sends `STOP_MONKEY` (nothing else) when
+the app's own `START`/`Displayed` line names a listed activity, and again at every read from then until the burst
+ends (once per read: Monkey may not exist yet when the line is judged). `burst_cut` stops the watcher and answers the cut text;
 the lines it read wait in a buffer that the boundary's drain takes first. Only a new activity is seen, not a route
 inside one. The first read of each watcher judges nothing (see `_Watcher`). A watcher that fails, hangs or ends
 by itself leaves the test unwatched (fail closed): one boundary can then take up to `WATCH_JOIN_S` plus `WATCH_TAKE_S`
@@ -79,7 +80,8 @@ def _withheld(what, problem):
 class _Watcher:
     """Reads the log stream while Monkey runs (FR-S9) and stops Monkey when a blocked screen of the app opens.
 
-    It is the only thing that talks to the device during a burst, and it sends nothing but one `STOP_MONKEY`. The lines
+    It is the only thing that talks to the device during a burst, and it sends nothing but `STOP_MONKEY`: from the
+    first blocked line until the burst ends (`stopping`), once per read. The lines
     it reads wait in `buffer` until the boundary's drain takes them first, so none is lost, read twice or reordered.
     A line is watched for the app's own package only: another app's activity of the same name is not a blocked screen.
     The first read after the watcher is made is buffer only: the lines already in the stream (the Back press of the last
@@ -127,13 +129,17 @@ class _Watcher:
                 self.stopping = True
                 return
             self.buffer.extend(lines)
-        if self.cut is not None or not judge:
+        if not judge or self.stopping:
             return
-        for row in lines:
-            cls = self._blocked(row)
-            if cls is not None:
-                self._stop_monkey(cls)
+        if self.cut is None:
+            for row in lines:
+                cls = self._blocked(row)
+                if cls is not None:
+                    self.cut = "blocked screen %s opened" % cls  # set first (the first class stays): a failing stop is still a cut
+                    break
+            else:
                 return
+        self._stop_monkey()  # every read from the first blocked line until the burst ends: Monkey may not exist yet
 
     def take(self):
         """The buffered lines, or None when the lock is not got in `WATCH_TAKE_S`: a read is stuck, never wait for it."""
@@ -159,14 +165,15 @@ class _Watcher:
         except Exception:
             return None
 
-    def _stop_monkey(self, cls):
+    def _stop_monkey(self):
         if self.stopping:  # the burst is over: Monkey is gone, and the next burst's Monkey must not be hit
             return
-        self.cut = "blocked screen %s opened" % cls  # set first: a failing stop is still a cut burst
         try:
             self.device.shell(journal_module.STOP_MONKEY)
         except Exception as error:
-            self.notes.append("could not stop Monkey on a blocked screen: %s: %s" % (type(error).__name__, error))
+            note = "could not stop Monkey on a blocked screen: %s: %s" % (type(error).__name__, error)
+            if note not in self.notes:
+                self.notes.append(note)
 
 
 class _Test:

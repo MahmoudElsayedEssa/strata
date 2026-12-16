@@ -192,12 +192,12 @@ class _Test:
         self.result["bursts"].append(burst)
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1)
         change = monkey.put_script(self.device, self.journal, script)
-        self._leave_blocked()
-        if self.ended:
-            return burst
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
             self._end("aborted", str(answer["abort"]), answer.get("signal"))
+            return burst
+        self._leave_blocked()  # after `burst_started`: the watcher is judging before the front is read, and Back is input
+        if self.ended:
             return burst
         cost = sum(events._cost(line) for line in events._script_lines(script))  # Monkey's event count: drags are many
         run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
@@ -241,18 +241,24 @@ class _Test:
         return burst
 
     def _front_before_burst(self):
-        """`(package, activity)` in front, or None (a note, once) when the device could not be read."""
+        """`(package, activity)` in front, or None (a note, once) when it could not be read: the burst then runs (the
+        boundary check after it reads the front again), because Back and a reopen on a screen nobody can see are input too."""
         try:
-            return screens._front(self.device)
+            found = screens._front(self.device)
+            problem = None if found[0] else "no activity in the answer"
         except DeviceTimeout as error:
-            note = f"The front activity before a burst could not be read ({error})."
-            if note not in self.notes:
-                self.notes.append(note)
-            return None
+            found, problem = None, str(error)
+        if problem is None:
+            return found
+        note = f"The front activity before a burst could not be read ({problem})."
+        if note not in self.notes:
+            self.notes.append(note)
+        return None
 
     def _leave_blocked(self):
-        """FR-S9: a blocked screen in front when a burst is about to start is left first (Back, then a reopen), or the
-        test ends before Monkey runs. One read of the front at a burst boundary, only with `blocked_screens`; no loop."""
+        """FR-S9: a blocked screen in front when Monkey is about to start is left first (Back, then a reopen), or the
+        test ends before Monkey runs. One read of the front at a burst boundary, only with `blocked_screens`; no loop.
+        It runs after `burst_started`, so an abort of that hook sends no Back and reads no front."""
         blocked = self.session.profile.get("blocked_screens")
         if not blocked or self.boundary is None:
             return
