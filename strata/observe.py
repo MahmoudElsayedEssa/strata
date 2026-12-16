@@ -15,8 +15,13 @@ said at every `boundary`, read again by `test_ended` (which then ends a test tha
 `backend`), and the next test is refused at `burst_started`. A test whose log cannot be read cannot be watched, so it
 is refused at `burst_started` too: no input is sent to a backend nobody is watching (answers: `{"abort", "signal"}`).
 The log counts as unreadable also once `LogStream.lines()` has raised (its restart failed: the stream is dead for the
-rest of the test), or when a line broke the backend watch itself. A test that sent no input on a production backend may still be marked `aborted` while a stop is
-pending: conservative on purpose. A stop that no later test delivers is said in a result note and by `end_run()`.
+rest of the test), or when a line broke the backend watch itself. A test that sent no input on a production backend
+may still be marked `aborted` while a stop is pending: conservative on purpose. A stop that no later test delivers is
+said in a result note and by `end_run()`.
+
+A test that ended unwatched leaves the run blind: the next test is refused once at `burst_started` (so it ends), and the
+test after it starts clean. The refused test does not read the lines the blind one lost, and the test after it starts
+its log at "now": a production line lost in the gap is not read again.
 
 7m: `Observer` must come BEFORE `ManifestWriter` (and any part that answers `burst_started`) in `Hooks`: the manifest
 must see the notes and `findingIds`, and `Hooks` gives the first answer that is not None.
@@ -76,7 +81,7 @@ class _Test:
         self.pending = []              # findings whose log window is not complete: (id, time, capture, ui dump, window)
         self.windows = {}              # id(detection) -> (detection, log window, omitted) taken while the log was read
         self.ids = []
-        self.dead = False              # the log cannot be trusted for this test: its stream died or a line broke the watch
+        self.dead = False              # the log cannot be trusted: its stream died or a line broke the watch
         self.stream_failed = False     # `stream.lines()` raised (its restart failed)
 
 
@@ -99,7 +104,7 @@ class Observer:
 
     def test_started(self, test, folder):
         self._unwatched = test.get("id")  # cleared only once the log of this test is really being read
-        blind, self._blind = self._blind, False  # a test that follows a blind end is refused (and so ends); the next starts clean
+        blind, self._blind = self._blind, False  # a test after a blind end is refused (so it ends); the next is clean
         self._drop_test()
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
@@ -202,6 +207,7 @@ class Observer:
                 result["capture"] = self._safely(lambda: t.evidence.capture_for("aborted", "aborted"),
                                                  lambda problem: _withheld("screenshot", problem))
         finally:
+            self._blind = self._blind or t.dead  # an unwatched test leaves the run blind: the next one is refused once
             notes = result.setdefault("notes", [])
             for note in t.notes + t.evidence.notes:
                 if note not in notes:
@@ -270,7 +276,8 @@ class Observer:
             except Exception as error:
                 if kind not in failed:
                     failed.add(kind)
-                    self._emit("strata-error", test=t.id, detail="log %s: %s: %s" % (kind, type(error).__name__, error))
+                    shown = type(error).__name__ if kind == "backend" else "%s: %s" % (type(error).__name__, error)
+                    self._emit("strata-error", test=t.id, detail="log %s: %s" % (kind, shown))  # backend: no message
                 if kind == "backend":  # a line the backend watch never saw: fail closed, the next burst does not tap
                     t.dead = True
                     self._blind = self._blind or final
@@ -294,33 +301,43 @@ class Observer:
             except Exception:
                 rows = []
         queued = []  # detections whose log window has not been taken yet
-        for row in rows:
-            own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))  # the app's own lines only
-            if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
-                self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
-            parsed = step("parse", lambda: detectors.parse_line(row))
-            if parsed is not None:
-                step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))  # before add_log trims
-            step("evidence", lambda: t.evidence.add_log(row))
-            if parsed is None:
-                continue
-            t.last_time = parsed.time
-            if parsed.tag == "STRATA":
-                step("marker", lambda: self._marker(t, parsed))
-            if step("crash", lambda: self._begins_a_crash(t, parsed)):
-                t.crash_seen = True
-            mark = len(found)
-            found += step("scanner", lambda: t.scanner.feed(row)) or []
-            if own:
-                found += step("http", lambda: t.tracker.feed(row)) or []
-            if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
-                t.crash_seen = True
-            for detection in found[mark:]:
-                key = (detection.kind, detection.signature)
-                if key not in self._windowed:  # a repeat of a finding takes no window: the first one is kept
-                    self._windowed.add(key)
-                    queued.append(detection)
-            step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
+        try:
+            for row in rows:
+                # the app's own lines only
+                own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))
+                if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
+                    self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
+                parsed = step("parse", lambda: detectors.parse_line(row))
+                if parsed is not None:
+                    # before add_log trims
+                    step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))
+                step("evidence", lambda: t.evidence.add_log(row))
+                if parsed is None:
+                    continue
+                t.last_time = parsed.time
+                if parsed.tag == "STRATA":
+                    step("marker", lambda: self._marker(t, parsed))
+                if step("crash", lambda: self._begins_a_crash(t, parsed)):
+                    t.crash_seen = True
+                mark = len(found)
+                found += step("scanner", lambda: t.scanner.feed(row)) or []
+                if own:
+                    found += step("http", lambda: t.tracker.feed(row)) or []
+                if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
+                    t.crash_seen = True
+                for detection in found[mark:]:
+                    key = (detection.kind, detection.signature)
+                    if key not in self._windowed:  # a repeat of a finding takes no window: the first one is kept
+                        self._windowed.add(key)
+                        queued.append(detection)
+                step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
+        except Exception as error:  # a row broke something outside the steps: the rest is lost, fail closed
+            t.dead = True
+            self._blind = self._blind or final
+            note = "backend watch failed on a log line: %s" % type(error).__name__
+            if note not in t.notes:
+                t.notes.append(note)
+            self._emit("strata-error", test=t.id, detail="log rows: %s" % type(error).__name__)
 
     def _take_windows(self, t, queued, now, strict):
         """Take the log window of a detection once 5 s of log after it are read: a long burst would trim it away."""

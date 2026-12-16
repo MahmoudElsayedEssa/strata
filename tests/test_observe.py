@@ -528,8 +528,11 @@ class UnwatchedTest(unittest.TestCase):
         result = r.end("aborted")
         self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
         r.device.stream = real
-        r.start("t2")  # a new test has a new stream
-        self.assertIsNone(r.observer.burst_started("t2", 1))
+        r.start("t2")  # the log was blind at the end of t1: t2 is refused once, with a fresh stream
+        self.assertEqual(r.observer.burst_started("t2", 1), self.ABORT)
+        r.end("aborted")
+        r.start("t3")
+        self.assertIsNone(r.observer.burst_started("t3", 1))
 
     def test_a_line_that_breaks_the_backend_watch_aborts_the_next_burst(self):
         rows = [line("10:00:01.000", "tick")] + fixture("http.txt")[4:]
@@ -542,7 +545,7 @@ class UnwatchedTest(unittest.TestCase):
                          mock.patch.object(r.observer.watch, "see", side_effect=RuntimeError("malformed")))
                 with patch:
                     r.burst(1, rows, now="10:00:05.000")
-                self.assertIn("malformed", " ".join(e["detail"] for e in r.events("strata-error")))
+                self.assertIn("log backend: RuntimeError", " ".join(e["detail"] for e in r.events("strata-error")))
                 self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)  # fails closed, never taps unwatched
                 self.assertEqual(r.observer.burst_started("t1", 3), self.ABORT)
 
@@ -632,6 +635,40 @@ class UnwatchedTest(unittest.TestCase):
         self.assertIn("backend watch failed on a log line: RuntimeError", result["notes"])
         self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
         self.assertNotIn("secret line text", " ".join(result["notes"]))
+        backend = [e["detail"] for e in r.events("strata-error") if e["detail"].startswith("log backend")]
+        self.assertEqual(backend, ["log backend: RuntimeError"])  # the type name only, no message
+
+    def test_a_watch_that_broke_mid_test_makes_the_next_test_unwatched_once(self):
+        for name, target in (("keep_line", "strata.observe.redact.keep_line"), ("watch.see", None)):
+            with self.subTest(step=name):
+                r = Rig(self)
+                r.start()
+                patch = (mock.patch(target, side_effect=RuntimeError("malformed")) if target else
+                         mock.patch.object(r.observer.watch, "see", side_effect=RuntimeError("malformed")))
+                with patch:
+                    r.burst(1, [line("10:00:01.000", "tick")] + fixture("http.txt")[4:], now="10:00:05.000")
+                self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)
+                r.end("aborted")
+                r.start("t2")
+                self.assertEqual(r.observer.burst_started("t2", 1), self.ABORT)
+                r.end("aborted")
+                r.start("t3")
+                self.assertIsNone(r.observer.burst_started("t3", 1))
+
+    def test_a_row_that_breaks_outside_the_steps_leaves_the_test_dead_and_the_next_one_refused_once(self):
+        r = Rig(self)
+        r.start()
+        with mock.patch.object(detectors.LogScanner, "feed", return_value=[object()]):  # not a detection
+            r.burst(1, [line("10:00:01.000", "tick"), line("10:00:02.000", "tock")], now="10:00:05.000")
+        details = " ".join(e["detail"] for e in r.events("strata-error"))
+        self.assertIn("AttributeError", details)
+        self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)
+        r.end("aborted")
+        r.start("t2")
+        self.assertEqual(r.observer.burst_started("t2", 1), self.ABORT)
+        r.end("aborted")
+        r.start("t3")
+        self.assertIsNone(r.observer.burst_started("t3", 1))
 
     def test_a_watched_test_is_not_aborted(self):
         r = Rig(self)

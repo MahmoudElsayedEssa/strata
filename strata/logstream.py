@@ -100,7 +100,10 @@ class LogStream:
         old = self._stream
         self._begin(after)
         if old is not None:
-            self._spawn(old.stop)  # stopping can block on the pipe: never on the caller's thread
+            try:
+                self._spawn(old.stop)  # stopping can block on the pipe: never on the caller's thread
+            except Exception:
+                pass  # best effort: the new stream is running, the old reader's lines are stale anyway
 
     def lines(self):
         """The lines that arrived since the last call. Never waits for the device.
