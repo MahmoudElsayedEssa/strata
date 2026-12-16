@@ -403,24 +403,71 @@ class RedactTest(unittest.TestCase):
 
     def test_a_secret_key_after_a_path_is_never_swallowed_by_it(self):
         """FR-S7: a path value stops before the next `key:` of any shape; that key's value is redacted too."""
-        for text in ("token: /sdcard/a b user.authToken: SECRET9",
-                     "token: /sdcard/a b app.secret: hunter22",
-                     "token: /sdcard/a b x.password: hunter22",
-                     "token: /sdcard/a b [token: SECRET9]",
-                     "token: /sdcard/a b {password: hunter22}",
-                     "token: /sdcard/a b -api_key: SECRET9",
-                     "token: /sdcard/a b/password: hunter22",
-                     "token: /sdcard/a b|password: hunter22",
-                     "token: /sdcard/a b <password: hunter22>",
-                     "token: /sdcard/a b password : hunter22",
-                     "token: /sdcard/a b password=hunter22",
-                     'token: /sdcard/a b "password": hunter22',
-                     "token: /sdcard/a b password: hunter22"):
+        for text, want in (
+                ("token: /sdcard/a b user.authToken: SECRET9", None),
+                ("token: /sdcard/a b app.secret: hunter22", None),
+                ("token: /sdcard/a b x.password: hunter22", None),
+                ("token: /sdcard/a b [token: SECRET9]", "token: <redacted> token: <redacted>]"),
+                ("token: /sdcard/a b {password: hunter22}", None),
+                ("token: /sdcard/a b -api_key: SECRET9", None),
+                ("token: /sdcard/a b/password: hunter22", "token: <redacted> password: <redacted>"),
+                ("token: /sdcard/a b|password: hunter22", None),
+                ("token: /sdcard/a b <password: hunter22>", None),
+                ("token: /sdcard/a b password : hunter22", "token: <redacted> password : <redacted>"),
+                ("token: /sdcard/a b password=hunter22", "token: <redacted> password=<redacted>"),
+                ('token: /sdcard/a b "password": hunter22', 'token: <redacted> "password": <redacted>'),
+                ("token: /sdcard/a b password: hunter22", "token: <redacted> password: <redacted>")):
             with self.subTest(text=text):
                 got = redact.redact(text)
+                if want is not None:
+                    self.assertEqual(got, want)
                 for leaked in ("SECRET9", "hunter22", "a b"):
                     self.assertNotIn(leaked, got)
                 self.assertEqual(redact.redact(got), got)
+
+    def test_a_secret_key_after_a_plain_value_is_never_swallowed_by_it(self):
+        """FR-S7: a plain value ends before the next `key:` too, whatever joins them."""
+        for text, want in (
+                ("token: abc{password: SECRET9", "token: <redacted> password: <redacted>"),
+                ("token: abc|password: SECRET9", "token: <redacted> password: <redacted>"),
+                ("token: abc/password: SECRET9", "token: <redacted> password: <redacted>"),
+                ("token: abc.password: SECRET9", "token: <redacted> password: <redacted>"),
+                ("token: Bearer abcdefgh{password: SECRET9", "token: Bearer <redacted> password: <redacted>"),
+                ("pass = /sdcard/x{private-key: Bearer SECRET1x{session_id\": SECRET2x",
+                 'pass = <redacted> private-key: Bearer <redacted> session_id": <redacted>'),
+                ("token=mytoken:rest", "token=<redacted>")):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                self.assertEqual(got, want)
+                self.assertEqual(redact.redact(got), got)
+
+    def test_keys_joined_to_values_in_every_shape_leave_no_secret(self):
+        keys = ("token", "password", "api_key", "authToken", "session_id")
+        firsts = ("abc", "Bearer abcdefgh", "/sdcard/a b", "/data/user/0/com.x/files/Ahmed Salem")
+        seps = (": ", "=", " : ")
+        joiners = (" ", "{", "|", "/", ".", "[", "<", "-", "(", ";x ")
+        seconds = ("password: ", "x.token=", 'secret": ', "api_key : ", "pwd=")
+        for key in keys:
+            for sep in seps:
+                for first in firsts:
+                    for joiner in joiners:
+                        for second in seconds:
+                            text = "%s%s%s%s%sSECRET9 hunter22" % (key, sep, first, joiner, second)
+                            with self.subTest(text=text):
+                                got = redact.redact(text)
+                                for leaked in ("SECRET9", "Salem", "abcdefgh"):
+                                    self.assertNotIn(leaked, got)
+                                self.assertEqual(redact.redact(got), got)
+
+    def test_a_value_already_redacted_is_left_alone_after_any_blanks(self):
+        for text, want in (
+                ("token: /sdcard/a b.pdf: open failed: ENOENT", "token: <redacted>: open failed: ENOENT"),
+                ("token: <redacted>: x", "token: <redacted>: x"),
+                ("Authorization: Bearer <redacted>.", "Authorization: Bearer <redacted>."),
+                ("token:<redacted>: x", "token:<redacted>: x"),
+                ("token:   <redacted> x", "token:   <redacted> x")):
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), want)
 
     def test_redaction_is_idempotent(self):
         for text in ("Authorization: Bearer abcdefghij", "token: /sdcard/a b.pdf password: hunter22",
