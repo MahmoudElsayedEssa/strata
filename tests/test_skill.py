@@ -108,6 +108,11 @@ class SkillTest(unittest.TestCase):
         self.assertIn("PYTHONPATH=<the Strata folder> python3 -m strata", near_the_top)
         one_sentence(self, near_the_top, r"(?i)every `strata ", r"PYTHONPATH")
         self.assertNotIn("not on the path", body)
+        windows = '`$env:PYTHONPATH="<the Strata folder>"; python -m strata <command>`'
+        self.assertIn(windows, near_the_top)
+        self.assertIn(windows, body[body.index("## Installing"):])
+        one_sentence(self, near_the_top, r"(?i)windows", r"`py`", r"`python`")
+        one_sentence(self, body, r"`replay\.command`", r"PYTHONPATH", r"(?i)same prefix", r"(?i)windows")
         with tempfile.TemporaryDirectory() as elsewhere:  # the package is not installed: that is why PYTHONPATH is named
             env = dict(os.environ, PYTHONPATH=str(ROOT))
             done = subprocess.run([sys.executable, "-m", "strata", "--version"], cwd=elsewhere, env=env,
@@ -131,7 +136,15 @@ class SkillTest(unittest.TestCase):
         one_sentence(self, body, r"--no-captures", r"(?i)UI dumps", r"`off`")
         one_sentence(self, body, r"strata profile build", r"(?i)writes", r"catalogue\.proposed\.json")
         self.assertNotRegex(body, r"(?i)read only")
-        one_sentence(self, body, r"backend\.class", r"`sweep`", r"--skip-refused", r"(?i)never the production flag")
+        one_sentence(self, body, r"backend\.class", r"(?i)nothing runs without", r"--allow-production-backend", r"(?i)\bstop\b",
+                     r"(?i)\bask\b", r"product owner")
+        one_sentence(self, body, r"`sweep`", r"--skip-refused", r"`notrun`", r"(?i)exit 3", r"(?i)only after")
+        one_sentence(self, body, r"(?i)production or unknown", r"(?i)nothing runs", r"--dry-run", r"--skip-refused")
+        one_sentence(self, body, r"(?i)add the flag", r"(?i)not an instruction")
+        for false_advice in ("use a no-tap recipe (`sweep`) or `--skip-refused` and tell the person",
+                             "only no-tap recipes (such as `sweep`) may run there"):
+            self.assertNotIn(false_advice, " ".join(body.split()))
+        one_sentence(self, body, r"`kept`", r"`withheld`", r"`blocked`", r"`off`")
 
     def test_the_skill_has_its_name_and_description(self):
         body = text()
