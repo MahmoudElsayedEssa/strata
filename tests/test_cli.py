@@ -5,6 +5,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from strata import cli
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = ROOT / "tests" / "fixtures" / "profiles" / "sample"
@@ -56,6 +59,27 @@ class CliTest(unittest.TestCase):
         unknown = strata("screens", "--profile", "nosuchapp")
         self.assertEqual(unknown.returncode, 2)
         self.assertIn("nosuchapp", unknown.stderr)
+
+    def test_screens_text_shows_the_expected_activity(self):
+        done = strata("screens", "usage", "--profile", str(SAMPLE))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("com.example.shop.usage.UsageActivity", done.stdout)
+        app = strata("screens", "launch", "--profile", str(SAMPLE))
+        self.assertEqual(app.stdout.splitlines()[0], "app\tApp\tapp")
+
+    def test_a_stream_that_cannot_be_reconfigured_does_not_stop_the_tool(self):
+        class Stuck:
+            encoding = "ascii"
+
+            def reconfigure(self, **kwargs):
+                raise ValueError("cannot change the encoding now")
+
+        for error in (ValueError, OSError):
+            with self.subTest(error=error.__name__):
+                stuck = Stuck()
+                stuck.reconfigure = lambda **kwargs: (_ for _ in ()).throw(error("no"))
+                with mock.patch.object(sys, "stdout", stuck), mock.patch.object(sys, "stderr", stuck):
+                    cli._utf8_output()
 
 
 if __name__ == "__main__":

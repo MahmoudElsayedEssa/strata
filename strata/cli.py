@@ -21,7 +21,10 @@ def parser():
 def _utf8_output():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure") and (stream.encoding or "").lower().replace("-", "") != "utf8":
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass  # a stream that cannot change keeps its encoding; never stop for that
 
 
 def run_screens(args):
@@ -31,7 +34,10 @@ def run_screens(args):
         print(json.dumps({"schema": profiles.SCHEMA, "screens": found}, indent=2))
         return 0
     for screen in found:
-        print(f"{screen['id']}\t{screen['name']}\t{screen['open']['kind']}")
+        line = f"{screen['id']}\t{screen['name']}\t{screen['open']['kind']}"
+        if screen.get("expectedActivity"):
+            line += "\t" + screen["expectedActivity"]
+        print(line)
     print(f"{len(found)} screen(s) in profile {profile['name']}.")
     return 0
 

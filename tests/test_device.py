@@ -73,7 +73,8 @@ class DeviceFactsTest(unittest.TestCase):
             facts = read_facts(phone(getprop=base + "\n" + extra), "192.168.1.5:5555")
             self.assertTrue(facts.emulator, extra)
             self.assertTrue(facts.network_adb, extra)
-        for extra in ("[ro.boot.qemu]: [0]", "[ro.hardware]: [qcom]"):
+        for extra in ("[ro.boot.qemu]: [0]", "[ro.hardware]: [qcom]", "[ro.hardware]: [ranchu_phone]",
+                      "[ro.hardware]: [goldfish2]", "[ro.hardware]: [Ranchu]"):
             self.assertFalse(read_facts(phone(getprop=base + "\n" + extra), SERIAL).emulator, extra)
         xiaomi = read_facts(phone(), SERIAL)
         self.assertEqual((xiaomi.emulator, xiaomi.network_adb), (False, False))
