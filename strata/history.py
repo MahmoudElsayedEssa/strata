@@ -5,16 +5,24 @@ least as many events as it took to hit the finding the first time. Random testin
 state here ever says the problem is gone: a finding is `new`, `seen`, `quiet` (not seen in covering runs) or
 `uncovered` (no covering run since it was last seen). Nothing here talks to a device.
 """
+import json
 import math
+import os
 import re
+import time
 from pathlib import Path
 
+from strata import lock as pidlock
 from strata import runfolder
 from strata.errors import Refused
 
 INDEX = "index.json"
 SCHEMA = "strata/1"
 COVERING_STATES = ("passed", "found")
+UNKNOWN_DEVICE = "unknown model"
+LOCK = "index.lock"
+LOCK_WAIT = 5.0  # seconds a run waits for another run to finish writing the index
+LOCK_STEP = 0.05
 
 _RUN_ID = re.compile(r"run-([0-9]{8})-([0-9]{6})(?:-([0-9]+))?")
 
@@ -46,7 +54,8 @@ def _run_key(run_id):
 def events_to_hit(results, finding):
     """Events sent before the finding's first sighting: the bursts before it, plus its event position.
 
-    With no event position the whole burst counts. None when the test, the burst or a figure is unknown.
+    With no event position the whole burst counts. None when the test, the burst or a figure is unknown, and
+    when any burst from 1 up to the finding's is missing (a too-low figure would let a short run look like cover).
     """
     first = finding.get("first") or {}
     burst = first.get("burst")
@@ -55,24 +64,32 @@ def events_to_hit(results, finding):
     test = next((t for t in results.get("tests") or [] if t.get("id") == first.get("test")), None)
     if test is None:
         return None
-    total, own = 0, None
+    bursts = {}
     for entry in test.get("bursts") or []:
-        number, events = entry.get("n"), entry.get("events")
-        if not _whole(number) or not _whole(events):
+        if not isinstance(entry, dict):
             return None
-        if number < burst:
-            total += events
-        elif number == burst:
-            own = events
+        number, events = entry.get("n"), entry.get("events")
+        if _whole(number) and _whole(events):
+            bursts[number] = events
     event = first.get("event")
+    needed = range(1, burst) if event is not None else range(1, burst + 1)
+    if any(number not in bursts for number in needed):  # a missing burst would make the figure too low
+        return None
+    total = sum(bursts[number] for number in range(1, burst))
     if event is not None:
         return total + event if _whole(event) else None
-    return None if own is None else total + own
+    return total + bursts[burst]
 
 
 def _screen_id(test):
     screen = test.get("screen")
     return screen.get("id") if isinstance(screen, dict) else screen
+
+
+def _covering(screen, digest, sent, want_screen, want_digest, needed):
+    """The one rule: same screen, same recipe content, at least `needed` events; anything unknown never covers."""
+    return (want_screen is not None and screen == want_screen and want_digest is not None and digest == want_digest
+            and _whole(needed) and _whole(sent) and sent >= needed)
 
 
 def covers(test, screen_id, digest, needed):
@@ -83,47 +100,62 @@ def covers(test, screen_id, digest, needed):
     """
     if test.get("state") not in COVERING_STATES:
         return False
-    if screen_id is None or _screen_id(test) != screen_id:
-        return False
-    recipe = test.get("recipe") or {}
-    if digest is None or recipe.get("digest") != digest:
-        return False
-    sent = (test.get("events") or {}).get("sent")
-    return _whole(needed) and _whole(sent) and sent >= needed
+    return _covering(_screen_id(test), (test.get("recipe") or {}).get("digest"), (test.get("events") or {}).get("sent"),
+                     screen_id, digest, needed)
 
 
 def _covers_entry(entry, screen_id, digest, needed):
-    return (screen_id is not None and entry.get("screen") == screen_id and digest is not None
-            and entry.get("digest") == digest and _whole(needed) and _whole(entry.get("sent"))
-            and entry["sent"] >= needed)
+    return _covering(entry.get("screen"), entry.get("digest"), entry.get("sent"), screen_id, digest, needed)
 
 
 def _empty():
     return {"schema": SCHEMA, "runs": [], "findings": {}, "trends": {}}
 
 
+def _dicts(value):
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
 def _check(index):
-    if not isinstance(index, dict) or not isinstance(index.get("runs"), list) \
-            or not isinstance(index.get("findings"), dict) or not isinstance(index.get("trends"), dict):
+    """The index when it has the shape of a Strata history, else ValueError (code below relies on this shape)."""
+    if not isinstance(index, dict) or not _dicts(index.get("runs")) or not isinstance(index.get("findings"), dict) \
+            or not isinstance(index.get("trends"), dict):
         raise ValueError("not a Strata history")
+    if not all(_dicts(run.get("covered", [])) for run in index["runs"]):
+        raise ValueError("not a Strata history")
+    for entry in index["findings"].values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("runs"), list) \
+                or not all(isinstance(r, str) for r in entry["runs"]):
+            raise ValueError("not a Strata history")
+    for series_list in index["trends"].values():
+        if not _dicts(series_list) or not all(_dicts(series.get("points", [])) for series in series_list):
+            raise ValueError("not a Strata history")
     return index
+
+
+def _read_index(root):
+    """The checked index, or an empty one when there is no file. ValueError when it is not a history; an OSError
+    from reading is raised as it is (a good history is never set aside because it could not be read)."""
+    path = Path(root) / INDEX
+    if not path.exists():
+        return _empty()
+    with open(path, "rb") as handle:
+        data = json.loads(handle.read().decode("utf-8"))
+    return _check(data)
 
 
 def load(root):
     """The index of the runs folder; an empty one when there is none. `Refused` naming the file when unreadable."""
     path = Path(root) / INDEX
-    if not path.exists():
-        return _empty()
-    data = runfolder.read_json(path)
     try:
-        return _check(data)
-    except ValueError as error:
+        return _read_index(root)
+    except (OSError, ValueError) as error:
         raise Refused("Strata could not read %s: %s" % (path, error))
 
 
 def _device_name(device):
     device = device or {}
-    return device.get("model") or device.get("serial")
+    return device.get("model") or UNKNOWN_DEVICE
 
 
 def _app_name(app):
@@ -211,24 +243,26 @@ def _update_findings(registry, results):
     run_id = results.get("runId")
     for key in list(registry):  # a run written again starts from nothing of its own
         entry = registry[key]
-        entry["runs"] = [r for r in entry.get("runs", []) if r != run_id]
+        entry["runs"] = [r for r in entry["runs"] if r != run_id]
         if not entry["runs"]:
             del registry[key]
+        else:
+            entry["firstRun"], entry["lastRun"] = entry["runs"][0], entry["runs"][-1]
     tests = {t.get("id"): t for t in results.get("tests") or []}
     given = {}
     for finding in results.get("findings") or []:
         if not isinstance(finding.get("kind"), str) or not isinstance(finding.get("signature"), str):
             continue
         key = finding_key(finding)
+        test = tests.get((finding.get("first") or {}).get("test")) or {}
+        sighting = {"screen": _screen_id(test), "digest": (test.get("recipe") or {}).get("digest"),
+                    "eventsToHit": events_to_hit(results, finding)}
         entry = registry.get(key)
         if entry is None:
-            test = tests.get((finding.get("first") or {}).get("test")) or {}
-            entry = registry[key] = {
-                "kind": finding["kind"], "signature": finding["signature"], "screen": _screen_id(test),
-                "digest": (test.get("recipe") or {}).get("digest"), "eventsToHit": events_to_hit(results, finding),
-                "runs": [], "firstRun": run_id, "lastRun": run_id}
-        elif entry.get("eventsToHit") is None:
-            entry["eventsToHit"] = events_to_hit(results, finding)
+            entry = registry[key] = dict(sighting, kind=finding["kind"], signature=finding["signature"], runs=[])
+        elif (entry.get("eventsToHit") is None or entry.get("digest") is None) \
+                and all(value is not None for value in sighting.values()):
+            entry.update(sighting)  # screen, recipe and count from one sighting, never mixed
         if run_id not in entry["runs"]:
             entry["runs"].append(run_id)
             entry["runs"].sort(key=_run_key)
@@ -250,30 +284,96 @@ def _set_aside(root, run_id, error):
     return "The history file could not be read (%s); it was kept as %s and a new one was started." % (error, aside)
 
 
-def update(root, results):
+class _IndexLock:
+    """`<runs>/index.lock`, made exclusively and holding the pid of its owner. Never raises: when the lock cannot be
+    taken within `wait` seconds (or cannot be made at all) the run goes on without it, and `note` says so."""
+
+    def __init__(self, root, clock, sleep, alive, wait):
+        self.path = Path(root) / LOCK
+        self.clock, self.sleep, self.alive, self.wait = clock, sleep, alive, wait
+        self.held = False
+        self.note = None
+
+    def _try(self):
+        """True when taken; False when another run holds it; raises OSError when it cannot be made."""
+        try:
+            fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
+        return True
+
+    def _stale(self):
+        """True when the holder's process is gone (its lock is then removed)."""
+        try:
+            text = self.path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        if not text.isdigit() or self.alive(int(text)):
+            return False  # empty: the holder is writing its pid right now
+        try:
+            if self.path.read_text(encoding="utf-8").strip() == text:
+                self.path.unlink()
+            return True
+        except FileNotFoundError:
+            return True  # someone else removed it: try again
+        except OSError:
+            return False
+
+    def __enter__(self):
+        deadline = self.clock() + self.wait
+        try:
+            while True:
+                if self._try():
+                    self.held = True
+                    return self
+                if self._stale():
+                    continue
+                if self.clock() >= deadline:
+                    self.note = ("Another run was still writing the history file; Strata went on without the lock "
+                                 "(%s) after %g seconds, so an entry of that run may be missing." % (self.path, self.wait))
+                    return self
+                self.sleep(LOCK_STEP)
+        except OSError as error:
+            self.note = "The history lock %s could not be made (%s); Strata went on without it." % (self.path, error)
+            return self
+
+    def __exit__(self, *exc):
+        if self.held:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+
+def update(root, results, clock=time.monotonic, sleep=time.sleep, alive=pidlock.pid_alive, wait=LOCK_WAIT):
     """Add one run's `results` to `<root>/index.json`; returns `{finding id: history}` for this run's findings.
 
-    The same run id written again replaces its entry. An index that cannot be read is moved aside to
-    `index.unreadable-<runId>.json`, a new one is started, and the return carries a sentence under `"_note"`.
+    The same run id written again replaces its entry. An index that is not a Strata history (bad JSON, bad shape) is
+    moved aside to `index.unreadable-<runId>.json`, a new one is started, and the return carries a sentence under
+    `"_note"`; an index that cannot be read at all (an OSError) is raised, never discarded. The read-modify-write is
+    under `<root>/index.lock` (see `_IndexLock`; a lock not taken within `wait` seconds adds a note and goes on).
     A write failure is raised (the caller decides: a run never stops for it).
     """
     root = Path(root)
-    note = None
-    try:
-        index = load(root)
-    except Refused as error:
-        note = _set_aside(root, results.get("runId"), error)
-        index = _empty()
     run_id = results.get("runId")
-    index["runs"] = [r for r in index["runs"] if r.get("runId") != run_id] + [_run_entry(results)]
-    index["runs"].sort(key=lambda r: _run_key(r.get("runId")), reverse=True)  # newest first
-    _drop_run_from_trends(index["trends"], run_id)
-    _update_trends(index["trends"], results)
-    given = _update_findings(index["findings"], results)
-    index["schema"] = SCHEMA
-    runfolder.write_json(root / INDEX, index)
-    if note:
-        given["_note"] = note
+    with _IndexLock(root, clock, sleep, alive, wait) as guard:
+        notes = [guard.note] if guard.note else []
+        try:
+            index = _read_index(root)
+        except ValueError as error:
+            notes.append(_set_aside(root, run_id, error))
+            index = _empty()
+        index["runs"] = [r for r in index["runs"] if r.get("runId") != run_id] + [_run_entry(results)]
+        index["runs"].sort(key=lambda r: _run_key(r.get("runId")), reverse=True)  # newest first
+        _drop_run_from_trends(index["trends"], run_id)
+        _update_trends(index["trends"], results)
+        given = _update_findings(index["findings"], results)
+        index["schema"] = SCHEMA
+        runfolder.write_json(root / INDEX, index)
+    if notes:
+        given["_note"] = " ".join(notes)
     return given
 
 
@@ -298,10 +398,11 @@ def finding_states(index):
     newest = runs[-1].get("runId") if runs else None
     rows = []
     for key, entry in (index.get("findings") or {}).items():
-        seen = entry.get("runs") or []
-        last = entry.get("lastRun")
+        seen = sorted(entry.get("runs") or [], key=_run_key)
+        last = seen[-1] if seen else entry.get("lastRun")
         row = {"key": key, "kind": entry.get("kind"), "signature": entry.get("signature"),
-               "screen": entry.get("screen"), "firstRun": entry.get("firstRun"), "lastRun": last,
+               "screen": entry.get("screen"), "firstRun": seen[0] if seen else entry.get("firstRun"),
+               "lastRun": last,
                "seenCount": len(seen), "state": None, "quietRuns": 0, "quiet": [], "since": None}
         if last == newest:
             row["state"] = "new" if len(seen) == 1 else "seen"

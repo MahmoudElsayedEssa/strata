@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from strata import history
+from strata.errors import Refused
 
 RUN1 = "run-20261201-100000"
 RUN2 = "run-20261202-100000"
@@ -23,6 +24,24 @@ def test_entry(test_id="t1", screen="MyUsage", digest=DIGEST, sent=500, state="p
             {"n": 1, "events": 100}, {"n": 2, "events": 100}, {"n": 3, "events": 100}],
         "stressors": [], "recoveries": [], "reopens": 0, "signal": None,
     }
+
+
+class FakeClock:
+    """A clock the test moves: `sleep` is the only thing that advances it."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+        self.on_sleep = None
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep()
 
 
 def finding(finding_id="F-0001", kind="crash", signature="NPE at Foo.bar", test="t1", burst=2, event=30):
@@ -173,6 +192,166 @@ class HistoryTest(unittest.TestCase):
         self.assertIsNone(history.events_to_hit(data, finding(test="t9")))
         self.assertIsNone(history.events_to_hit(data, finding(burst=9, event=None)))
         self.assertIsNone(history.events_to_hit(data, finding(burst=None, event=None)))
+
+    def test_events_to_hit_is_unknown_when_an_earlier_burst_is_missing(self):
+        """Never a too-low figure: a finding must not look fixed because a short run covered less than it took."""
+        for name, bursts in (("only the finding's own burst", [{"n": 3, "events": 100}]), ("no bursts", []),
+                             ("a gap", [{"n": 1, "events": 100}, {"n": 3, "events": 100}]),
+                             ("an unknown figure", [{"n": 1, "events": 100}, {"n": 2, "events": None}])):
+            with self.subTest(name):
+                data = results(RUN1, [test_entry(state="found", bursts=bursts)], [finding(burst=3, event=40)])
+                self.assertIsNone(history.events_to_hit(data, data["findings"][0]))
+        both = [{"n": 1, "events": 100}, {"n": 2, "events": 100}]
+        data = results(RUN1, [test_entry(state="found", bursts=both)], [finding(burst=3, event=40)])
+        self.assertEqual(history.events_to_hit(data, data["findings"][0]), 240)
+        self.assertIsNone(history.events_to_hit(data, finding(burst=3, event=None)))  # own burst missing, no position
+
+    def test_a_finding_whose_bursts_are_missing_is_never_quiet(self):
+        """FR-R5"""
+        self.update(results(RUN1, [test_entry(state="found", bursts=[{"n": 3, "events": 100}])], [finding(burst=3)]))
+        self.update(results(RUN2, [test_entry(sent=40)]))
+        (state,) = self.states()
+        self.assertEqual(state["state"], "uncovered")
+
+    def test_screen_digest_and_events_come_from_one_sighting(self):
+        """FR-R5: a count measured on screen B must not be paired with screen A."""
+        other = "cccccccccccccccc"
+        self.update(results(RUN1, [test_entry(state="found", bursts=[])], [finding(burst=2, event=30)]))
+        self.update(results(RUN2, [test_entry(screen="B", digest=other, state="found")], [finding(burst=1, event=1)]))
+        self.update(results(RUN3, [test_entry(sent=2)]))  # MyUsage with DIGEST, 2 events
+        entry = history.load(self.root)["findings"]["crash|NPE at Foo.bar"]
+        self.assertEqual((entry["screen"], entry["digest"], entry["eventsToHit"]), ("B", other, 1))
+        (state,) = self.states()
+        self.assertEqual(state["state"], "uncovered")
+
+    def test_a_known_count_is_not_replaced_by_a_later_sighting_elsewhere(self):
+        """FR-R5"""
+        self.seed_finding()
+        self.update(results(RUN2, [test_entry(screen="B", digest=OTHER_DIGEST, state="found")],
+                            [finding(burst=1, event=1)]))
+        entry = history.load(self.root)["findings"]["crash|NPE at Foo.bar"]
+        self.assertEqual((entry["screen"], entry["digest"], entry["eventsToHit"]), ("MyUsage", DIGEST, 130))
+
+    def test_a_run_written_again_without_a_finding_moves_its_first_and_last_run_back(self):
+        """FR-R5"""
+        self.seed_finding()
+        self.update(results(RUN2, [test_entry(state="found")], [finding()]))
+        self.update(results(RUN2, [test_entry()]))
+        entry = history.load(self.root)["findings"]["crash|NPE at Foo.bar"]
+        self.assertEqual((entry["runs"], entry["firstRun"], entry["lastRun"]), ([RUN1], RUN1, RUN1))
+        (state,) = self.states()
+        self.assertEqual((state["state"], state["lastRun"], state["seenCount"]), ("quiet", RUN1, 1))
+
+    def test_valid_json_that_is_not_a_strata_history_is_kept_aside(self):
+        """FR-R5: a bad shape is an unreadable index, never an error on every later run."""
+        bad = {
+            "list": [],
+            "null run": {"schema": "strata/1", "runs": [None], "findings": {}, "trends": {}},
+            "runs of text": {"schema": "strata/1", "runs": ["x"], "findings": {}, "trends": {}},
+            "finding not a dict": {"schema": "strata/1", "runs": [], "findings": {"k": 3}, "trends": {}},
+            "finding runs null": {"schema": "strata/1", "runs": [], "findings": {"k": {"runs": None}}, "trends": {}},
+            "finding run not text": {"schema": "strata/1", "runs": [], "findings": {"k": {"runs": [1]}}, "trends": {}},
+            "trend not a list": {"schema": "strata/1", "runs": [], "findings": {}, "trends": {"s": "x"}},
+            "trend null": {"schema": "strata/1", "runs": [], "findings": {}, "trends": {"s": [None]}},
+            "points null": {"schema": "strata/1", "runs": [], "findings": {},
+                            "trends": {"s": [{"points": None}]}},
+            "covered null": {"schema": "strata/1", "runs": [{"runId": RUN1, "covered": [None]}], "findings": {},
+                             "trends": {}},
+        }
+        for name, content in bad.items():
+            with self.subTest(name):
+                for old in self.root.iterdir():
+                    old.unlink()
+                (self.root / "index.json").write_text(json.dumps(content), encoding="utf-8")
+                with self.assertRaises(Refused):
+                    history.load(self.root)
+                given = self.update(results(RUN1, [test_entry(state="found")], [finding()]))
+                self.assertIn("index.unreadable-%s.json" % RUN1, given["_note"])
+                self.assertEqual(json.loads((self.root / ("index.unreadable-%s.json" % RUN1)).read_text("utf-8")),
+                                 content)
+                self.assertEqual(given["F-0001"]["state"], "new")
+                self.assertEqual(self.states()[0]["state"], "new")
+
+    def test_a_read_error_raises_and_the_index_is_not_moved_aside(self):
+        """FR-R5: a good history is never discarded because it could not be read this time."""
+        (self.root / "index.json").mkdir()  # reading it raises an OSError, not a bad-JSON error
+        with self.assertRaises(OSError):
+            self.update(results(RUN1, [test_entry()]))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["index.json"])
+
+    def test_the_index_is_locked_while_it_is_updated_and_the_lock_is_removed_after(self):
+        """FR-R5"""
+        seen = []
+        clock = FakeClock()
+        original = history.runfolder.write_json
+        self.addCleanup(setattr, history.runfolder, "write_json", original)
+
+        def spy(path, data):
+            seen.append(sorted(p.name for p in self.root.iterdir()))
+            return original(path, data)
+
+        history.runfolder.write_json = spy
+        history.update(self.root, results(RUN1, [test_entry()]), clock=clock.clock, sleep=clock.sleep)
+        self.assertIn("index.lock", seen[0])
+        self.assertEqual([p.name for p in self.root.iterdir()], ["index.json"])
+        self.assertEqual(clock.sleeps, [])
+
+    def test_the_lock_is_removed_when_the_write_fails(self):
+        original = history.runfolder.write_json
+        self.addCleanup(setattr, history.runfolder, "write_json", original)
+
+        def broken(path, data):
+            raise OSError("disk full")
+
+        history.runfolder.write_json = broken
+        with self.assertRaises(OSError):
+            self.update(results(RUN1, [test_entry()]))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_a_run_waits_for_a_live_holder_then_takes_the_lock(self):
+        """FR-R5"""
+        clock = FakeClock()
+        lock = self.root / "index.lock"
+        lock.write_text("4242", encoding="utf-8")
+        clock.on_sleep = lambda: lock.unlink() if lock.exists() and len(clock.sleeps) == 3 else None
+        given = history.update(self.root, results(RUN1, [test_entry()]), clock=clock.clock, sleep=clock.sleep,
+                               alive=lambda pid: pid == 4242)
+        self.assertEqual(len(clock.sleeps), 3)
+        self.assertNotIn("_note", given)
+        self.assertEqual([p.name for p in self.root.iterdir()], ["index.json"])
+
+    def test_a_lock_that_stays_held_is_waited_on_for_a_bounded_time_then_a_note_is_returned(self):
+        """FR-R5: the run goes on; its history is written, the other holder's lock is left alone."""
+        clock = FakeClock()
+        lock = self.root / "index.lock"
+        lock.write_text("4242", encoding="utf-8")
+        given = history.update(self.root, results(RUN1, [test_entry(state="found")], [finding()]),
+                               clock=clock.clock, sleep=clock.sleep, alive=lambda pid: True)
+        self.assertIn("lock", given["_note"].lower())
+        self.assertGreater(clock.now, 0)
+        self.assertLessEqual(clock.now, history.LOCK_WAIT + 1)
+        self.assertTrue(lock.exists())
+        self.assertEqual(lock.read_text(encoding="utf-8"), "4242")
+        self.assertEqual(given["F-0001"]["state"], "new")
+        self.assertEqual([r["runId"] for r in history.load(self.root)["runs"]], [RUN1])
+
+    def test_a_lock_of_a_dead_process_is_taken_over_without_waiting(self):
+        clock = FakeClock()
+        (self.root / "index.lock").write_text("4242", encoding="utf-8")
+        given = history.update(self.root, results(RUN1, [test_entry()]), clock=clock.clock, sleep=clock.sleep,
+                               alive=lambda pid: False)
+        self.assertNotIn("_note", given)
+        self.assertEqual(clock.sleeps, [])
+        self.assertEqual([p.name for p in self.root.iterdir()], ["index.json"])
+
+    def test_a_device_without_a_model_is_unknown_and_its_serial_is_not_kept(self):
+        """FR-K5: no serial in index.json."""
+        data = results(RUN1, [test_entry(metrics=metrics())])
+        data["device"] = {"serial": "SERIAL-ABC123", "android": "14"}
+        self.update(data)
+        text = (self.root / "index.json").read_text(encoding="utf-8")
+        self.assertNotIn("SERIAL-ABC123", text)
+        self.assertEqual(history.load(self.root)["runs"][0]["device"], "unknown model")
 
     def test_trends_are_kept_per_device_and_build_type(self):
         """FR-R5"""
