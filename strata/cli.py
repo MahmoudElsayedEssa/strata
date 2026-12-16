@@ -210,19 +210,28 @@ def run_profile_build(args):
 
 # -- output ---------------------------------------------------------------------------------------
 
-def _close_stdout():
-    """The reader of our output went away (`| head`): send what is left to nowhere, quietly."""
+_failures = []  # write errors that were not a closed pipe: `main` reports the first (exit 3)
+
+
+def _silence(stream_name):
+    """The reader of this stream went away or it cannot be written: send what is left to the null device, quietly,
+    so that nothing fails again at the interpreter's exit (exit 120)."""
+    stream = getattr(sys, stream_name)
     try:
         null = os.open(os.devnull, os.O_WRONLY)
         try:
-            os.dup2(null, sys.stdout.fileno())
+            os.dup2(null, stream.fileno())
         finally:
             os.close(null)
     except (OSError, ValueError, AttributeError):  # no real file behind it (a test, an embedded caller)
         try:
-            sys.stdout = open(os.devnull, "w")
+            setattr(sys, stream_name, open(os.devnull, "w"))
         except OSError:
             pass
+
+
+def _close_stdout():
+    _silence("stdout")
 
 
 def _say(text=""):
@@ -230,6 +239,18 @@ def _say(text=""):
         print(text)
     except BrokenPipeError:
         _close_stdout()
+    except OSError as error:  # disk full, file too large: the output is lost, which `main` reports (exit 3)
+        _failures.append(error)
+
+
+def _err(text):
+    """One line on stderr that can fail without stopping anything; with no stderr (descriptor 2 closed) there is none."""
+    if sys.stderr is None:
+        return
+    try:
+        print(text, file=sys.stderr)
+    except (OSError, ValueError):
+        _silence("stderr")
 
 
 def _print_json(data):
@@ -263,7 +284,7 @@ def _error(command, as_json, message, code, status="refused"):
     elif as_json:
         _say(json.dumps({"error": message, "exitCode": code}, ensure_ascii=False))
     else:
-        print(_safe(f"strata: {message}"), file=sys.stderr)
+        _err(_safe(f"strata: {message}"))
     return code
 
 
@@ -391,6 +412,9 @@ def _replay_command(target, run_id, folder=None, os_name=os.name):
     if folder is None:  # the runs folder is the default one
         return command, None
     if os_name == "nt":
+        if folder.endswith(("\\", "/")):  # in double quotes `\"` is a literal quote (a drive or share root ends so)
+            return None, ("the runs folder %s ends in a backslash, which a quoted command line reads as a quote; give it "
+                          "to `strata replay` yourself with --runs" % folder)
         if not all(c.isalnum() or c in _NT_SAFE for c in folder):  # cmd.exe and PowerShell act on much else, curly quotes too
             return None, ("the runs folder %s holds characters a command line acts on; give it to `strata replay` "
                           "yourself with --runs" % folder)
@@ -478,10 +502,15 @@ def _texts(value):
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
+def _name(value):
+    return value if isinstance(value, str) and value else "?"
+
+
 def _finding_lines(row):
     tests = ", ".join(map(str, _texts(row.get("tests"))))
     count = row.get("count") if type(row.get("count")) is int else 1
-    lines = [f"{row.get('id')}\t{row.get('kind')}\t{row.get('frame') or row.get('signature')}\tseen {count}x"
+    lines = [f"{_name(row.get('id'))}\t{_name(row.get('kind'))}\t{_name(row.get('frame') or row.get('signature'))}"
+             f"\tseen {count}x"
              + (f" in {tests}" if tests else "")]
     lines += [f"    {line}" for line in _texts(row.get("stack"))[:5]]
     for key in ("capture", "uiDump"):
@@ -624,23 +653,40 @@ def _interrupted(command):
 
 
 def _flush_stdout():
-    """A pipe is block-buffered: a reader that is gone shows here, not at the interpreter's exit. The command's own
-    exit code stands. (`sys.stdout` is None when descriptor 1 was closed: nothing to flush.)"""
+    """The last flush: a pipe is block-buffered, so a reader that is gone shows here, not at the interpreter's exit.
+
+    A closed pipe is not a failure of ours (None: the command's own exit code stands). Any other write error is
+    returned; stdout then goes to the null device so that the exit-time flush cannot fail again (exit 120).
+    `sys.stdout` is None when descriptor 1 was closed: there is nothing to flush."""
     if sys.stdout is None:
-        return
+        return None
     try:
         sys.stdout.flush()
     except BrokenPipeError:
         _close_stdout()
-    except (OSError, ValueError, AttributeError):
-        pass
+    except OSError as error:
+        _close_stdout()
+        return error
+    except ValueError:
+        pass  # a stream that is already closed
+    return None
 
 
 def main(argv):
+    del _failures[:]
+    stop = None
     try:
-        return _main(argv)
-    finally:  # also for `--help` and `--version`, which end in SystemExit
-        _flush_stdout()
+        code = _main(argv)
+    except SystemExit as exit_request:  # `--help` and `--version`: let them end the program after the flush
+        stop, code = exit_request, None
+    failure = _flush_stdout() or (_failures[0] if _failures else None)
+    if failure is not None:  # exit 3 (Strata could not do its job), whatever the command meant to say
+        _close_stdout()
+        _err(f"strata: the output could not be written: {type(failure).__name__}")
+        return 3
+    if stop is not None:
+        raise stop
+    return code
 
 
 def _main(argv):
@@ -652,7 +698,7 @@ def _main(argv):
         if command == "profile":
             return run_profile_build(args)
         if command is None:
-            parser().print_usage(sys.stderr)
+            _err(parser().format_usage().rstrip("\n"))
             return 2
         return COMMANDS[command](args)
     except Refused as refusal:

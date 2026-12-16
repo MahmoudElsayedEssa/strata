@@ -934,6 +934,75 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("font", err)
         self.assertEqual(list(self.locks.glob("*.lock")), [])
 
+    def test_output_that_cannot_be_written_exits_3_with_one_line(self):
+        if os.name == "nt":
+            self.skipTest("RLIMIT_FSIZE is a POSIX limit")
+        import resource
+
+        def no_file_may_grow():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+        for argv in (["recipes"], ["recipes", "--json"], ["schema"], ["schema", "--json"], ["--version"], ["--help"]):
+            with self.subTest(argv=argv):
+                target = self.tmp / "out.txt"
+                with open(target, "wb") as sink:
+                    done = subprocess.run([sys.executable, "-m", "strata", *argv], cwd=ROOT, stdout=sink,
+                                          stderr=subprocess.PIPE, preexec_fn=no_file_may_grow, timeout=30)
+                self.assertEqual(done.returncode, 3, done.stderr)
+                self.assertNotIn(b"Exception ignored", done.stderr)
+                self.assertEqual(len(done.stderr.decode("utf-8").strip().splitlines()), 1, done.stderr)
+                self.assertIn("strata: the output could not be written: ", done.stderr.decode("utf-8"))
+
+    def test_a_closed_error_stream_keeps_the_exit_code(self):
+        class Closed:
+            def write(self, text):
+                raise BrokenPipeError(32, "Broken pipe")
+
+            def flush(self):
+                raise BrokenPipeError(32, "Broken pipe")
+
+        for argv, code in ((["bogus"], 2), ([], 2), (["status", "x", "--runs", str(self.tmp / "none")], 2)):
+            with self.subTest(argv=argv):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(Closed()):
+                    self.assertEqual(cli.main(argv), code)
+        if os.name != "nt":
+            for argv in (["bogus"], []):
+                with self.subTest(real=argv):
+                    reader, writer = os.pipe()
+                    os.close(reader)
+                    try:
+                        done = subprocess.run([sys.executable, "-m", "strata", *argv], cwd=ROOT, stderr=writer,
+                                              stdout=subprocess.PIPE, timeout=30)
+                    finally:
+                        os.close(writer)
+                    self.assertEqual(done.returncode, 2)
+                    self.assertEqual(done.stdout, b"")
+
+    def test_a_missing_error_stream_never_sends_the_error_line_to_stdout(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(sys, "stderr", None):
+            self.assertEqual(cli.main(["bogus"]), 2)
+            self.assertEqual(cli.main([]), 2)
+        self.assertEqual(out.getvalue(), "")
+        if os.name != "nt":
+            done = subprocess.run([sys.executable, "-m", "strata", "bogus"], cwd=ROOT, stdout=subprocess.PIPE,
+                                  preexec_fn=lambda: os.close(2), timeout=30)
+            self.assertEqual((done.returncode, done.stdout), (2, b""))
+
+    def test_a_finding_without_an_id_or_frame_shows_a_question_mark_not_none(self):
+        root = self.finding_run([{"kind": "crash"}, {"id": None, "kind": None, "x": "\ud800"}])
+        code, out, err = call("findings", "latest", "--runs", str(root))
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("None", out)
+        self.assertIn("?\tcrash\t?", out)
+
+    def test_an_nt_runs_folder_ending_in_a_backslash_gives_no_command(self):
+        for folder in ("C:\\", "\\\\server\\share\\", "C:\\runs\\"):
+            with self.subTest(folder=folder):
+                command, note = cli._replay_command("F-0001", "run-1", folder, os_name="nt")
+                self.assertIsNone(command)
+                self.assertIn(folder, note)
+
     def test_a_closed_pipe_is_quiet_and_a_plain_error_is_exit_3(self):
         class Closed:
             encoding = "utf-8"
