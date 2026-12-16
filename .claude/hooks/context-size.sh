@@ -2,8 +2,8 @@
 # Says when this session has grown big. Every call re-sends the whole context, so a long session pays for all
 # of it again on each call (docs/autopilot.md#routing-who-does-what).
 # UserPromptSubmit: past 200k tokens per call it says so. It never blocks anything.
-# There is no build limit: the product owner removed it (2026-12-16) so the autopilot lead never stops for size;
-# when the context fills, Claude Code compacts it and the lead carries on from STATE.md and the task file.
+# It refuses no build. The autopilot lead hands over to a new session after 10 merged steps or once this has
+# reported (owner, 2026-12-17; docs/autopilot.md#routing-who-does-what); the hook only says the size.
 # Self-check: sh .claude/hooks/context-size.sh --check
 limit=200000
 

@@ -20,8 +20,9 @@ if (!task || !step || !base || !branch) throw new Error('args needs task, step, 
 const isSha = (v) => typeof v === 'string' && /^[0-9a-f]{7,40}$/.test(v)
 const givenSha = typeof args.reviewedSha === 'string' ? args.reviewedSha.trim().toLowerCase() : args.reviewedSha
 if (givenSha !== undefined && !isSha(givenSha)) throw new Error('reviewedSha must be a commit sha (7 to 40 hex digits): the REVIEWED_SHA of the last review')
-if (args.findings !== undefined && !(givenSha && Array.isArray(args.findings) && args.findings.length && args.findings.every((f) => typeof f === 'string'))) throw new Error('findings must be a list of finding lines, given together with reviewedSha')
-const resume = givenSha ? { sha: givenSha, findings: args.findings || [] } : null
+const givenFindings = Array.isArray(args.findings) && args.findings.length > 0 && args.findings.every((f) => typeof f === 'string')
+if ((givenSha !== undefined || args.findings !== undefined) && !(givenSha && givenFindings)) throw new Error('reviewedSha and findings go together: the last REVIEWED_SHA and the list of open finding lines')
+const resume = givenSha ? { sha: givenSha, findings: args.findings } : null
 const worktree = `../${(args && args.repo) || 'repo'}-${branch.replace(/[^A-Za-z0-9._-]/g, '-')}`
 
 const BUILD = {
@@ -61,11 +62,14 @@ const where = `Task file: tasks/${task}-*.md, step ${step}. Base branch: ${base}
 const ownTests = 'Run only your own tests (TEST_SOME_CMD with their names); the next stage runs the gate, once. Commit everything before you return.'
 
 let rescued = false
+let plannerFixTold = false
 const flaky = new Set()
 
 function build(feedback) {
+  const plannerFix = resume && !plannerFixTold ? ` The planner wrote the exact fix for step ${step} in the task file: apply it first, as written.` : ''
+  plannerFixTold = true
   const start = feedback
-    ? `Continue in the existing worktree.${resume ? ` The planner wrote the exact fix for step ${step} in the task file: apply it first, as written.` : ''} Fix every item below in this one run and rerun only the tests they touch. An item about a test and code this step did not touch is not yours: leave it and return BLOCKED with kind environment and the evidence.\n${feedback.join('\n')}`
+    ? `Continue in the existing worktree.${plannerFix} Fix every item below in this one run and rerun only the tests they touch. An item about a test and code this step did not touch is not yours: leave it and return BLOCKED with kind environment and the evidence.\n${feedback.join('\n')}`
     : `Create the worktree if it does not exist: git worktree add -b ${branch} ${worktree} ${base} (or without -b if the branch exists). Then implement the step.`
   return agent(`${where}\n${start}\n${ownTests}\nReturn status, the step branch HEAD sha and a short summary; when BLOCKED, its kind.`, {
     agentType: 'implementer', phase: 'Build', label: feedback ? `fix ${task}/${step}` : `build ${task}/${step}`, schema: BUILD,
@@ -125,7 +129,7 @@ async function buildUntilGreen(feedback) {
   }
 }
 
-let { built, gate } = await buildUntilGreen(resume && resume.findings.length ? resume.findings : null)
+let { built, gate } = await buildUntilGreen(resume ? resume.findings : null)
 let verdict = null
 let findings = resume ? resume.findings : []
 let reviewedAt = resume ? resume.sha : null

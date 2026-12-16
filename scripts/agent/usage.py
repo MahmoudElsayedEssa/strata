@@ -88,7 +88,7 @@ def step_in(text):
     A brief that names one folder '.claude/worktrees/s7m2' and 'task T-001' gives 'T-001--s7m2'."""
     match = STEP.search(text)
     if not match:
-        folders, tasks = set(re.findall(r"worktrees/s(\d+\w*)", text)), set(re.findall(r"\btask (T-\d+)\b", text))
+        folders, tasks = set(re.findall(r"worktrees/s(\d+\w*)", text)), set(re.findall(r"\btask (T-\d+)\b", text, re.IGNORECASE))
         return f"{tasks.pop()}--s{folders.pop()}" if len(folders) == 1 and len(tasks) == 1 else ""
     step = match.group(0).split("..")[-1].lstrip(".").removeprefix("origin/")
     folder = re.fullmatch(r"(?:.*/)?[^/]+?-(t-\d+)-(.+)", step, re.IGNORECASE)
