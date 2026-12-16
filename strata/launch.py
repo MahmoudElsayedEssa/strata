@@ -95,7 +95,7 @@ def detach(options, env=None, tests=None):
         if meta.get("name") is not None:
             request["plan"] = meta["name"]
         runfolder.write_json(folder / runfolder.REQUEST, request)
-    except OSError as error:
+    except (OSError, TypeError, ValueError) as error:  # `write_json` also refuses what is not JSON
         return _not_started(options, env, folder, run_id, started_at,
                             "Strata could not prepare the run folder: %s. Check that the folder can be written." % error)
     try:
@@ -134,6 +134,22 @@ def child(folder, env=None):
     return outcome
 
 
+def _screens_of_the_catalogue(options, tests):
+    """A foreground run cannot change a screen entry (its `noCapture`, how it is opened, what gates it): a request
+    that does is refused. Each test's screen must be the catalogue's entry of the same id, as the parent drew it."""
+    if not tests:
+        return tests
+    _, catalogue = runner.profile_for(options)
+    entries = {entry.get("id"): json.loads(json.dumps(entry)) for entry in catalogue if isinstance(entry, dict)}
+    for test in tests:
+        screen = test.get("screen") if isinstance(test, dict) else None
+        if not isinstance(screen, dict) or entries.get(screen.get("id")) != json.loads(json.dumps(screen)):
+            shown = screen.get("id") if isinstance(screen, dict) else None
+            raise Refused("request.json: the screen %r of a test is not the one in today's catalogue; Strata does not "
+                          "open it." % (shown,))
+    return tests
+
+
 def _tests_of(options, tests):
     """The tests a child may run. A request is a file anyone can edit: input recorded for a replay (`replay`, the
     events files `bursts._script` sends as they are) is trusted only when it is what `replay.build_test` makes of the
@@ -144,7 +160,7 @@ def _tests_of(options, tests):
             if isinstance(test, dict) and ("replay" in test or "replayOf" in test):
                 raise Refused("request.json: a test carries recorded input to replay, but the request is not a replay; "
                               "Strata does not send it.")
-        return tests
+        return _screens_of_the_catalogue(options, tests)
     target, run_ref, until_first = _replay_arguments(options)
     found = replays.load(options.runs, target, run_ref)
     _, catalogue = runner.profile_for(options)
@@ -188,8 +204,10 @@ def replay(options, env=None):
         found = replays.load(options.runs, target, run_ref)
         _, catalogue = runner.profile_for(options)
         test = replays.build_test(found, catalogue, until_first)  # every refusal of the files comes here, before the device
-        if options.detach:
-            return detach(options, env, tests=[test])  # the request keeps `replay`: the child records
+        if options.detach:  # the request keeps `replay`; the run is pinned: `latest` would be the child's own folder
+            pinned = runfolder.run_id_of(found.run_folder.name) or found.run_folder.name
+            options = dataclasses.replace(options, replay=dict(options.replay, run=pinned))
+            return detach(options, env, tests=[test])
         prepared = prepare.open_device(
             runner._profile_ref(options), serial=options.device, package=options.package,
             captures_off=options.no_captures, adb_path=env.adb_path, run=env.run, make_device=env.make_device,
@@ -219,7 +237,8 @@ def _after_replay(options, env, outcome, found, printed=None):
     Only a replay that sent its bursts counts: a refused or stopped run (exit 2, 3), a test that did not run, was
     blocked or failed, or sent no input says so on stderr and records nothing. The class recorded is the new run's
     own (its manifest knows what the run found out). Where it cannot be read, the class printed before the start
-    stands; the child printed none, so it records nothing and says why. The exit code stays the run's."""
+    stands; the child printed none, so it records nothing and says why. The exit code stays the run's. A replay that
+    ends with exit 4 (the device was not put back) still counts when its test sent bursts: the input was sent (FR-F3)."""
     if outcome.folder is None:
         return
 

@@ -171,6 +171,26 @@ class DetachTest(LaunchCase):
         self.assertEqual((data["status"], data["exitCode"]), ("refused", 2))
         self.assertEqual(control.status(self.runs, data["runId"])["status"], "refused")
 
+    def test_a_request_that_is_not_json_leaves_a_refused_folder(self):
+        for error in (TypeError("Object of type X is not JSON serializable"), ValueError("Out of range float values")):
+            with self.subTest(type(error).__name__):
+                self.err.clear()
+                real = runfolder.write_json
+
+                def write_json(path, data, *args, **kwargs):
+                    if Path(path).name == runfolder.REQUEST:
+                        raise error
+                    return real(path, data, *args, **kwargs)
+
+                with mock.patch.object(runfolder, "write_json", side_effect=write_json):
+                    outcome = self.started()
+                self.assertEqual(outcome.exit_code, 2)
+                self.assertEqual(self.popen.calls, [])
+                folder = self.run_folders()[-1]
+                data = self.results_in(folder)
+                self.assertEqual((data["status"], data["exitCode"]), ("refused", 2))
+                self.assertEqual(control.status(self.runs, data["runId"])["status"], "refused")
+
     def test_a_request_and_its_refusal_that_both_cannot_be_written_leave_no_folder(self):
         with mock.patch.object(runfolder, "write_json", side_effect=OSError("disk full")):
             outcome = self.started()
@@ -378,8 +398,8 @@ class ReplayCase(LaunchCase):
         self.original = self.runs / "2026-12-10_09-00-00"
         self.recent("https://stg.etisalat.eg/a")
 
-    def replay_options(self, target="F-0001", **changes):
-        changes.setdefault("replay", {"target": target, "run": RUN_ID, "untilFirst": False})
+    def replay_options(self, target="F-0001", run=RUN_ID, **changes):
+        changes.setdefault("replay", {"target": target, "run": run, "untilFirst": False})
         return self.run_options(**changes)
 
     def original_finding(self):
@@ -552,6 +572,16 @@ class ReplayTest(ReplayCase):
         self.assertEqual(shown["reproduced"], {"times": 1, "of": 1})
         self.assertNotIn("start.loggedIn not compared", shown["differs"])
 
+    def test_a_detached_replay_of_the_latest_run_pins_the_run_it_resolved(self):
+        options = self.replay_options(run="latest", detach=True)
+        outcome = launch.replay(options, self.env())
+        self.assertEqual(outcome.exit_code, 0)
+        request = self.request_of(outcome.folder)
+        self.assertEqual(request["options"]["replay"], {"target": "F-0001", "run": RUN_ID, "untilFirst": False})
+        done = launch.child(outcome.folder, self.env(run_test=self.replay_test(True)))  # `latest` is now its own folder
+        self.assertEqual(done.exit_code, 1)
+        self.assertEqual(self.original_finding()["replay"]["reproduced"], {"times": 1, "of": 1})
+
     def test_replay_with_detach_goes_through_detach_with_its_test(self):
         with mock.patch.object(launch, "detach", return_value=runner.Outcome(0, "run-1", None)) as spy:
             outcome = launch.replay(self.replay_options(detach=True), self.env())
@@ -688,6 +718,49 @@ class ChildReplayTest(ReplayCase):
         done = launch.child(folder, self.env(run_test=self.replay_test(False, seen=seen)))
         self.assertEqual(done.exit_code, 0)
         self.assertEqual([json.loads(json.dumps(t)) for t in seen], [json.loads(json.dumps(test))])
+
+    def edit_catalogue(self, change):
+        path = self.profile_folder / "catalogue.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(next(entry for entry in data["screens"] if entry["id"] == "Home"))
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_a_request_whose_screen_is_not_the_catalogues_is_refused_before_the_device(self):
+        before = (self.original / runfolder.RESULTS).read_bytes()
+        self.edit_catalogue(lambda entry: entry.update(noCapture=True))
+        _, _, _, honest = runner.tests_for(self.run_options(), self.env())
+        self.assertIs(honest[0]["screen"]["noCapture"], True)
+
+        def drop_no_capture(test):
+            test["screen"].pop("noCapture")
+
+        def change_url(test):
+            test["screen"]["open"]["url"] = "https://evil.example/?x=1"
+
+        def change_kind(test):
+            test["screen"]["open"] = {"kind": "app"}
+
+        def unknown(test):
+            test["screen"] = dict(test["screen"], id="Nowhere")
+
+        for name, change in (("noCapture dropped", drop_no_capture), ("open.url changed", change_url),
+                             ("open.kind changed", change_kind), ("a screen not in the catalogue", unknown)):
+            with self.subTest(name):
+                self.err.clear()
+                tests = json.loads(json.dumps(honest))
+                change(tests[0])
+                run_id, folder = self.request_folder(self.run_options(), tests)
+                self.assert_refused_before_the_device(folder, run_id, before)
+
+    def test_an_honest_request_is_not_refused_for_its_screens(self):
+        self.edit_catalogue(lambda entry: entry.update(noCapture=True))
+        for name, options in (("screens and recipes", self.run_options()), ("a plan", self.options(plan="two-tests"))):
+            with self.subTest(name):
+                self.cold(log_line(50, APP_PID, request(STAGING)))
+                outcome = launch.detach(options, self.env())
+                self.assertEqual(outcome.exit_code, 0)
+                done = launch.child(outcome.folder, self.env(run_test=self.fake_test()))
+                self.assertEqual(done.exit_code, 0)
 
     def test_a_child_never_makes_a_dry_run_of_a_request(self):
         outcome = self.started()
