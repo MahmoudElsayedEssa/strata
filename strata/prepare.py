@@ -106,7 +106,7 @@ def start_server(adb_path: str, run=subprocess.run) -> None:
     """Start the adb server before anything reads a device, so its start-up chatter never reaches a read (FR-D1)."""
     done = _run_adb(adb_path, ["start-server"], run, 60)
     if getattr(done, "returncode", 0):
-        said = (done.stderr or b"").decode("utf-8", "replace").strip()[:200]
+        said = redact.redact((done.stderr or b"").decode("utf-8", "replace").strip())[:200]
         raise Refused("`adb start-server` failed (exit %s)%s. Check that adb works and try again."
                       % (done.returncode, ": " + said if said else ""))
 
@@ -231,7 +231,7 @@ def take_device(prepared: Prepared, run_id: str, lock_folder=LOCKS, alive=None) 
         lock.release()
         keys = ", ".join(entry.key for entry in prepared.journal.pending()) or "unknown"
         raise NotRestored(
-            "The device gave no answer while changes from an earlier run were put back (%s); still to put back: %s. "
+            "The device gave no answer while changes from an earlier run were put back (%s); entries still in the journal: %s. "
             "Run `strata restore` when the device answers." % (error, keys)) from error
     except BaseException:
         lock.release()

@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -75,7 +76,7 @@ class Journal:
         self.entries = self.load()
 
     def load(self) -> List[Entry]:
-        entries = self._read(self.file)
+        entries = self._read(self.file, own=True)
         if self.old_file != self.file:
             # Both files can exist (an older build wrote the old name after a newer one wrote the
             # new): merge, new entries first, old ones whose key is not there yet.
@@ -83,22 +84,32 @@ class Journal:
             entries += [e for e in self._read(self.old_file) if e.key not in known]
         return entries
 
-    def _read(self, source: Path) -> List[Entry]:
-        if not self._exists(source):
+    def _read(self, source: Path, own: bool = False) -> List[Entry]:
+        if not self._exists(source, own):
             return []
         try:
-            return [Entry(**e) for e in json.loads(source.read_text(encoding="utf-8"))["entries"]]
-        except (ValueError, KeyError, TypeError, OSError) as error:  # ValueError covers bad JSON and bad bytes
+            entries = json.loads(source.read_text(encoding="utf-8"))["entries"]
+            for e in entries:
+                if not all(isinstance(e[name], str) for name in ("key", "read", "restore", "original")):
+                    raise TypeError("an entry field is not text")
+            return [Entry(**e) for e in entries]
+        except (ValueError, KeyError, TypeError, OSError, RecursionError) as error:  # ValueError covers bad JSON and bad bytes
             raise Refused("The journal file %s cannot be read (%s: %s). It may hold changes still to be put back "
                           "on the device: fix the file or move it away, then try again. Strata does not delete it."
                           % (source, type(error).__name__, error)) from error
 
     @staticmethod
-    def _exists(path: Path) -> bool:
+    def _exists(path: Path, own: bool = False) -> bool:
         try:
             return path.exists()
-        except OSError:  # a raw serial is not always a valid file name (Windows)
-            return False
+        except OSError as error:
+            if not own:  # an old raw serial is not always a valid file name (Windows): then there is no such file
+                return False
+            if error.errno in (errno.ENOENT, errno.ENOTDIR):
+                return False
+            raise Refused("The journal file %s cannot be checked (%s: %s). It may hold changes still to be put back "
+                          "on the device: make the folder readable, then try again."
+                          % (path, type(error).__name__, error)) from error
 
     def _drop_old(self):
         if self.old_file != self.file:
@@ -167,13 +178,14 @@ class Journal:
 
     def restore(self) -> List[Problem]:
         self.device.shell(STOP_MONKEY)
-        problems, kept = [], []
-        for entry in reversed(self.entries):
+        problems = []
+        for entry in reversed(list(self.entries)):
             self.device.shell(entry.restore.replace("{original}", entry.original))
             actual = self.device.shell(entry.read)
             if actual != entry.original:
                 problems.append(Problem(entry.key, entry.original, actual))
-                kept.insert(0, entry)
-        self.entries = kept
-        self.save()
+            else:
+                # Saved after each entry: a timeout later on leaves only the entries not yet put back.
+                self.entries = [e for e in self.entries if e is not entry]
+                self.save()
         return problems

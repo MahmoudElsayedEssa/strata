@@ -337,6 +337,51 @@ class JournalTest(unittest.TestCase):
         journal.reload()
         self.assertEqual([e.key for e in journal.pending()], ["font"])
 
+    def test_entry_fields_of_the_wrong_type_are_refused_naming_the_file(self):
+        path = self.folder / "phone-1.json"
+        good = {"key": "font", "read": "r", "restore": "s", "original": "1.0"}
+        for field, value in (("read", 1), ("restore", None), ("key", []), ("original", {})):
+            with self.subTest(field):
+                path.write_text(json.dumps({"entries": [dict(good, **{field: value})]}), encoding="utf-8")
+                with self.assertRaises(Refused) as caught:
+                    self.journal()
+                self.assertIn(str(path), str(caught.exception))
+                self.assertTrue(path.exists())
+
+    def test_a_very_deep_journal_is_refused(self):
+        path = self.folder / "phone-1.json"
+        path.write_text('{"entries": ' + "[" * 100000 + "]" * 100000 + "}", encoding="utf-8")
+        with self.assertRaises(Refused) as caught:
+            self.journal()
+        self.assertIn(str(path), str(caught.exception))
+
+    def test_a_journal_that_cannot_be_checked_is_refused_not_empty(self):
+        path = self.folder / "phone-1.json"
+        real = Path.exists
+
+        def exists(this, *args, **options):
+            if this == path:
+                raise PermissionError(13, "Permission denied")
+            return real(this, *args, **options)
+
+        with mock.patch.object(Path, "exists", exists):
+            with self.assertRaises(Refused) as caught:
+                self.journal()
+        self.assertIn(str(path), str(caught.exception))
+
+    def test_a_timeout_on_the_second_restore_keeps_only_that_entry(self):
+        from strata.adb import DeviceTimeout
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        # Restore goes last entry first: wifi goes back, then the font command times out.
+        self.device.on("settings put system font_scale 1.0",
+                       lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(DeviceTimeout):
+            journal.restore()
+        self.assertEqual([e.key for e in self.journal().pending()], ["font"])
+        self.assertEqual(self.device.settings["global wifi_on"], "1")
+
 
 if __name__ == "__main__":
     unittest.main()

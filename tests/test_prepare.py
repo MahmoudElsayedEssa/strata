@@ -337,6 +337,21 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
         self.assertEqual([entry.key for entry in prepared.journal.pending()], ["font"])  # still pending for `strata restore`
 
+    def test_take_device_names_the_entries_still_in_the_journal(self):
+        self.leftover_journal()
+        prepared = self.open()
+        self.device.on(STOP_MONKEY, lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(NotRestored) as caught:
+            prepare.take_device(prepared, "run-mine", self.lock_folder)
+        self.assertIn("entries still in the journal: font", str(caught.exception))
+        self.assertNotIn("still to put back", str(caught.exception))
+
+    def test_adb_start_server_errors_are_redacted(self):
+        with self.assertRaises(Refused) as caught:
+            self.open(run=FakeRun(start_fails="error: token=abc123def"))
+        self.assertNotIn("abc123def", str(caught.exception))
+        self.assertIn("start-server", str(caught.exception))
+
     def test_the_lock_is_freed_when_restore_fails_for_any_other_reason(self):
         for error in (RuntimeError("boom"), KeyboardInterrupt()):
             with self.subTest(type(error).__name__):
