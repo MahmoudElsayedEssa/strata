@@ -1,5 +1,7 @@
+import hashlib
 import json
 import os
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -33,26 +35,59 @@ class Problem:
     actual: str
 
 
+def file_name(serial: str) -> str:
+    """File name for a serial. Same cleaning rule as the lock and consent names
+    (strata/lock.py `_clean`, strata/rules.py): anything but [A-Za-z0-9._-] becomes `_`.
+    A serial that needed cleaning also gets a short hash of the raw serial, so `a:b` and
+    `a_b` never share a file; a serial that is already clean keeps its old name."""
+    clean = re.sub(r"[^A-Za-z0-9._-]", "_", serial)
+    if clean == serial:
+        return serial + ".json"
+    return "%s-%s.json" % (clean, hashlib.sha1(serial.encode("utf-8")).hexdigest()[:8])
+
+
 class Journal:
     def __init__(self, device, serial: str, folder: Optional[Path] = None):
         self.device, self.serial = device, serial
         self.folder = Path(folder) if folder else default_folder()
-        self.file = self.folder / f"{serial}.json"
+        self.file = self.folder / file_name(serial)
+        # Before the name was cleaned the file used the raw serial: a leftover there is still read
+        # and restored, and removed once the new file takes over (leftovers are never lost).
+        self.old_file = self.folder / f"{serial}.json"
         self.entries = self.load()
 
     def load(self) -> List[Entry]:
-        if not self.file.exists():
-            return []
-        return [Entry(**e) for e in json.loads(self.file.read_text())["entries"]]
+        source = self.file
+        if not self._exists(source):
+            source = self.old_file
+            if source == self.file or not self._exists(source):
+                return []
+        return [Entry(**e) for e in json.loads(source.read_text())["entries"]]
+
+    @staticmethod
+    def _exists(path: Path) -> bool:
+        try:
+            return path.exists()
+        except OSError:  # a raw serial is not always a valid file name (Windows)
+            return False
+
+    def _drop_old(self):
+        if self.old_file != self.file:
+            try:
+                self.old_file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def save(self):
         if not self.entries:
             self.file.unlink(missing_ok=True)
+            self._drop_old()
             return
         self.folder.mkdir(parents=True, exist_ok=True)
         temporary = self.file.with_suffix(".json.tmp")
         temporary.write_text(json.dumps({"serial": self.serial, "entries": [asdict(e) for e in self.entries]}, indent=1))
         os.replace(temporary, self.file)
+        self._drop_old()
 
     def pending(self) -> List[Entry]:
         return list(self.entries)
