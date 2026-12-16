@@ -1040,6 +1040,156 @@ class EndOfRunTest(RunCase):
                     left.unlink()
                 file.unlink()
 
+    # -- 7z26: runner cleanup (the home as `~`, unprintable errors, a stop inside `take_device`) ----
+
+    def test_the_home_folder_is_a_tilde_on_windows_too(self):
+        cases = (
+            ("posix", "posix", "/Users/ahmed", "see /Users/ahmed/x", "see ~/x"),
+            ("posix, a longer name", "posix", "/Users/ahmed", "see /Users/ahmedsalem/x", "see /Users/ahmedsalem/x"),
+            ("posix, a trailing slash", "posix", "/Users/ahmed/", "see /Users/ahmed/x", "see ~/x"),
+            ("posix, a path inside another", "posix", "/Users/ahmed", "see /srv/Users/ahmed/x", "see /srv/Users/ahmed/x"),
+            ("posix, nothing", "posix", "/", "see /x", "see /x"),
+            ("nt", "nt", "C:\\Users\\Ahmed", "C:\\Users\\Ahmed\\sdk", "~\\sdk"),
+            ("nt, other case", "nt", "C:\\Users\\Ahmed", "c:\\users\\ahmed\\sdk", "~\\sdk"),
+            ("nt, doubled", "nt", "C:\\Users\\Ahmed", "C:\\\\Users\\\\Ahmed\\\\sdk", "~\\\\sdk"),
+            ("nt, forward slashes", "nt", "C:\\Users\\Ahmed", "C:/Users/Ahmed/sdk", "~/sdk"),
+            ("nt, a longer name", "nt", "C:\\Users\\Ahmed", "C:\\Users\\Ahmed2\\x", "C:\\Users\\Ahmed2\\x"),
+            ("nt, a trailing backslash", "nt", "C:\\Users\\Ahmed\\", "C:\\Users\\Ahmed\\sdk", "~\\sdk"),
+            ("posix keeps the case", "posix", "/Users/Ahmed", "/users/ahmed/x", "/users/ahmed/x"),
+        )
+        for name, os_name, home, text, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(runner._home_as_tilde(text, home=home, os_name=os_name), expected)
+
+    def test_an_error_that_cannot_be_printed_still_ends_the_run(self):
+        class Unprintable(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        with mock.patch.object(prepare, "cold_start", side_effect=Unprintable()):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"]), ("interrupted", 3))
+        self.assertEqual(data["reason"], "Strata failed: Unprintable: <unprintable>")
+        self.assertEqual(self.event_types(outcome)[-1]["reason"], data["reason"])
+        self.assertTrue((outcome.folder / "report.html").exists())
+        self.assertEqual(self.locks_left(), [])
+
+    def test_a_restore_failure_shows_the_home_as_a_tilde(self):
+        home = os.path.expanduser("~")
+        if len(home.rstrip("/\\")) <= 1:
+            self.skipTest("no home folder to show")
+
+        def cold_start(prepared, *args, **kwargs):
+            prepared.journal.restore = mock.Mock(side_effect=OSError(home + "/x locked"))
+            raise RuntimeError("boom")
+
+        with mock.patch.object(prepare, "cold_start", cold_start):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["exitCode"], data["restored"]), (4, False))
+        actual = data["problems"][0]["actual"]
+        self.assertIn("~/x locked", actual)
+        self.assertNotIn(home, actual)
+
+    def test_an_interrupt_in_take_device_with_nothing_pending_exits_3(self):
+        self.cold(log_line(50, APP_PID, request(STAGING)))
+        with mock.patch.object(prepare, "take_device", side_effect=KeyboardInterrupt()):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], data["restored"], outcome.exit_code),
+                         ("stopped", 3, True, 3))
+        self.assertNotIn("strata restore", json.dumps(data["problems"]))
+        self.assertEqual(data["problems"], [])
+        self.assertEqual(self.event_types(outcome)[-1]["exitCode"], 3)
+        self.assertEqual(self.locks_left(), [])
+
+    def test_a_ctrl_c_in_the_real_take_device_releases_the_lock_and_keeps_the_rest(self):
+        self.device.settings["system font_scale"] = "1.0"
+        self.device.settings["global animator_duration_scale"] = "1.0"
+        left = Journal(self.device, EMULATOR_SERIAL, self.journal)  # what a run that died left, no lock
+        left.change("font", read="settings get system font_scale", apply="settings put system font_scale 1.5",
+                    restore="settings put system font_scale {original}")
+        left.change("animations", read="settings get global animator_duration_scale",
+                    apply="settings put global animator_duration_scale 0",
+                    restore="settings put global animator_duration_scale {original}")
+        first = "settings put global animator_duration_scale 1.0"  # put back first: the last one journaled
+        second = "settings put system font_scale 1.0"
+        self.device.log.clear()
+
+        def stop():
+            raise KeyboardInterrupt()
+
+        self.device.on(second, stop)
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual((data["exitCode"], data["restored"], outcome.exit_code), (4, False, 4))
+        self.assertIn("strata restore", json.dumps(data["problems"]))
+        self.assertEqual(list(self.locks.iterdir()) if self.locks.exists() else [], [])
+        pending = Journal(self.device, EMULATOR_SERIAL, self.journal).pending()
+        self.assertEqual([entry.key for entry in pending], ["font"])
+        self.assertEqual(self.device.log.count(first), 1)
+        self.assertEqual(self.device.log.count(second), 1)
+        self.assertEqual(self.device.log[-1], second)  # nothing was sent after the Ctrl-C
+
+    def test_a_detached_plan_run_keeps_its_plan_name(self):
+        _, _, _, tests = runner.tests_for(self.run_options(), self.env())
+        for name, given, expected in (("a name", "checkout", "checkout"), ("not a text", 5, None),
+                                      ("no key", None, None)):
+            with self.subTest(name):
+                self.cold(log_line(50, APP_PID, request(STAGING)))
+                run_id, folder = runfolder.new_run(
+                    self.runs, datetime.datetime(2026, 12, 17, 10, 0, 0) + datetime.timedelta(minutes=len(name)))
+                options = self.run_options(from_request=str(folder))
+                request_data = runner.options_to_request(options, tests)
+                if name != "no key":
+                    request_data["plan"] = given
+                runfolder.write_json(folder / runfolder.REQUEST, request_data)
+                outcome = runner.run(options, self.env(run_test=self.fake_test()), tests=tests)
+                data = self.results_of(outcome)
+                self.assertEqual(data["status"], "completed")
+                self.assertEqual(data["plan"]["name"], expected)
+
+    def test_given_tests_without_a_readable_request_have_no_plan_name(self):
+        _, _, _, tests = runner.tests_for(self.run_options(), self.env())
+        self.assertEqual(runner._given_tests(self.run_options(from_request=str(self.tmp / "nowhere")), tests)["name"],
+                         None)
+        self.assertEqual(runner._given_tests(self.run_options(), tests)["name"], None)
+
+    def test_the_end_of_the_run_happens_once_across_both_end_paths(self):
+        """(at) R1: `before_run_ended` ran, then the run failed: `_ended_early` does not end the observer again."""
+        def run_plan(session, tests, *args, **kwargs):
+            session.runlog.emit("test-started", test="t1", screen="s", recipe="taps")
+            session.runlog.emit("test-ended", test="t1", state="passed", reason=None)
+            session.before_run_ended()
+            raise RuntimeError("boom")
+
+        original = observe.Observer.end_run
+        calls = []
+
+        def counted(observer):
+            calls.append(1)
+            return original(observer)
+
+        with mock.patch.object(observe.Observer, "end_run", counted), \
+                self.end_run_adding(self.leak_with_event("t1")), mock.patch.object(engine, "run_plan", run_plan):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        events_seen = self.event_types(outcome)
+        found = [e for e in events_seen if (e["type"], e.get("state"), e.get("test")) == ("test-ended", "found", "t1")]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(len([e for e in events_seen if e["type"] == "finding"]), 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((events_seen[-1]["type"], events_seen[-1]["exitCode"]), ("run-ended", 3))
+        self.assertEqual((data["status"], data["exitCode"], outcome.exit_code), ("interrupted", 3, 3))
+        self.assertEqual(data["tests"][0]["state"], "found")
+
+    def test_a_second_end_after_an_interrupt_between_done_and_answer_does_not_raise(self):
+        """(at) R2: `done` is set before `answer` exists; a second call must still return an answer."""
+        ending = {"done": True}
+        answer = runner._end_observer(mock.Mock(), mock.Mock(), [], ending)
+        self.assertEqual(answer, {"reason": None, "findings": []})
+
     # -- 7z25: the observer's end of the run comes before `run-ended` ---------------------------
 
     def test_the_stream_ends_with_the_final_exit_code_after_a_late_leak(self):

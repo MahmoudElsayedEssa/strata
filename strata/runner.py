@@ -284,7 +284,14 @@ def _given_tests(options, tests):
     _check_given(tests)
     if options.max_minutes is not None and not recipes.minutes_ok(options.max_minutes):
         raise Refused("--max-minutes " + recipes.MINUTES_PROBLEM)
-    return {"name": None, "maxMinutes": options.max_minutes}
+    name = None
+    if options.from_request:  # a detached run keeps the name of its plan (the request's top-level `plan`)
+        try:
+            given = runfolder.read_json(Path(options.from_request) / runfolder.REQUEST).get("plan")
+            name = given if isinstance(given, str) else None
+        except Exception:
+            name = None
+    return {"name": name, "maxMinutes": options.max_minutes}
 
 
 def _capture_needs(tests):
@@ -327,17 +334,35 @@ def _guarded(action):
         pass
 
 
-def _home_as_tilde(text):
-    """The home folder shown as `~`, only where it is a whole path start (a shareable report keeps these lines)."""
-    home = os.path.expanduser("~")
+def _home_as_tilde(text, home=None, os_name=os.name):
+    """The home folder shown as `~`, only where it is a whole path start (a shareable report keeps these lines).
+
+    On Windows the folder also shows doubled backslashes (an `OSError` text) and forward slashes, in any case."""
+    if home is None:
+        home = os.path.expanduser("~")
+    home = home.rstrip("/\\")
     if len(home) <= 1:
         return text
-    return re.sub(r"(?<![\w.~/-])" + re.escape(home) + r"(?![\w-])(?!\.\w)", "~", text)
+    forms = [home]
+    if os_name == "nt":
+        forms += [home.replace("\\", "\\\\"), home.replace("\\", "/")]
+    forms = sorted(set(forms), key=len, reverse=True)
+    pattern = r"(?<![\w.~/\\-])(?:" + "|".join(re.escape(form) for form in forms) + r")(?![\w-])(?!\.\w)"
+    return re.sub(pattern, "~", text, flags=re.IGNORECASE if os_name == "nt" else 0)
+
+
+def _text(error):
+    """What an error says, never raising, the home folder shown as `~` (the text of an error may hold a path)."""
+    try:
+        text = str(error)
+    except Exception:
+        return "<unprintable>"
+    return _home_as_tilde(text)
 
 
 def _strata_error(recording, into, part, error):
     """A part of the end of a run failed (FR-K3): one `strata-error` event and one line in `into` (the `stratErrors`)."""
-    detail = "%s: %s: %s" % (part, type(error).__name__, _home_as_tilde(str(error)))
+    detail = "%s: %s: %s" % (part, type(error).__name__, _text(error))
     _guarded(lambda: recording.emit("strata-error", test=None, detail=detail))
     if not any(item.get("test") is None and item.get("detail") == detail for item in into):  # a writer may have it
         into.append({"test": None, "detail": detail, "t": None})
@@ -392,7 +417,7 @@ def _end_observer(observer, recording, errors, ending):
     keeps what it found (`changes`, `notes`) for `_close` and the answer for a second call. The answer is the
     engine's hook answer: `{"reason": ..., "findings": [...]}`."""
     if ending.get("done"):
-        return ending["answer"]
+        return ending.get("answer") or {"reason": None, "findings": []}  # an interrupt may land before it is set
     ending["done"] = True
     if observer is None:
         ending["answer"] = {"reason": None, "findings": []}
@@ -482,13 +507,23 @@ def _build_data(recording, run_id, folder, context, tests, findings, summary, er
         return _plain_results(run_id, folder, context, summary, findings, errors, started_at, ended_at)
 
 
+def _anything_pending(prepared):
+    """Whether the journal still lists a change to put back; an error reading it counts as yes (the in-memory list)."""
+    if prepared is None:
+        return True
+    try:
+        return bool(prepared.journal.pending())
+    except (Exception, KeyboardInterrupt):
+        return True
+
+
 def _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared, held, taking, observer,
                  ended, error, results_writer, ending):
     """A second Ctrl-C or a Strata failure before `run_plan` returned: restore the journal, say so, write the report.
 
     The device is touched only while this run holds its lock (`held`): without it another live run may own the
     journal, so nothing is sent. A run interrupted inside `take_device` may have started putting leftovers back
-    (`taking`): it says so and exits 4."""
+    (`taking`): when the journal still lists a change it says so and exits 4, else exit 3."""
     problems, restored = [], True
     if held is not None and prepared is not None:
         try:
@@ -497,8 +532,8 @@ def _ended_early(options, env, recording, folder, run_id, context, tests, starte
         except (Exception, KeyboardInterrupt) as failure:
             restored = False
             problems.append({"key": "journal", "expected": "restored",
-                             "actual": "restore failed: %s: %s" % (type(failure).__name__, failure)})
-    elif taking:
+                             "actual": "restore failed: %s: %s" % (type(failure).__name__, _text(failure))})
+    elif taking and _anything_pending(prepared):
         restored = False
         problems.append({"key": "journal", "expected": "restored",
                          "actual": "Strata stopped while changes from an earlier run were being put back; run "
@@ -508,7 +543,7 @@ def _ended_early(options, env, recording, folder, run_id, context, tests, starte
         reason = "stopped at once" if observer is not None else "stopped at once before the first test"
     else:
         status, why = "interrupted", engine.NOT_RUN_FAILED
-        reason = "Strata failed: %s: %s" % (type(error).__name__, _home_as_tilde(str(error)))
+        reason = "Strata failed: %s: %s" % (type(error).__name__, _text(error))
     entries = []
     for test in tests:
         try:
@@ -537,6 +572,11 @@ def run(options, env=None, tests=None):
 
     Nothing escapes it but a `KeyboardInterrupt` that arrives while the lock and the handlers are let go. Whatever
     happens the journal is restored, the lock released, the report written and `results.json` ends in its final state.
+
+    One window stays: a second Ctrl-C in the few bytecodes between `take_device` returning and `held` being set leaves
+    this run's lock file until the process ends (a later run takes it over: its pid is dead) and nothing is restored
+    by this run; the exit code is 3 when the journal lists nothing, else 4 with the `strata restore` line. Closing it
+    needs `prepare.take_device` to hand the lock out before its restore (another file; not worth it for that window).
     """
     env = env or Env()
     early = None
