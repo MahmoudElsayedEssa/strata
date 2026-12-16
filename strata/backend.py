@@ -57,7 +57,8 @@ def call_host(line: str, profile: dict) -> Optional[str]:
     return None
 
 
-def classify(lines, profile: dict) -> Backend:
+def classify(lines, profile: Optional[dict]) -> Backend:
+    profile = profile or {}
     hosts_by_kind = {kind: [] for kind in KINDS}
     evidence = []
     for line in lines:
@@ -83,9 +84,9 @@ def classify(lines, profile: dict) -> Backend:
 class BackendWatch:
     """Watches the log for the whole run. Under test, a production or unlisted host stops input."""
 
-    def __init__(self, backend: Backend, profile: dict):
+    def __init__(self, backend: Backend, profile: Optional[dict]):
         self.cls = backend.cls
-        self.profile = profile
+        self.profile = profile or {}
         self.trigger = None  # (host, kind) that ended the test class
 
     def see(self, line: str) -> Optional[str]:

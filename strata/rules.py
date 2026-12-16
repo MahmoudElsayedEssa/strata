@@ -40,17 +40,23 @@ def _consent_file(serial: str, folder) -> Path:
     return Path(folder) / ("consent-%s.json" % re.sub(r"[^A-Za-z0-9._-]", "_", serial))
 
 
-def consent_needed(serial: str, is_emulator: bool, folder) -> bool:
+def consent_needed(serial: str, is_emulator: bool, folder, setting_keys=()) -> bool:
+    """True on a real phone unless a person agreed to at least these settings."""
     if is_emulator:
         return False
-    return not _consent_file(serial, folder).exists()
+    try:
+        data = json.loads(_consent_file(serial, folder).read_text(encoding="utf-8"))
+        agreed = set(data["settings"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+    return not set(setting_keys) <= agreed
 
 
-def record_consent(serial: str, folder) -> None:
+def record_consent(serial: str, folder, setting_keys=()) -> None:
     path = _consent_file(serial, folder)
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps({"serial": serial}), encoding="utf-8")
+    temp.write_text(json.dumps({"serial": serial, "settings": sorted(setting_keys)}), encoding="utf-8")
     os.replace(str(temp), str(path))
 
 
@@ -63,12 +69,12 @@ def consent_question(setting_keys: List[str]) -> str:
 
 def ensure_consent(serial: str, is_emulator: bool, folder, setting_keys: List[str], yes: bool,
                    interactive: bool, json_mode: bool, ask=None) -> None:
-    """Ask once per real phone. Never ask under --json, --yes or without a terminal (FR-C5)."""
-    if not consent_needed(serial, is_emulator, folder):
+    """Ask once per real phone and list of settings. Never ask under --json, --yes or without a terminal (FR-C5).
+    --yes lets this run go ahead but records nothing: only a person answering yes in a terminal is remembered."""
+    if not consent_needed(serial, is_emulator, folder, setting_keys):
         return
     if yes:
-        record_consent(serial, folder)
-        return
+        return  # --yes covers this run only; it is never remembered
     if json_mode or not interactive:
         raise Refused(
             "This is a real phone and Strata has not asked you about it yet. "
@@ -78,4 +84,4 @@ def ensure_consent(serial: str, is_emulator: bool, folder, setting_keys: List[st
     answer = (ask or input)(consent_question(setting_keys))
     if str(answer).strip().lower() not in ("y", "yes"):
         raise Refused("Not confirmed for this phone. Nothing was changed.")
-    record_consent(serial, folder)
+    record_consent(serial, folder, setting_keys)

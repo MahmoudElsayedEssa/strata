@@ -78,12 +78,12 @@ class ConsentTest(unittest.TestCase):
         self.settings = ["animator_duration_scale", "accelerometer_rotation"]
 
     def test_real_phone_asks_once_and_lists_the_settings(self):
-        self.assertTrue(consent_needed("R5CT1234", False, self.folder))
+        self.assertTrue(consent_needed("R5CT1234", False, self.folder, self.settings))
         question = consent_question(self.settings)
         for key in self.settings:
             self.assertIn(key, question)
-        record_consent("R5CT1234", self.folder)
-        self.assertFalse(consent_needed("R5CT1234", False, self.folder))
+        record_consent("R5CT1234", self.folder, self.settings)
+        self.assertFalse(consent_needed("R5CT1234", False, self.folder, self.settings))
         self.assertTrue(consent_needed("OTHER-PHONE", False, self.folder))
 
     def test_never_needed_on_an_emulator(self):
@@ -91,8 +91,8 @@ class ConsentTest(unittest.TestCase):
 
     def test_consent_survives_a_new_process_and_odd_serials(self):
         serial = "192.168.0.7:5555"
-        record_consent(serial, self.folder)
-        self.assertFalse(consent_needed(serial, False, self.folder))
+        record_consent(serial, self.folder, self.settings)
+        self.assertFalse(consent_needed(serial, False, self.folder, self.settings))
 
     def test_missing_consent_without_a_terminal_is_refused_naming_yes(self):
         for kwargs in ({"interactive": False, "json_mode": False}, {"interactive": True, "json_mode": True}):
@@ -102,13 +102,35 @@ class ConsentTest(unittest.TestCase):
             self.assertEqual(caught.exception.exit_code, 2)
         self.assertTrue(consent_needed("R5CT1234", False, self.folder))
 
-    def test_yes_flag_records_consent_without_asking(self):
+    def test_yes_flag_covers_this_run_only_and_records_nothing(self):
         def ask(_question):
             raise AssertionError("must not ask")
 
         ensure_consent("R5CT1234", False, self.folder, self.settings, yes=True,
                        interactive=False, json_mode=True, ask=ask)
-        self.assertFalse(consent_needed("R5CT1234", False, self.folder))
+        self.assertTrue(consent_needed("R5CT1234", False, self.folder))
+        self.assertEqual(list(self.folder.glob("consent-*")), [])
+
+    def test_consent_covers_only_the_settings_that_were_listed(self):
+        record_consent("R5CT1234", self.folder, ["animator_duration_scale"])
+        self.assertFalse(consent_needed("R5CT1234", False, self.folder, ["animator_duration_scale"]))
+        self.assertTrue(consent_needed("R5CT1234", False, self.folder, self.settings))
+        record_consent("R5CT1234", self.folder, self.settings)
+        self.assertFalse(consent_needed("R5CT1234", False, self.folder, self.settings))
+        self.assertFalse(consent_needed("R5CT1234", False, self.folder, ["accelerometer_rotation"]))
+
+    def test_unreadable_consent_file_means_ask_again(self):
+        record_consent("R5CT1234", self.folder, self.settings)
+        next(self.folder.glob("consent-*")).write_text("not json", encoding="utf-8")
+        self.assertTrue(consent_needed("R5CT1234", False, self.folder, self.settings))
+
+    def test_new_settings_ask_again_in_a_terminal(self):
+        record_consent("R5CT1234", self.folder, ["animator_duration_scale"])
+        asked = []
+        ensure_consent("R5CT1234", False, self.folder, self.settings, yes=False,
+                       interactive=True, json_mode=False, ask=lambda q: asked.append(q) or "y")
+        self.assertEqual(len(asked), 1)
+        self.assertFalse(consent_needed("R5CT1234", False, self.folder, self.settings))
 
     def test_a_terminal_is_asked_once_and_a_no_is_a_refusal(self):
         asked = []

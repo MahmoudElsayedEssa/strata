@@ -61,6 +61,12 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(backend.hosts_by_kind["unlisted"], ["tracker.unlisted.example.test"])
         self.assertIn(("tracker.unlisted.example.test", "unlisted"), backend.evidence)
 
+    def test_missing_profile_is_unknown_not_an_error(self):
+        self.assertEqual(classify([TEST_CALL], None).cls, "unknown")
+        self.assertEqual(classify([TEST_CALL], {}).cls, "unknown")
+        watch = BackendWatch(classify([], None), None)
+        self.assertIsNone(watch.see(PROD_CALL))
+
     def test_no_calls_is_unknown(self):
         self.assertEqual(classify([], PROFILE).cls, "unknown")
 
