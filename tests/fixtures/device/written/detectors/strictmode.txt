@@ -1,0 +1,6 @@
+12-16 10:40:00.300 31687 31687 D StrictMode: StrictMode policy violation; ~duration=234 ms: android.os.strictmode.DiskReadViolation
+12-16 10:40:00.300 31687 31687 D StrictMode: 	at android.os.StrictMode$AndroidBlockGuardPolicy.onReadFromDisk(StrictMode.java:1660)
+12-16 10:40:00.300 31687 31687 D StrictMode: 	at libcore.io.BlockGuardOs.open(BlockGuardOs.java:252)
+12-16 10:40:00.300 31687 31687 D StrictMode: 	at com.etisalat.data.local.PrefsStore.read(PrefsStore.kt:33)
+12-16 10:40:00.300 31687 31687 D StrictMode: 	at com.etisalat.mvvm.presentation.screens.home.MainActivity.onCreate(MainActivity.kt:52)
+12-16 10:40:00.320 31687 31687 I Choreographer: Skipped 31 frames!  The application may be doing too much work on its main thread.

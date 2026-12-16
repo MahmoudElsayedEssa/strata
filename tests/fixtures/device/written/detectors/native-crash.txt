@@ -1,0 +1,15 @@
+12-16 10:20:11.500 31905 31905 F DEBUG  : *** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***
+12-16 10:20:11.500 31905 31905 F DEBUG  : Build fingerprint: 'made/up/device:14/UP1A.000000.000/0000000:user/release-keys'
+12-16 10:20:11.500 31905 31905 F DEBUG  : Revision: '0'
+12-16 10:20:11.500 31905 31905 F DEBUG  : ABI: 'arm64'
+12-16 10:20:11.500 31905 31905 F DEBUG  : Timestamp: 2026-12-16 10:20:11.431+0200
+12-16 10:20:11.500 31905 31905 F DEBUG  : pid: 31687, tid: 31687, name: etisalat  >>> com.etisalat <<<
+12-16 10:20:11.500 31905 31905 F DEBUG  : uid: 10234
+12-16 10:20:11.500 31905 31905 F DEBUG  : signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0000000000000010
+12-16 10:20:11.500 31905 31905 F DEBUG  : Cause: null pointer dereference
+12-16 10:20:11.500 31905 31905 F DEBUG  :     x0  0000000000000000  x1  0000007ffd1c2a10  x2  0000000000000001
+12-16 10:20:11.500 31905 31905 F DEBUG  : backtrace:
+12-16 10:20:11.500 31905 31905 F DEBUG  :       #00 pc 0000000000051a2c  /apex/com.android.art/lib64/libart.so (art::Thread::Foo+44) (BuildId: 0123456789abcdef)
+12-16 10:20:11.500 31905 31905 F DEBUG  :       #01 pc 0000000000012a40  /data/app/~~Zm9vYmFy==/com.etisalat-YmF6cXV4==/lib/arm64/libetisalat-native.so (Java_com_etisalat_nativebridge_Bridge_crash+36) (BuildId: fedcba9876543210)
+12-16 10:20:11.500 31905 31905 F DEBUG  :       #02 pc 0000000000a1b2c3  /data/app/~~Zm9vYmFy==/com.etisalat-YmF6cXV4==/base.apk!libetisalat-native.so (offset 0x1000)
+12-16 10:20:11.530  1234  1250 I ActivityManager: Process com.etisalat (pid 31687) has died: fg  TOP

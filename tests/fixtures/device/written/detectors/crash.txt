@@ -1,0 +1,13 @@
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: Shutting down VM
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: FATAL EXCEPTION: main
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: Process: com.etisalat, PID: 31687
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: java.lang.RuntimeException: Unable to start activity ComponentInfo{com.etisalat/com.etisalat.mvvm.presentation.screens.home.MainActivity}: java.lang.IllegalStateException: card list is empty
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: 	at android.app.ActivityThread.performLaunchActivity(ActivityThread.java:3449)
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: 	at com.etisalat.mvvm.presentation.screens.home.MainActivity.onCreate(MainActivity.kt:41)
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: Caused by: java.lang.IllegalStateException: card list is empty
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: 	at kotlin.collections.CollectionsKt.first(Collections.kt:208)
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: 	at com.etisalat.mvvm.presentation.screens.home.HomeViewModel.loadCards(HomeViewModel.kt:87)
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: 	at com.etisalat.mvvm.presentation.screens.home.MainActivity.onCreate(MainActivity.kt:41)
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: 	at android.app.Activity.performCreate(Activity.java:8051)
+12-16 10:15:02.101 31687 31687 E AndroidRuntime: 	... 12 more
+12-16 10:15:02.140  1234  1250 I ActivityManager: Process com.etisalat (pid 31687) has died: fg  TOP

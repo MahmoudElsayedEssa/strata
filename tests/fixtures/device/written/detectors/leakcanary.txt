@@ -1,0 +1,17 @@
+12-16 10:50:00.100 31687 31740 D LeakCanary: Dumping heap
+12-16 10:50:09.800 31687 31740 D LeakCanary: ====================================
+12-16 10:50:09.800 31687 31740 D LeakCanary: HEAP ANALYSIS RESULT
+12-16 10:50:09.800 31687 31740 D LeakCanary: ====================================
+12-16 10:50:09.800 31687 31740 D LeakCanary: 1 APPLICATION LEAKS
+12-16 10:50:09.800 31687 31740 D LeakCanary: 
+12-16 10:50:09.800 31687 31740 D LeakCanary: References underlined with "~~~" are likely causes.
+12-16 10:50:09.800 31687 31740 D LeakCanary: ┬───
+12-16 10:50:09.800 31687 31740 D LeakCanary: │ GC Root: System class
+12-16 10:50:09.800 31687 31740 D LeakCanary: │
+12-16 10:50:09.800 31687 31740 D LeakCanary: ├─ com.etisalat.util.ImageCache class
+12-16 10:50:09.800 31687 31740 D LeakCanary: │    Leaking: NO (a class is never leaking)
+12-16 10:50:09.800 31687 31740 D LeakCanary: │    ↓ static ImageCache.activity
+12-16 10:50:09.800 31687 31740 D LeakCanary: ╰→ com.etisalat.mvvm.presentation.screens.home.MainActivity instance
+12-16 10:50:09.800 31687 31740 D LeakCanary:      Leaking: YES (ObjectWatcher was watching this because MainActivity received Activity#onDestroy() callback)
+12-16 10:50:09.800 31687 31740 D LeakCanary: 
+12-16 10:50:09.800 31687 31740 D LeakCanary: Signature: 3f9c2a7be41d0c58a1b6d5e07f3a92c4b8e61d20
