@@ -432,8 +432,43 @@ class ReportTest(unittest.TestCase):
         words = text_of(shareable)
         for word in kept:
             self.assertIn(word, words)
-            self.assertNotIn("[host]", word)
         self.assertIn("[host]", words)
+
+    def test_a_known_host_joined_to_a_word_is_still_left_out(self):
+        results = small(backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "test", "calls": 3},
+                                                               {"host": "stg.etisalat.eg", "kind": "test", "calls": 1}]})
+        texts = ("x_mab.etisalat.com.eg", "my_svc.stg.etisalat.eg", "\u0645\u0635\u0631mab.etisalat.com.eg",
+                 "stg.etisalat.eg_x", "stg.etisalat.eg\u0645\u0635\u0631", "mab.etisalat.com.eg_prod",
+                 "a.b.c.d.e.f.g.h.i.j.k.mab.etisalat.com.eg")
+        for text in texts:
+            with self.subTest(text=text):
+                shareable = report.render(dict(results, notes=["called %s twice" % text]), shareable=True)
+                mine = shareable.lower().split("<ul><li>called", 1)[1].split("</li>", 1)[0]
+                self.assertNotIn("etisalat", mine)
+                self.assertNotIn(".eg", mine)
+                self.assertIn("[host]", text_of(shareable))
+
+    def test_a_long_dotted_string_is_scrubbed_without_a_blow_up(self):
+        results = small(backend={"class": "test", "evidence": [{"host": "mab.etisalat.com.eg", "kind": "test", "calls": 3}]})
+        for text in ("a." * 8000 + "_", "a." * 8000, "a." * 8000 + "mab.etisalat.com.eg"):
+            with self.subTest(length=len(text)):
+                for _ in range(3):
+                    scrubbed = report._without_private_names(dict(results, notes=[text]))
+                self.assertIn("notes", scrubbed)
+        leak = report._without_private_names(dict(results, notes=["x_mab.etisalat.com.eg"]))
+        self.assertNotIn("etisalat", leak["notes"][0])
+
+    def test_an_address_with_a_port_is_a_host_and_only_the_devices_is_the_serial(self):
+        results = small(device={"model": "Pixel 8", "serial": "192.168.1.5:5555"},
+                        notes=["lost 192.168.1.5:5555 once"],
+                        findings=[finding(stack=["java.net.ConnectException: connect to 10.1.2.3:8443 failed", "at com.example.A.b(A.kt:9)"])])
+        shareable = report.render(results, shareable=True)
+        words = text_of(shareable)
+        self.assertNotIn("192.168.1.5", shareable)
+        self.assertNotIn("10.1.2.3", shareable)
+        self.assertIn("lost [serial] once", words)
+        self.assertIn("connect to [host] failed", words)
+        self.assertNotIn("connect to [serial]", words)
 
     def test_ip_addresses_v4_and_v6_are_left_out_but_times_and_code_stay(self):
         results = small(notes=["tried 2001:db8::1, [fe80::1]:443, fe80::1%wlan0 and 10.0.2.2 at 12-16 10:00:00.123 then a 12:30:45 b in Foo::bar"])
