@@ -106,6 +106,18 @@ class ReadyTest(unittest.TestCase):
                         self.device.log.index("dumpsys package com.etisalat"))
         self.assertIn("clean", reason)
 
+    def test_snapshot_load_waits_up_to_120_seconds(self):
+        # 4b R11: loading a snapshot takes longer than the 30 s default
+        timeouts = []
+
+        class Recording(FakeDevice):
+            def emu(self, command, timeout=30):
+                timeouts.append(timeout)
+                return super().emu(command, timeout)
+        device = Recording(answers={"dumpsys package com.etisalat": PACKAGE_TEXT})
+        after_logout(device, PROFILE, self.start_app(), True)
+        self.assertEqual(timeouts, [120])
+
     def test_snapshot_with_another_build_interrupts_the_run(self):
         self.device.answers["dumpsys package com.etisalat"] = PACKAGE_TEXT.replace("versionCode=888", "versionCode=887")
         outcome, reason = after_logout(self.device, PROFILE, self.start_app(), True)

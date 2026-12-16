@@ -4,6 +4,7 @@ from pathlib import Path
 
 from strata.device import choose_package, find_launcher, read_app, read_facts
 from strata.errors import Refused
+from strata.ready import after_logout
 from tests.fakes import FakeDevice
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written"
@@ -169,6 +170,16 @@ class AppTest(unittest.TestCase):
     def test_app_facts_are_read(self):
         app = read_app(phone(), "com.etisalat")
         self.assertEqual((app.package, app.version_name, app.version_code, app.debuggable), ("com.etisalat", "88.8.8", 888, True))
+
+    def test_read_app_fills_last_update_time(self):
+        # FR-SC8: the run's start build is known, so after_logout can compare the snapshot with it
+        app = read_app(phone(), "com.etisalat")
+        self.assertEqual(app.last_update_time, "2026-12-10 09:41:09")
+        no_time = fixture("dumpsys-package-com.etisalat.txt").replace("lastUpdateTime=", "lastUpdate=")
+        self.assertIsNone(read_app(phone(**{"dumpsys package com.etisalat": no_time}), "com.etisalat").last_update_time)
+        after = FakeDevice(answers={"dumpsys package com.etisalat": fixture("dumpsys-package-com.etisalat.txt")})
+        profile = {"snapshot": "clean"}
+        self.assertEqual(after_logout(after, profile, app, True)[0], "continue")
 
     def test_app_that_is_not_debuggable_is_refused(self):
         release = fixture("dumpsys-package-com.etisalat.txt").replace("pkgFlags=[ DEBUGGABLE HAS_CODE", "pkgFlags=[ HAS_CODE").replace("flags=[ DEBUGGABLE", "flags=[")

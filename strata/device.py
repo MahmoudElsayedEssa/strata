@@ -35,6 +35,7 @@ class AppFacts:
     version_code: Optional[int]
     debuggable: bool
     launcher: str
+    last_update_time: Optional[str] = None  # `lastUpdateTime=` of dumpsys package; says which build a snapshot holds
 
     @property
     def launch_command(self) -> str:
@@ -139,4 +140,5 @@ def read_app(device, package: str, launcher_activity: Optional[str] = None) -> A
         version_code=_int(_first(r"\bversionCode=(\d+)", text)),
         debuggable=True,
         launcher=find_launcher(device, package, launcher_activity),
+        last_update_time=(_first(r"\blastUpdateTime=(.+)", text) or "").strip() or None,
     )

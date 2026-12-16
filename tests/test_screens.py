@@ -2,10 +2,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from strata.adb import DeviceTimeout
 from strata.captures import CapturePolicy
 from strata.device import AppFacts
 from strata.journal import Journal
-from strata.screens import marker_seen, open_screen, top_activity
+from strata.screens import check_marker, marker_seen, open_screen, top_activity
 from tests.fakes import FakeDevice
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written" / "screens"
@@ -171,10 +172,61 @@ class ScreensTest(unittest.TestCase):
         self.device.on(DUMP_APPLY, write_once)
         self.device.on(DUMP_RESTORE, lambda: self.device.answers.pop(DUMP_CAT, None))
         self.assertEqual(self.open(card_entry()).state, "confirmed")
-        self.assertLess(self.device.log.index(DUMP_CAT), self.device.log.index(DUMP_RESTORE))
+        last_remove = len(self.device.log) - 1 - self.device.log[::-1].index(DUMP_RESTORE)
+        self.assertLess(self.device.log.index(DUMP_CAT), last_remove)
         self.clock.now = 0.0
         second = self.open(card_entry())
         self.assertEqual(second.state, "not-opened")
+
+    def test_a_leftover_dump_file_is_removed_before_the_journal_reads_it(self):
+        # 4b R8: the journal's original is "absent", so restore has nothing to report
+        self.front("main")
+        self.device.answers[DUMP_READ] = DUMP_FILE  # a crashed session left it
+        self.device.on(DUMP_RESTORE, lambda: self.device.answers.update({DUMP_READ: ""}))
+        self.device.on(DUMP_APPLY, lambda: self.device.answers.update({DUMP_READ: DUMP_FILE, DUMP_CAT: fixture("ui-dump-card-list.xml")}))
+        self.assertEqual(self.open(card_entry()).state, "confirmed")
+        self.assertLess(self.device.log.index(DUMP_RESTORE), self.device.log.index(DUMP_READ))
+        self.assertEqual([e.original for e in self.journal.pending()], [""])
+        self.assertEqual(self.journal.restore(), [])
+
+    def test_a_dump_whose_cat_times_out_is_still_removed(self):
+        # 4b R8: the timeout reaches the caller, but the file does not stay for the next dump to read
+        self.front("main")
+        self.dump_on_device("ui-dump-card-list.xml")
+        calls = []
+
+        def timeout():
+            calls.append(1)
+            if len(calls) == 1:
+                raise DeviceTimeout("cat took too long")
+        self.device.on(DUMP_CAT, timeout)
+        with self.assertRaises(DeviceTimeout):
+            self.open(card_entry())
+        self.assertIn(DUMP_RESTORE, self.device.log[self.device.log.index(DUMP_CAT) + 1:])
+        self.device.on(DUMP_APPLY, lambda: None)  # the next dump writes nothing
+        self.clock.now = 0.0
+        self.assertNotEqual(self.open(card_entry()).state, "confirmed")
+
+    def test_check_marker_reads_one_dump_or_withholds(self):
+        # FR-I4, FR-S12: the stay-on-screen check looks for the marker with one journaled dump
+        self.front("main")
+        self.dump_on_device("ui-dump-card-list.xml")
+        seen, reason = check_marker(self.device, self.journal, card_entry(), "com.etisalat", self.policy)
+        self.assertEqual((seen, reason), (True, ""))
+        self.assertEqual(self.device.log.count(DUMP_APPLY), 1)
+        self.assertEqual([e.key for e in self.journal.pending()], [f"file:{DUMP_FILE}"])
+        self.dump_on_device("ui-dump-home.xml")
+        seen, reason = check_marker(self.device, self.journal, card_entry(), "com.etisalat", self.policy)
+        self.assertIs(seen, False)
+        self.assertEqual(self.journal.restore(), [])
+        # withheld: no dump at all
+        self.device.log.clear()
+        refused = CapturePolicy(["com.etisalat.view.MainActivity"], False)
+        for entry, policy in ((card_entry(noCapture=True), self.policy), (card_entry(), refused)):
+            seen, reason = check_marker(self.device, self.journal, entry, "com.etisalat", policy)
+            self.assertIsNone(seen)
+            self.assertIn("capture withheld", reason)
+        self.assertNotIn(DUMP_APPLY, self.device.log)
 
     def test_dump_is_dropped_when_the_front_screen_became_a_refused_one(self):
         self.front("main", "pin")

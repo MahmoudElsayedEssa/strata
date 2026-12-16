@@ -8,6 +8,7 @@ LOCK_COMMAND = "dumpsys window | grep -E 'mKeyguardShowing|isKeyguardShowing'"
 TIMEOUT_KEY = "settings system screen_off_timeout"
 RAISED_TIMEOUT_MS = 1800000
 UNLOCK_INTERVAL_S = 2.0
+SNAPSHOT_TIMEOUT_S = 120
 NOT_RUN = "not run: logged out"
 
 _KEYGUARD = re.compile(r"(?:mKeyguardShowing|isKeyguardShowing)=(true|false)", re.IGNORECASE)
@@ -72,7 +73,7 @@ def after_logout(device, profile, start_app, emulator):
     if not snapshot or not emulator:
         return "interrupted", NOT_RUN
     try:
-        answer = (device.emu(f"avd snapshot load {snapshot}") or "").strip()
+        answer = (device.emu(f"avd snapshot load {snapshot}", timeout=SNAPSHOT_TIMEOUT_S) or "").strip()
         if not answer.startswith("OK"):
             return "interrupted", f"The emulator snapshot {snapshot} was not confirmed as loaded (answer: {answer or 'none'}); {NOT_RUN}."
         text = device.shell(f"dumpsys package {start_app.package}") or ""

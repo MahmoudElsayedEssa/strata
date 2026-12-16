@@ -256,6 +256,19 @@ class CatalogueTest(ProfileCase):
                 self.assertIn(key, message)
         self.assertIn("activity", self.refused_catalogue([dict(base[3], open={"kind": "activity"})]))
 
+    def test_also_activities_is_a_list_of_class_names(self):
+        # FR-I4: more activities that belong to the screen, for the stay-on-screen check
+        base = sample_screens()
+        entry = dict(base[2], alsoActivities=["com.etisalat.view.A", ".view.B"])
+        screens = self.load([entry])
+        self.assertEqual(screens[0]["alsoActivities"], ["com.etisalat.view.A", ".view.B"])
+        self.assertEqual(self.load([base[2]])[0]["alsoActivities"], [])
+        for bad in ("com.etisalat.view.A", [1], {"a": "b"}):
+            with self.subTest(bad=bad):
+                message = self.refused_catalogue([dict(base[2], alsoActivities=bad)])
+                self.assertIn("alsoActivities", message)
+                self.assertIn(base[2]["id"], message)
+
     def test_unknown_keys_inside_open_and_gated_by_are_refused(self):
         base = sample_screens()
         with_extras = dict(base[3], open={"kind": "activity", "activity": "com.example.A", "extra": {"a": "b"}})

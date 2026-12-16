@@ -8,6 +8,7 @@ from strata.measure import (
     parse_gfxinfo,
     parse_launch_ms,
     parse_meminfo_pss,
+    parse_proc_lives,
     parse_proc_stat,
     parse_ps_rss,
 )
@@ -43,8 +44,8 @@ def gfx_text(pid, total, janky, histogram, legacy=None, **causes):
     return "\n".join(lines)
 
 
-def stat_line(pid, utime, stime, name=PACKAGE):
-    return f"{pid} ({name}) S 1648 1648 0 0 -1 4194624 269624 0 68 0 {utime} {stime} 0 0 10 -10 119 0 5 5 191114 5 1 1 0 0 0 0 4612 1 5 0 0 0 17 6 0 0 0 0 0 0 0 0 0 0 0 0 0"
+def stat_line(pid, utime, stime, name=PACKAGE, start=5):
+    return f"{pid} ({name}) S 1648 1648 0 0 -1 4194624 269624 0 68 0 {utime} {stime} 0 0 10 -10 119 0 {start} 5 191114 5 1 1 0 0 0 0 4612 1 5 0 0 0 17 6 0 0 0 0 0 0 0 0 0 0 0 0 0"
 
 
 def ps_text(*rows):
@@ -109,6 +110,12 @@ class ParseTest(unittest.TestCase):
     def test_cpu_ticks_from_proc_stat(self):
         # FR-M2
         self.assertEqual(parse_proc_stat(recorded("proc-stat.txt")), {31687: 8609 + 2269})
+
+    def test_starttime_is_read_from_field_22(self):
+        # 6b R1: the start time tells one life of a pid from the next
+        self.assertEqual(parse_proc_lives(stat_line(7, 10, 5, start=123)), {7: (123, 15)})
+        self.assertEqual(parse_proc_lives(recorded("proc-stat.txt")), {31687: (None, 8609 + 2269)})
+        self.assertEqual(parse_proc_stat(stat_line(7, 10, 5, start=123)), {7: 15})
 
     def test_proc_stat_name_with_spaces_and_brackets_and_noise(self):
         text = stat_line(5, 10, 5, name="a b) c") + "\ncat: /proc/9/stat: No such file or directory\n" + stat_line(6, 1, 1)
@@ -240,6 +247,84 @@ class MeterTest(unittest.TestCase):
         meter.start_test([7])
         meter.boundary([7], 100)
         self.assertEqual(meter.summary()["cpu"]["seconds"], 1.5)
+
+    def test_a_pid_reused_after_the_first_boundary_closes_the_old_life_and_marks_at_least(self):
+        # 6b R1: same pid, another start time: the old life keeps its ticks, the new one counts from 0
+        meter, _ = meter_with(([7], joined("", stat_line(7, 100, 0, start=5), ps_text((7, 1, PACKAGE))), False))
+        meter.boundary([7], 10)
+        meter.device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined(
+            "", stat_line(7, 30, 10, start=900), ps_text((7, 1, PACKAGE)))
+        meter.boundary([7], 10)
+        cpu = meter.summary()["cpu"]
+        self.assertEqual(cpu["seconds"], 1.4)  # 100 ticks of the old life plus 40 of the new one
+        self.assertTrue(cpu["atLeast"])
+
+    def test_a_pid_reused_after_test_start_takes_the_starting_value_from_the_old_life_only(self):
+        device = FakeDevice(answers={measure.start_command(PACKAGE, [7]): joined("", stat_line(7, 4000, 0, start=5), "")})
+        device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined("", stat_line(7, 5000, 0, start=5), "")
+        meter = Meter(device, PACKAGE)
+        meter.start_test([7])
+        meter.boundary([7], 10)
+        device.answers[measure.boundary_command(PACKAGE, [7], pss=False)] = joined("", stat_line(7, 6000, 0, start=900), "")
+        meter.boundary([7], 10)
+        cpu = meter.summary()["cpu"]
+        self.assertEqual(cpu["seconds"], 70.0)  # 1000 ticks of the old life after the start, 6000 of the new one
+        self.assertTrue(cpu["atLeast"])
+
+    def test_package_name_is_checked_before_it_reaches_a_shell_string(self):
+        # 6b R3
+        for bad in ("com.x; rm -r /", "com", "com.x\n", "1com.x", "", "com..x", "$(id).x"):
+            with self.subTest(package=bad):
+                with self.assertRaises(ValueError) as caught:
+                    Meter(FakeDevice(), bad)
+                self.assertIn("package", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            Meter(FakeDevice(), "com.x; rm -r /")
+        self.assertIn("com.x; rm -r /", str(caught.exception))
+        Meter(FakeDevice(), "com.etisalat_testing.x1")
+
+    def test_app_pids_come_from_one_ps_call(self):
+        # 6b R2
+        device = FakeDevice(answers={"ps -A -o PID,RSS,NAME": ps_text((11, 5, PACKAGE), (12, 5, PACKAGE + ":remote"), (13, 5, PACKAGE + ".other"), (14, 5, "x"))})
+        self.assertEqual(sorted(measure.app_pids(device, PACKAGE)), [11, 12])
+        self.assertEqual(device.log, ["ps -A -o PID,RSS,NAME"])
+        self.assertEqual(measure.app_pids(FakeDevice(), PACKAGE), [])
+
+    def test_meter_remembers_the_pids_of_the_last_boundary(self):
+        # 6b R2
+        meter, _ = meter_with(([1, 2], joined("", "", ps_text((9, 5, PACKAGE + ":remote"), (3, 5, PACKAGE), (4, 5, "x"))), False))
+        self.assertEqual(meter.pids, [])
+        meter.boundary([1, 2], 10)
+        self.assertEqual(meter.pids, [3, 9])
+
+    def test_a_failed_boundary_call_keeps_device_call_failed_in_the_notes(self):
+        # 6b R4
+        device = FakeDevice()
+        device.on(measure.boundary_command(PACKAGE, [5], pss=True), lambda: (_ for _ in ()).throw(TimeoutError("no answer")))
+        meter = Meter(device, PACKAGE)
+        meter.boundary([5], 100, pss=True)
+        notes = meter.summary()["notes"]
+        for figure in ("frames", "cpu", "rssPeakMb", "pssEndMb"):
+            self.assertIn("device call failed", notes[figure], figure)
+
+    def test_no_histogram_note_when_no_frame_was_drawn(self):
+        # 6b R5: total 0 has its own note; a percentile note on top would be noise
+        meter, _ = meter_with(([7], joined(gfx_text(7, 0, 0, {})), False))
+        meter.boundary([7], 10)
+        notes = meter.summary()["notes"]
+        self.assertNotIn("percentiles", notes)
+        self.assertIn("frames", notes)
+
+    def test_launch_ms_can_be_recorded_directly(self):
+        # FR-M4
+        meter, _ = meter_with()
+        meter.record_launch_ms(812)
+        self.assertEqual(meter.summary()["launchMs"], [812])
+        self.assertNotIn("launchMs", meter.summary()["notes"])
+        meter.record_launch_ms(None)
+        summary = meter.summary()
+        self.assertEqual(summary["launchMs"], [812, None])
+        self.assertTrue(summary["notes"]["launchMs"])
 
     def test_a_process_gone_at_the_first_boundary_marks_cpu_at_least(self):
         device = FakeDevice(answers={measure.start_command(PACKAGE, [7, 8]): joined("", stat_line(7, 10, 0) + "\n" + stat_line(8, 10, 0), "")})

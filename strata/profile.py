@@ -30,7 +30,7 @@ SOURCE_GROUPS = {"registry_pattern": ("id", "cls"), "endpoint_pattern": ("method
 LIST_KEYS = ("redact_patterns", "no_capture_screens", "login_activities", "blocked_screens", "app_frame_prefixes")
 
 ENTRY_KEYS = ("id", "name", "open", "expectedActivity", "confirm", "keywords", "marker", "gatedBy",
-              "blocked", "noCapture", "source", "evidence")
+              "blocked", "noCapture", "alsoActivities", "source", "evidence")
 OPEN_KINDS = ("app", "deeplink", "activity")
 CONFIRMS = ("activity", "marker", "unconfirmed")
 SOURCES = ("codesoul", "source-files", "person")
@@ -287,6 +287,7 @@ def _check_entry(raw, index, where):
     if opening["kind"] != "app" and not (isinstance(entry.get("expectedActivity"), str) and entry["expectedActivity"]):
         _fail(where, f"{ident}.expectedActivity", "is needed for a screen that is not \"app\".")
     entry["keywords"] = _text_list(entry.get("keywords", []), where, f"{ident}.keywords")
+    entry["alsoActivities"] = _text_list(entry.get("alsoActivities", []), where, f"{ident}.alsoActivities")
     entry["marker"] = _entry_list(entry, "marker", where, ident, {})
     entry["blocked"] = _entry_list(entry, "blocked", where, ident, {})
     gates = entry.get("gatedBy", [])
