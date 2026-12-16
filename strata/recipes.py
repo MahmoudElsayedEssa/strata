@@ -42,6 +42,15 @@ def is_number(value):
         return False
 
 
+MAX_MINUTES = 10080  # one week
+MAX_WEIGHT = 1000000  # so that no sum of weights can overflow a float
+MINUTES_PROBLEM = "must be a number above 0, up to %d (one week)." % MAX_MINUTES
+
+
+def minutes_ok(value):
+    return is_number(value) and 0 < value <= MAX_MINUTES
+
+
 def _whole(data, where, key, low, high):
     value = data[key]
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
@@ -55,8 +64,10 @@ def _mix(value, where):
     for key, weight in value.items():
         if key not in MIX_KEYS:
             _fail(where, "mix." + str(key), "unknown kind of event." + closest(str(key), MIX_KEYS))
-        if not is_number(weight) or weight < 0:
-            _fail(where, "mix." + key, "must be a weight of 0 or more.")
+        if not is_number(weight) or not 0 <= weight <= MAX_WEIGHT:
+            _fail(where, "mix." + key, "must be a weight from 0 to %d." % MAX_WEIGHT)
+    if not math.isfinite(sum(float(weight) for weight in value.values())):
+        _fail(where, "mix", "the weights add up to more than a number can hold.")
     return dict(value)
 
 
@@ -102,8 +113,8 @@ def check_recipe(data, where) -> dict:
     _choice(recipe, where, "stressorOrder", ("random", "each"))
     if "stay" in recipe:
         _choice(recipe, where, "stay", ("stay", "roam"))
-    if "maxMinutes" in recipe and (not is_number(recipe["maxMinutes"]) or recipe["maxMinutes"] <= 0):
-        _fail(where, "maxMinutes", "must be a number above 0.")
+    if "maxMinutes" in recipe and not minutes_ok(recipe["maxMinutes"]):
+        _fail(where, "maxMinutes", MINUTES_PROBLEM)
     taps = sorted(k for k, weight in recipe["mix"].items() if weight and k not in NO_TAP_MIX)
     if recipe["noTap"] and taps:
         _fail(where, "mix", "a recipe with noTap true may only weigh %s; remove %s."
@@ -120,7 +131,7 @@ def _read(path: Path) -> dict:
         raise Refused("%s: cannot read the recipe (%s)." % (path, err))
     try:
         data = json.loads(text)
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
         raise Refused("%s: the recipe is not valid JSON (%s)." % (path, err))
     return check_recipe(data, str(path))
 
