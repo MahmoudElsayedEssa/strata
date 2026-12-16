@@ -1,0 +1,9 @@
+12-16 10:30:05.200  1234  1301 E ActivityManager: ANR in com.etisalat (com.etisalat/.mvvm.presentation.screens.home.MainActivity)
+12-16 10:30:05.200  1234  1301 E ActivityManager: PID: 31687
+12-16 10:30:05.200  1234  1301 E ActivityManager: Reason: Input dispatching timed out (com.etisalat/com.etisalat.mvvm.presentation.screens.home.MainActivity (server) is not responding. Waited 5003ms for MotionEvent)
+12-16 10:30:05.200  1234  1301 E ActivityManager: Parent: com.etisalat/.mvvm.presentation.screens.home.MainActivity
+12-16 10:30:05.200  1234  1301 E ActivityManager: Load: 4.1 / 3.9 / 3.2
+12-16 10:30:05.200  1234  1301 E ActivityManager: CPU usage from 0ms to 5400ms later (10:29:59.800 to 10:30:05.200):
+12-16 10:30:05.200  1234  1301 E ActivityManager:   41% 31687/com.etisalat: 30% user + 11% kernel / faults: 120 minor
+12-16 10:30:05.200  1234  1301 E ActivityManager:   12% 22222/com.other.app: 8% user + 4% kernel / faults: 12 minor
+12-16 10:30:05.200  1234  1301 E ActivityManager: 53% TOTAL: 36% user + 17% kernel + 0% iowait
