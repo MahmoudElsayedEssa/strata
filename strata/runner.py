@@ -385,34 +385,45 @@ def _has_kept_capture(findings, tests):
     return any(kept(f.get("evidence")) for f in findings) or any(kept(t) for t in tests)
 
 
-def _late_findings(summary, findings):
-    """c: a finding added after its test ended (7n-2's leaks) belongs to that test; FR-R8 order 4, 3, 1, 0."""
-    by_id = {result["id"]: result for result in summary["tests"]}
-    became_found = False
-    for finding in findings:
-        for test_id in finding.get("tests") or []:
-            result = by_id.get(test_id)
-            if result is None:
-                continue
-            if finding["id"] not in result["findingIds"]:
-                result["findingIds"].append(finding["id"])
-            if result["state"] == "passed":
-                result["state"] = "found"
-                became_found = True
-    if became_found and summary["exitCode"] == 0:
-        summary["exitCode"] = 1
+def _end_observer(observer, recording, errors, ending):
+    """The observer's end of the run (a backend change left, the leak wait, the findings), done once; never raises.
+
+    The engine calls it after the device was put back and before `run-ended`; `_ended_early` calls it too. `ending`
+    keeps what it found (`changes`, `notes`) for `_close` and the answer for a second call. The answer is the
+    engine's hook answer: `{"reason": ..., "findings": [...]}`."""
+    if ending.get("done"):
+        return ending["answer"]
+    ending["done"] = True
+    if observer is None:
+        ending["answer"] = {"reason": None, "findings": []}
+        return ending["answer"]
+    try:
+        items = observer.end_run()
+        if not isinstance(items, list):
+            items = []
+    except (Exception, KeyboardInterrupt) as error:
+        _strata_error(recording, errors, "end of run", error)
+        items = []
+    items = [item for item in items if isinstance(item, dict)]
+    ending["changes"] = [item for item in items if item.get("kind") == "backend"]
+    ending["notes"] = [item["text"] for item in items if item.get("kind") == "note" and isinstance(item.get("text"), str)]
+    try:
+        findings = observer.findings.all()
+    except (Exception, KeyboardInterrupt) as error:
+        findings = []
+        _strata_error(recording, errors, "end of run", error)
+    reason = "backend changed: %s" % ending["changes"][0].get("host") if ending["changes"] else None
+    ending["answer"] = {"reason": reason, "findings": findings}
+    return ending["answer"]
 
 
-def _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, results_writer):
-    """The end of a run that has a summary (a to h): late findings and a backend change left at the end, the notes,
-    `results.json`, the history, the report. Every part has its own `try`; the exit code is the run's."""
+def _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, results_writer,
+           ending):
+    """The end of a run that has a summary (b to h): the observer's end ran before `run-ended` (`_end_observer`;
+    its late findings are already in the summary); a backend change left at the end, the notes, `results.json`,
+    the history, the report. Every part has its own `try`; the exit code is the run's."""
     errors = results_writer.strata_errors if results_writer is not None else []
-    changes = []
-    if observer is not None:
-        try:  # a
-            changes = [item for item in observer.end_run() if isinstance(item, dict) and item.get("kind") == "backend"]
-        except (Exception, KeyboardInterrupt) as error:
-            _strata_error(recording, errors, "end of run", error)
+    changes = ending.get("changes") or []
     _guarded(lambda: _drop_writers(recording))  # b
     try:
         findings = observer.findings.all() if observer is not None else []
@@ -420,13 +431,16 @@ def _close(options, env, recording, folder, run_id, context, tests, started_at, 
         findings = []
         _strata_error(recording, errors, "end of run", error)
     try:
-        _late_findings(summary, findings)  # c
         if changes:  # d
             host = changes[0].get("host")
             context.setdefault("notes", []).append(
                 "backend changed: %s (seen at the end of the run; no test was left to stop)" % host)
             summary["reason"] = summary.get("reason") or "backend changed: %s" % host
-        notes = context.setdefault("notes", [])  # e
+        notes = context.setdefault("notes", [])
+        for text in ending.get("notes") or []:  # what the end of the run left out (a stop, the wait's limit)
+            if text not in notes:
+                notes.append(text)
+        # e
         if _has_kept_capture(findings, summary["tests"]) and report.CAPTURE_NOTE not in notes:
             notes.append(report.CAPTURE_NOTE)
     except (Exception, KeyboardInterrupt) as error:
@@ -469,7 +483,7 @@ def _build_data(recording, run_id, folder, context, tests, findings, summary, er
 
 
 def _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared, held, taking, observer,
-                 ended, error):
+                 ended, error, results_writer, ending):
     """A second Ctrl-C or a Strata failure before `run_plan` returned: restore the journal, say so, write the report.
 
     The device is touched only while this run holds its lock (`held`): without it another live run may own the
@@ -504,8 +518,18 @@ def _ended_early(options, env, recording, folder, run_id, context, tests, starte
             entries.append({"id": test.get("id"), "state": "notrun", "reason": why, "findingIds": []})
     summary = {"runId": run_id, "status": status, "reason": reason, "exitCode": 3 if restored else 4,
                "restored": restored, "tests": entries, "problems": problems}
-    _guarded(lambda: recording.emit("run-ended", status=status, exitCode=summary["exitCode"]))
-    return _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, None)
+    errors = results_writer.strata_errors if results_writer is not None else []
+    if observer is not None:  # the leak wait and the late findings come before `run-ended`, as in a whole run
+        answer = _end_observer(observer, recording, errors, ending)
+        try:
+            for entry in engine.late_findings(entries, answer["findings"]):
+                _guarded(lambda: recording.emit("test-ended", test=entry["id"], state="found",
+                                                reason=entry.get("reason")))
+        except (Exception, KeyboardInterrupt) as failure:
+            _strata_error(recording, errors, "end of run", failure)
+    _guarded(lambda: recording.emit("run-ended", status=status, exitCode=summary["exitCode"], reason=reason))
+    return _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer,
+                  results_writer, ending)
 
 
 def run(options, env=None, tests=None):
@@ -548,6 +572,7 @@ def run(options, env=None, tests=None):
     held = put_back = prepared = observer = results_writer = None
     taking = False  # inside `take_device`: its leftover restore may have started
     ended = {}  # test id -> (state, reason) of the tests whose `test-ended` came
+    ending = {}  # what the observer's end of the run found (`_end_observer`), kept for `_close`
     context = {"startedAt": started_at}
     data = None
     try:
@@ -598,7 +623,8 @@ def run(options, env=None, tests=None):
                 prepared.device, prepared.journal, prepared.profile, prepared.app, prepared.facts, prepared.policy,
                 runlog=recording, hooks=hooks, skipped={name for name, _ in prepared.skipped}, clock=env.clock,
                 sleep=env.sleep, stop=stop,
-                connected=lambda: prepare.connected(prepared.adb_path, prepared.serial, env.run))
+                connected=lambda: prepare.connected(prepared.adb_path, prepared.serial, env.run),
+                before_run_ended=lambda: _end_observer(observer, recording, results_writer.strata_errors, ending))
             summary = engine.run_plan(
                 session, tests, cold.backend.cls, acknowledged=options.allow_production_backend,
                 skip_refused=options.skip_refused, max_minutes=meta["maxMinutes"], run_id=run_id,
@@ -608,10 +634,10 @@ def run(options, env=None, tests=None):
             data = _refused(options, env, recording, printer, folder, run_id, context, error, started_at)
         except (Exception, KeyboardInterrupt) as error:  # a second Ctrl-C, or a Strata bug: nothing escapes `run`
             data = _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared,
-                                held, taking, observer, ended, error)
+                                held, taking, observer, ended, error, results_writer, ending)
         else:
             data = _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer,
-                          results_writer)
+                          results_writer, ending)
     finally:
         _cleanup(held.release if held is not None else None, printer.flush, put_back, recording.close)
     return Outcome(data["exitCode"], run_id, folder)

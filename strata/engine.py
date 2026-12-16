@@ -4,7 +4,10 @@ It does not run input itself: `run_test(session, test)` (`strata.bursts.run_test
 by burst. The engine takes care of everything around it: the backend rules, the screen lock, the
 screen timeout, putting the device back after each test, a device that goes away or restarts, a stop
 request, the plan's time limit, the run status and the exit code. A test the engine never reached still
-gets a result and a `test-ended` event; the run log always ends with `run-ended`.
+gets a result and a `test-ended` event; the run log always ends with `run-ended`. The device is put back
+first; then `Session.before_run_ended` (the observer's end of the run, the leak wait included) is called once,
+and only then the exit code is decided and `run-ended` written, so the stream, `results.json` and the process
+give one answer.
 """
 import dataclasses
 import time
@@ -41,7 +44,9 @@ class Session:
 
     `hooks` None means no hooks (an empty namespace: a missing hook is a no-op); `stressors` None means
     both stressor modules' tables merged; `stop()` is 0 (go on), 1 (finish the burst) or 2 (at once);
-    `connected()` says whether adb still sees the device.
+    `connected()` says whether adb still sees the device. `before_run_ended`, when set, is called once, after
+    the device was put back and before `run-ended`; it answers `{"reason": str or None, "findings": [finding
+    dicts with "id" and "tests"]}` or None.
     """
     device: Any
     journal: Any
@@ -57,6 +62,7 @@ class Session:
     sleep: Callable[[float], None] = time.sleep
     stop: Callable[[], int] = _never_stop
     connected: Callable[[], bool] = _always_connected
+    before_run_ended: Optional[Callable[[], Optional[dict]]] = None
 
     def __post_init__(self):
         if self.hooks is None:
@@ -82,6 +88,30 @@ def outcome(results, restored, stopped, interrupted):
     else:
         code = 0
     return status, code
+
+
+def late_findings(results, findings):
+    """A finding that came after its test ended belongs to that test (FR-R8): returns the results that became `found`.
+
+    Each finding (a dict with a `str` id and a list `tests`) is added to the `findingIds` of its tests in `results`,
+    and a `passed` test becomes `found`; a worse state stays. Anything else in `findings` is skipped. It never
+    sets an exit code: `outcome()` does."""
+    by_id = {result.get("id"): result for result in results}
+    changed = set()
+    for finding in findings:
+        if not isinstance(finding, dict) or not isinstance(finding.get("id"), str) \
+                or not isinstance(finding.get("tests"), list):
+            continue
+        for test_id in finding["tests"]:
+            result = by_id.get(test_id) if isinstance(test_id, str) else None
+            if result is None:
+                continue
+            if finding["id"] not in result["findingIds"]:
+                result["findingIds"].append(finding["id"])
+            if result["state"] == "passed":
+                result["state"] = "found"
+                changed.add(id(result))
+    return [result for result in results if id(result) in changed]
 
 
 def blank_result(test, state, reason, confirmed="not-opened"):
@@ -414,8 +444,33 @@ class _Run:
         except Exception as error:
             self._strata_error(test_id, f"{type(error).__name__}: {error}")
 
+    def _before_run_ended(self):
+        """Call the session's hook once; its reason (when the run has none) and late findings join the run."""
+        hook = self.session.before_run_ended
+        if hook is None:
+            return
+        try:
+            answer = hook()
+        except (Exception, KeyboardInterrupt) as error:
+            self._strata_error(None, "end of run: %s: %s" % (type(error).__name__, error))
+            return
+        if not isinstance(answer, dict):
+            return
+        try:
+            reason = answer.get("reason")
+            if isinstance(reason, str) and reason and self.reason is None:
+                self.reason = reason
+            findings = answer.get("findings")
+            if isinstance(findings, list):
+                for result in late_findings(list(self.results.values()), findings):
+                    self._emit("test-ended", test=result["id"], state="found", reason=result.get("reason"))
+        except Exception as error:
+            self._strata_error(None, "end of run: %s: %s" % (type(error).__name__, error))
+
     def _finish(self):
-        """Put the device back first, then write what is left to write; nothing here may raise."""
+        """Put the device back first, then call `before_run_ended`, then write what is left; nothing here may raise.
+
+        The order is the contract: restore, the hook (the leak wait), the late findings, `outcome()`, `run-ended`."""
         session = self.session
         self.closing = True
         try:
@@ -439,9 +494,10 @@ class _Run:
                 self.results[test["id"]] = blank_result(test, "error", reason, confirmed=None)
                 self._emit("test-ended", test=test["id"], state="error", reason=reason)
         self.pending = []
+        self._before_run_ended()  # the observer's end of the run: after the device is back, before `run-ended`
         results = [self.results[t["id"]] for t in self.tests if t["id"] in self.results]
         status, code = outcome(results, restored, self.stopped, self.interrupted)
-        self._emit("run-ended", status=status, exitCode=code)
+        self._emit("run-ended", status=status, exitCode=code, reason=self.reason)
         problems = self.problems + final + ([self.log_problem] if self.log_problem else [])
         return {"runId": self.run_id, "status": status, "reason": self.reason, "exitCode": code,
                 "restored": restored, "tests": results, "problems": problems}
