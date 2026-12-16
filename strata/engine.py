@@ -10,6 +10,8 @@ and only then the exit code is decided and `run-ended` written, so the stream, `
 give one answer.
 """
 import dataclasses
+import os
+import re
 import time
 import types
 from dataclasses import dataclass, field
@@ -109,15 +111,36 @@ def late_findings(results, findings):
                 continue
             if finding["id"] not in result["findingIds"]:
                 result["findingIds"].append(finding["id"])
-            if result["state"] == "passed":
+            if result.get("state") == "passed":
                 result["state"] = "found"
                 changed.add(id(result))
     return [result for result in results if id(result) in changed]
 
 
+def _home_as_tilde(text):
+    """The home folder shown as `~`, only where it is a whole path start (a copy of the rule in `runner`, which
+    imports this module: an error text may hold a path and a strata-error is evidence)."""
+    home = os.path.expanduser("~").rstrip("/\\")
+    if len(home) <= 1 or re.fullmatch(r"[A-Za-z]:", home):  # a root would match every path
+        return text
+    forms = [home]
+    if os.name == "nt":
+        forms += [home.replace("\\", "\\\\"), home.replace("\\", "/")]
+    forms = sorted(set(forms), key=len, reverse=True)
+    start = r"(?<![\w.~/\\-])"
+    if os.name == "nt":
+        start = r"(?:" + start + r"|(?<=\\\\\?\\))"
+    pattern = start + r"(?:" + "|".join(re.escape(form) for form in forms) + r")(?![\w-])(?!\.\w)"
+    return re.sub(pattern, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
+
+
 def _end_of_run_detail(error):
-    """The strata-error detail for a failure at the end of the run; no trailing colon when the message is empty."""
-    message = str(error)
+    """The strata-error detail for a failure at the end of the run; never raises, no trailing colon when the
+    message is empty, the home folder shown as `~`."""
+    try:
+        message = _home_as_tilde(str(error))
+    except Exception:
+        message = "<unprintable>"
     return "end of run: %s: %s" % (type(error).__name__, message) if message else "end of run: " + type(error).__name__
 
 

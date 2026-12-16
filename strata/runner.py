@@ -366,7 +366,8 @@ def _text(error):
 
 def _strata_error(recording, into, part, error):
     """A part of the end of a run failed (FR-K3): one `strata-error` event and one line in `into` (the `stratErrors`)."""
-    detail = "%s: %s: %s" % (part, type(error).__name__, _text(error))
+    text = _text(error)
+    detail = "%s: %s: %s" % (part, type(error).__name__, text) if text else "%s: %s" % (part, type(error).__name__)
     _guarded(lambda: recording.emit("strata-error", test=None, detail=detail))
     if not any(item.get("test") is None and item.get("detail") == detail for item in into):  # a writer may have it
         into.append({"test": None, "detail": detail, "t": None})
