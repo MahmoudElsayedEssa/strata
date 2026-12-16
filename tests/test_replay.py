@@ -18,6 +18,7 @@ FIXTURE = ROOT / "tests" / "fixtures" / "replay"
 RUN_ID = "run-20261210-090000"
 ENVIRONMENT = {"rotation": 0, "fontScale": 1.0, "darkMode": False, "language": "en", "navigation": "gesture"}
 HEADER = events.HEADER
+NO_TAP_MIX = {"scroll": 80, "back": 20}  # what a recipe with noTap true may weigh
 
 
 class ReplayCase(unittest.TestCase):
@@ -71,6 +72,10 @@ class ReplayCase(unittest.TestCase):
         path = self.run_folder / "tests" / test_id / "bursts" / ("b%03d.mks" % n)
         with open(path, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
+
+    def marker_file(self, *lines, n=1, test_id="t1"):
+        self.write_burst(test_id, n, HEADER + "RunCmd(log -t STRATA %sb%de1)\n" % (test_id, n)
+                         + "".join(line + "\n" for line in lines))
 
     def set_recipe(self, test_id, **changes):
         self.edit_manifest(test_id, lambda data: data["recipe"].update(changes))
@@ -220,7 +225,7 @@ class BuildTest(ReplayCase):
             {"n": 1, "eventsFile": os.path.realpath(folder / "bursts" / "b001.mks"), "seed": 111},
             {"n": 2, "eventsFile": os.path.realpath(folder / "bursts" / "b002.mks"), "seed": 222}])
         self.assertTrue(all(os.path.isabs(b["eventsFile"]) for b in test["replay"]["bursts"]))
-        self.assertEqual(test["replay"]["stressors"], [{"burst": 2, "name": "rotation", "values": {"degrees": 90}}])
+        self.assertEqual(test["replay"]["stressors"], [{"burst": 2, "name": "rotation", "values": {"rotation": 90}}])
         self.assertEqual(test["replay"]["folder"], str(folder))
         self.assertEqual(test["replayOf"], {"run": RUN_ID, "target": "t1"})
 
@@ -247,12 +252,8 @@ class BuildTest(ReplayCase):
         replay.build_test(found, self.catalogue, True)
         self.assertEqual(found.manifest, before)
 
-    def marker_file(self, *lines, n=1, test_id="t1"):
-        self.write_burst(test_id, n, HEADER + "RunCmd(log -t STRATA %sb%de1)\n" % (test_id, n)
-                         + "".join(line + "\n" for line in lines))
-
     def test_a_tap_under_no_tap_is_refused_naming_the_file_and_line(self):
-        self.set_recipe("t1", noTap=True)
+        self.set_recipe("t1", noTap=True, mix=NO_TAP_MIX)
         self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\nDrag(540,1600,540,800,20)\n")
         for line in ("Tap(540,1200)", "PressAndHold(500,1000,800)", "PinchZoom(400,900,300,900,600,900,700,900,10)",
                      "DispatchString(abc123)", "Drag(540,800,540,800,20)", "Drag(100,800,900,800,20)",
@@ -292,7 +293,7 @@ class BuildTest(ReplayCase):
         area = events.Area(0, 100, 1079, 2299)
         for no_tap, recipe in ((False, {"mix": {k: 1 for k in events.KINDS}, "markerEvery": 3}),
                                (True, {"noTap": True, "mix": {"scroll": 90, "back": 10}, "markerEvery": 3})):
-            self.set_recipe("t1", noTap=no_tap)
+            self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
             for seed in range(20):
                 with self.subTest(no_tap=no_tap, seed=seed):
                     texts = [events.make_burst(seed + n, recipe, area, 50, "t1b%d" % n) for n in (1, 2)]
@@ -326,7 +327,7 @@ class BuildTest(ReplayCase):
                     self.assertIn("chance above 0", str(caught.exception))
 
     def test_hand_edited_stressor_entries_are_refused_not_raised(self):
-        second = {"order": 2, "burst": 2, "name": "rotation", "values": {"degrees": 90}, "effect": "applied"}
+        second = {"order": 2, "burst": 2, "name": "rotation", "values": {"rotation": 90}, "effect": "applied"}
         edits = (("stressors removed", lambda d: d.pop("stressors")),
                  ("a dict", lambda d: d.update(stressors={})),
                  ("a str entry", lambda d: d.update(stressors=["rotation"])),
@@ -360,12 +361,142 @@ class BuildTest(ReplayCase):
         self.stressor(effect="failed")
         found = self.load("t1")
         self.assertEqual(replay.build_test(found, self.catalogue, False)["replay"]["stressors"],
-                         [{"burst": 2, "name": "rotation", "values": {"degrees": 90}}])
+                         [{"burst": 2, "name": "rotation", "values": {"rotation": 90}}])
         self.assertEqual(replay.classify(found.manifest, self.current(found)),
                          ("best-effort", ["stressor rotation after burst 2 failed when recorded; sent again"]))
 
 
 ENVIRONMENT = {"rotation": 0, "fontScale": 1.0, "darkMode": False, "language": "en", "navigation": "gesture"}
+
+
+class HandEditedTest(ReplayCase):
+    """A manifest, results file or events file edited by hand never makes Strata do more than a normal run would."""
+
+    def refused(self, found=None, part=None):
+        found = found or self.load("t1")
+        with self.assertRaises(Refused) as caught:
+            replay.build_test(found, self.catalogue, False)
+        if part:
+            self.assertIn(part, str(caught.exception))
+        return str(caught.exception)
+
+    def test_a_start_or_screen_of_the_wrong_shape_is_refused_naming_the_manifest(self):
+        edits = (("start a str", lambda d: d.update(start="x")),
+                 ("start a list", lambda d: d.update(start=["a"])),
+                 ("start a number", lambda d: d.update(start=5)),
+                 ("start null", lambda d: d.update(start=None)),
+                 ("start removed", lambda d: d.pop("start")),
+                 ("screen a str", lambda d: d["start"].update(screen="home")),
+                 ("screen a list", lambda d: d["start"].update(screen=["Home"])),
+                 ("screen null", lambda d: d["start"].update(screen=None)),
+                 ("screen empty", lambda d: d["start"].update(screen={})),
+                 ("screen id a number", lambda d: d["start"]["screen"].update(id=5)),
+                 ("screen id empty", lambda d: d["start"]["screen"].update(id="")),
+                 ("screen id a list", lambda d: d["start"]["screen"].update(id=["Home"])))
+        for label, edit in edits:
+            with self.subTest(label):
+                self.restore()
+                now = self.current(self.load("t1"))
+                self.edit_manifest("t1", edit)
+                self.refused(part="manifest")
+                if label.startswith(("start a", "screen a")):  # classify reads the same two blocks
+                    found = self.load("t1")
+                    with self.assertRaises(Refused):
+                        replay.classify(found.manifest, now)
+
+    def test_steps_and_holds_are_the_ones_make_burst_writes(self):
+        long_drag = "Drag(540,800,540,1200,%d)"
+        pinch = "PinchZoom(400,900,300,900,600,900,700,900,%d)"
+        for no_tap, line in ((False, long_drag % 0), (False, long_drag % 999), (False, long_drag % 6),
+                             (False, "PressAndHold(1,1,99999)"), (False, "PressAndHold(1,1,%d)" % (events.HOLD_MS - 1)),
+                             (False, "PressAndHold(1,1,0)"), (False, pinch % 0), (False, pinch % 9), (False, pinch % 999),
+                             (True, long_drag % 0), (True, long_drag % 5), (True, long_drag % 999)):
+            with self.subTest(no_tap=no_tap, line=line):
+                self.restore()
+                self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
+                self.marker_file(line)
+                self.refused(part="b001.mks")
+        for no_tap, line in ((False, long_drag % 5), (False, long_drag % 20), (False, "PressAndHold(1,1,%d)" % events.HOLD_MS),
+                             (False, pinch % 10), (True, long_drag % 20)):
+            with self.subTest(accepted=line, no_tap=no_tap):
+                self.restore()
+                self.set_recipe("t1", noTap=no_tap, mix=NO_TAP_MIX if no_tap else {"tap": 50, "scroll": 50})
+                if no_tap:
+                    self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\nDrag(540,1600,540,800,20)\n")
+                self.marker_file(line)
+                self.assertGreater(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 0)
+
+    def test_the_recipe_is_checked_as_a_run_checks_it(self):
+        cases = (("throttle", dict(throttleMs=10 ** 9), "throttleMs"),
+                 ("minutes", dict(maxMinutes=-1), "maxMinutes"),
+                 ("chance 5", dict(stressors={"rotation": 5}), "rotation"),
+                 ("unknown stressor", dict(stressors={"rotation": 1, "nonsense": 1}), "nonsense"),
+                 ("noTap with taps", dict(noTap=True, mix={"tap": 50}), "mix"),
+                 ("events 0", dict(events=0), "events"),
+                 ("burst huge", dict(burst=10 ** 6), "burst"),
+                 ("unknown key", dict(launch="rm"), "launch"))
+        for label, changes, part in cases:
+            with self.subTest(label):
+                self.restore()
+                self.set_recipe("t1", **changes)
+                self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\nDrag(540,1600,540,800,20)\n")
+                self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\nDrag(540,1600,540,800,20)\n")
+                message = self.refused(part=part)
+                self.assertIn("manifest.json", message)
+        self.restore()
+        self.edit_manifest("t1", lambda d: d["recipe"].pop("throttleMs"))
+        test = replay.build_test(self.load("t1"), self.catalogue, False)
+        self.assertEqual(test["recipe"]["throttleMs"], 250)  # the default a run would fill
+
+    def test_a_background_wait_must_be_a_finite_number_from_0_to_60(self):
+        def background(wait):
+            def edit(data):
+                data["recipe"]["stressors"]["background"] = 1
+                data["stressors"][0].update(name="background", values={} if wait is None else {"waitS": wait})
+            return edit
+        for wait in (10 ** 9, -1, 61, 60.5, "5", True, float("nan"), float("inf"), 10 ** 400, [5], {"s": 5}):
+            with self.subTest(wait=wait):
+                self.restore()
+                self.edit_manifest("t1", background(wait))
+                found = self.load("t1")
+                self.refused(found, part="background")
+                with self.assertRaises(Refused):
+                    replay.classify(found.manifest, self.current(found))
+        for wait in (None, 0, 5, 2.5, 60):
+            with self.subTest(accepted=wait):
+                self.restore()
+                self.edit_manifest("t1", background(wait))
+                test = replay.build_test(self.load("t1"), self.catalogue, False)
+                self.assertEqual([s["name"] for s in test["replay"]["stressors"]], ["background"])
+
+    def test_replay_of_names_the_run_by_its_folder_not_by_what_results_say(self):
+        data = self.results()
+        data["runId"] = "run-19990101-000000"
+        self.write_results(data)
+        test = replay.build_test(self.load("t1"), self.catalogue, False)
+        self.assertEqual(test["replayOf"]["run"], RUN_ID)
+
+    def test_an_events_file_over_a_megabyte_is_refused_before_it_is_parsed(self):
+        self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\n" + "Tap(1,2)\n" * 150000)
+        message = self.refused(part="b001.mks")
+        self.assertIn("large", message)
+        self.write_burst("t1", 1, HEADER + "RunCmd(log -t STRATA t1b1e1)\n" + "Tap(1,2)\n" * 1000)
+        self.assertEqual(replay.build_test(self.load("t1"), self.catalogue, False)["events"], 1000 + 2)  # b002 holds two Taps
+
+    def test_results_of_the_wrong_shape_are_refused_not_raised(self):
+        for key, target in (("findings", "F-0001"), ("tests", "t1")):
+            for value in (5, "x", None, {"a": 1}, True):
+                with self.subTest(key=key, value=value):
+                    data = self.results()
+                    data[key] = value
+                    self.write_results(data)
+                    with self.assertRaises(Refused):
+                        self.load(target)
+        self.restore()
+        found = self.load("F-0001")
+        for shown in ([], "x", 5, None, {"findings": 5}, {"findings": "abc"}, {"findings": {"a": 1}}, {"findings": [5]}):
+            with self.subTest(shown=shown):
+                self.assertIs(replay.came_back(found, shown), False)
 
 
 class ClassTest(ReplayCase):

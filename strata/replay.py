@@ -10,7 +10,8 @@ import os
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from . import backend as hosts, device, events, findings, manifest as manifests, manifests as writer, runfolder
+from . import (backend as hosts, device, events, findings, manifest as manifests, manifests as writer, recipes,
+               runfolder)
 from .errors import Refused
 
 TARGET = re.compile(r"^(F-[0-9]{4,}|t[0-9]+)$")
@@ -18,7 +19,10 @@ MANIFEST = manifests.FILE_NAME
 
 NO_TAP_MIN_DRAG_PX = 100  # a shorter drag is a tap (`events._scroll` is at least 40% of the area tall)
 _N = "([0-9]{1,5})"       # a coordinate, or a hold in ms
-_S = "([0-9]{1,3})"       # steps of a drag or a pinch
+_S = "([0-9]{1,3})"       # steps of a drag or a pinch (the values `events.make_burst` writes are checked below)
+SCROLL_STEPS, FLING_STEPS, PINCH_STEPS = 20, 5, 10  # as written by `events._scroll`, `_fling`, `_pinch` (events.py has no names)
+MAX_EVENTS_FILE_BYTES = 1024 * 1024  # a burst is at most `recipes.MAX_BURST` lines of under 200 bytes
+MAX_BACKGROUND_S = 60                # `background` waits at most this long (a run waits 5 s)
 # The grammar of `events.make_burst`, nothing wider: a line Strata does not write is never sent (full match each).
 MARKER = re.compile(r"RunCmd\(log -t STRATA t[0-9]{1,6}b[0-9]{1,6}e[0-9]{1,9}\)")
 TAP = re.compile(r"Tap\(%s,%s\)" % (_N, _N))
@@ -42,7 +46,10 @@ def load(root, target, run_ref):
         raise Refused("Strata could not read %s: it is not a results file." % (run_folder / runfolder.RESULTS))
     finding = None
     if target.startswith("F-"):
-        finding = next((f for f in results.get("findings") or [] if isinstance(f, dict) and f.get("id") == target), None)
+        listed = results.get("findings")
+        if not isinstance(listed, list):
+            raise Refused("Run %s has no list of findings in its results, so %s cannot be replayed." % (run_ref, target))
+        finding = next((f for f in listed if isinstance(f, dict) and f.get("id") == target), None)
         if finding is None:
             raise Refused("Run %s has no finding %s." % (run_ref, target))
         first = finding.get("first")
@@ -51,7 +58,8 @@ def load(root, target, run_ref):
             raise Refused("Finding %s does not say which test showed it first, so it cannot be replayed." % target)
     else:
         test_id = target
-        if not any(isinstance(t, dict) and t.get("id") == test_id for t in results.get("tests") or []):
+        listed = results.get("tests")
+        if not isinstance(listed, list) or not any(isinstance(t, dict) and t.get("id") == test_id for t in listed):
             raise Refused("Run %s has no test %s." % (run_ref, target))
     test_folder = run_folder / runfolder.TESTS / test_id
     recorded = manifests.read_manifest(test_folder / MANIFEST)
@@ -145,8 +153,14 @@ def check_stressors(manifest, where="this test"):
         if not _chance_above_zero(manifest, name):
             raise Refused(label + "it is not a stressor the recipe asks for (chance above 0), so no one agreed to it; "
                           "Strata does not apply it.")
-        if not isinstance(entry.get("values"), dict):
+        values = entry.get("values")
+        if not isinstance(values, dict):
             raise Refused(label + "its values are not a set of settings.")
+        if name == "background" and "waitS" in values:
+            wait = values["waitS"]
+            if not recipes.is_number(wait) or not 0 <= wait <= MAX_BACKGROUND_S:
+                raise Refused(label + "the time in the background (waitS) is not a number from 0 to %d seconds."
+                              % MAX_BACKGROUND_S)
         if entry.get("effect") not in _EFFECTS:
             raise Refused(label + "its effect is not one of %s." % ", ".join(_EFFECTS))
         orders.add(order)
@@ -159,7 +173,11 @@ def _check_events(path, no_tap):
     """The number of input events in the file, or `Refused` at the first line `events.make_burst` would not write."""
     try:
         with open(path, "rb") as handle:
-            text = handle.read().decode("utf-8")
+            data = handle.read(MAX_EVENTS_FILE_BYTES + 1)
+        if len(data) > MAX_EVENTS_FILE_BYTES:
+            raise Refused("The events file %s is too large (over %d bytes); Strata does not send it."
+                          % (path, MAX_EVENTS_FILE_BYTES))
+        text = data.decode("utf-8")
     except (OSError, UnicodeDecodeError) as problem:
         raise Refused("The events file %s cannot be read: %s." % (path, problem))
     if not text.startswith(events.HEADER):
@@ -173,10 +191,13 @@ def _check_events(path, no_tap):
     for k, line in enumerate(parts[:-1], first):
         if MARKER.fullmatch(line):
             continue
-        drag = DRAG.fullmatch(line)
-        if not (drag or any(p.fullmatch(line) for p in (BACK, TAP, HOLD, PINCH, TEXT))):
+        drag, hold, pinch = DRAG.fullmatch(line), HOLD.fullmatch(line), PINCH.fullmatch(line)
+        written = ((drag and int(drag.group(5)) in (SCROLL_STEPS, FLING_STEPS)) or (hold and int(hold.group(3)) == events.HOLD_MS)
+                   or (pinch and int(pinch.group(9)) == PINCH_STEPS)
+                   or any(p.fullmatch(line) for p in (BACK, TAP, TEXT)))
+        if not written:
             raise Refused("%s line %d is not a line Strata writes (%r); Strata does not send it." % (path, k, line[:60]))
-        if no_tap and not (BACK.fullmatch(line) or (drag and drag.group(1) == drag.group(3)
+        if no_tap and not (BACK.fullmatch(line) or (drag and drag.group(1) == drag.group(3) and int(drag.group(5)) == SCROLL_STEPS
                                                     and abs(int(drag.group(2)) - int(drag.group(4))) >= NO_TAP_MIN_DRAG_PX)):
             raise Refused("%s line %d (%s) is not allowed when the recipe of this test has noTap true; Strata does not "
                           "send it." % (path, k, line))
@@ -194,11 +215,18 @@ def build_test(replay, catalogue, until_first):
     seed = recorded.get("seed")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
         raise Refused("The manifest of %s has no seed, so this test cannot be replayed." % replay.test_id)
+    where = str(replay.test_folder / MANIFEST)
     recipe = recorded.get("recipe")
     if not isinstance(recipe, dict):
         raise Refused("The manifest of %s has no recipe, so this test cannot be replayed." % replay.test_id)
-    screen_id = ((recorded.get("start") or {}).get("screen") or {}).get("id")
-    entry = next((s for s in catalogue if s.get("id") == screen_id), None) if isinstance(screen_id, str) else None
+    recipe = recipes.check_recipe(recipe, where)  # the ranges a run holds to
+    start = recorded.get("start")
+    screen = start.get("screen") if isinstance(start, dict) else None
+    screen_id = screen.get("id") if isinstance(screen, dict) else None
+    if not isinstance(screen_id, str) or not screen_id:
+        raise Refused("The manifest %s does not say which screen the test started on (start.screen.id), so it cannot "
+                      "be replayed." % where)
+    entry = next((s for s in catalogue if s.get("id") == screen_id), None)
     if entry is None:
         raise Refused("The screen %s of test %s is not in today's catalogue, so it cannot be replayed."
                       % (screen_id, replay.test_id))
@@ -211,12 +239,12 @@ def build_test(replay, catalogue, until_first):
         total += _check_events(path, recipe.get("noTap") is True)
     target = replay.finding["id"] if replay.finding else replay.test_id
     return {
-        "id": "t1", "n": 1, "screen": dict(entry), "recipe": dict(recipe), "seed": seed, "events": total,
+        "id": "t1", "n": 1, "screen": dict(entry), "recipe": recipe, "seed": seed, "events": total,
         "replay": {"bursts": bursts,
                    "stressors": [{"burst": s["burst"], "name": s["name"], "values": s["values"]}
                                  for s in stressors if s["effect"] != "no-effect"],
                    "untilFirst": bool(until_first), "folder": str(replay.test_folder)},
-        "replayOf": {"run": replay.results.get("runId"), "target": target},
+        "replayOf": {"run": runfolder.run_id_of(replay.run_folder.name) or replay.run_folder.name, "target": target},
     }
 
 
@@ -236,6 +264,11 @@ def current_manifest(app, facts, environment, backend, start):
 def classify(recorded, current):
     """`(class, differs)` of a replay. The lists are sent unchanged; a stressor that failed when recorded is sent
     again, which is a change the class says (`best-effort`)."""
+    start = recorded.get("start") if isinstance(recorded, dict) else None
+    if start is not None and not isinstance(start, dict) or isinstance(start, dict) and not isinstance(
+            start.get("screen", {}), (dict, type(None))):
+        raise Refused("The manifest of this test has a start or a start screen that is not a record, so it cannot be "
+                      "compared.")
     changed = ["stressor %s after burst %d failed when recorded; sent again" % (s["name"], s["burst"])
                for s in check_stressors(recorded) if s["effect"] == "failed"]
     return findings.replay_class(recorded, current, lists_changed=changed)
@@ -243,7 +276,8 @@ def classify(recorded, current):
 
 def came_back(replay, new_results):
     """True when the replay run shows the finding again (same kind and signature); for a test, any finding."""
-    shown = [f for f in (new_results or {}).get("findings") or [] if isinstance(f, dict)]
+    listed = new_results.get("findings") if isinstance(new_results, dict) else None
+    shown = [f for f in listed if isinstance(f, dict)] if isinstance(listed, list) else []
     if replay.finding is None:
         return bool(shown)
     return any(f.get("kind") == replay.finding.get("kind") and f.get("signature") == replay.finding.get("signature")

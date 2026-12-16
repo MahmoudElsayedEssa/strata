@@ -76,7 +76,7 @@
    "burst": 2,
    "name": "rotation",
    "values": {
-    "degrees": 90
+    "rotation": 90
    },
    "effect": "applied"
   }
