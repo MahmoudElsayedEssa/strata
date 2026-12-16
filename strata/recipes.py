@@ -14,6 +14,7 @@ RECIPES = Path(__file__).resolve().parent.parent / "recipes"
 BUILT_IN = ("taps", "fast", "restore", "offline", "rotate", "largescreen", "bigtext", "chaos", "sweep")
 MIX_KEYS = ("tap", "doubleTap", "longPress", "scroll", "fling", "pinch", "back", "text")
 MAX_BURST = 500
+MAX_EVENTS = 1000000
 KEYS = ("name", "description", "noTap", "events", "burst", "throttleMs", "mix", "stressors", "stressorOrder",
         "stay", "markerEvery", "maxMinutes", "capturesEveryBurst")
 NO_TAP_MIX = ("scroll", "back")
@@ -32,8 +33,13 @@ def closest(key, known):
 
 
 def is_number(value):
-    """An int or float that is not a bool and not NaN or infinite (`json.loads` accepts those)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """An int or float that is not a bool, not NaN or infinite, and fits a float (`json.loads` accepts all of those)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:  # a whole number too large for a float
+        return False
 
 
 def _whole(data, where, key, low, high):
@@ -87,7 +93,7 @@ def check_recipe(data, where) -> dict:
     for key in ("noTap", "capturesEveryBurst"):
         if key in recipe and not isinstance(recipe[key], bool):
             _fail(where, key, "must be true or false.")
-    _whole(recipe, where, "events", 1, 1000000)
+    _whole(recipe, where, "events", 1, MAX_EVENTS)
     _whole(recipe, where, "burst", 1, MAX_BURST)
     _whole(recipe, where, "throttleMs", 0, 10000)
     _whole(recipe, where, "markerEvery", 1, 1000000)
@@ -110,7 +116,7 @@ def _read(path: Path) -> dict:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         raise Refused("%s: no recipe file there. Built-in recipes: %s." % (path, ", ".join(BUILT_IN)))
-    except (OSError, UnicodeDecodeError) as err:
+    except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
         raise Refused("%s: cannot read the recipe (%s)." % (path, err))
     try:
         data = json.loads(text)

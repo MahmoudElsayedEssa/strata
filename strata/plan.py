@@ -18,6 +18,7 @@ SEED_LIMIT = 2 ** 31
 MAX_SEED = 2 ** 53 - 1  # the page reads results.json with JavaScript numbers
 PLAN_KEYS = ("schema", "name", "seed", "maxMinutes", "tests")
 TEST_KEYS = ("screen", "recipe", "events", "seed", "maxMinutes")
+MAX_EVENTS = recipes.MAX_EVENTS
 SCHEMA = "strata/1"
 INLINE_NAME = "custom"
 
@@ -36,9 +37,13 @@ def _seed(value, where):
     return value
 
 
+def _events_ok(value):
+    return _whole(value, 1) and value <= MAX_EVENTS
+
+
 def _events(value, where):
-    if not _whole(value, 1):
-        raise Refused("%s: events must be a whole number of 1 or more." % where)
+    if not _events_ok(value):
+        raise Refused("%s: events must be a whole number from 1 to %d." % (where, MAX_EVENTS))
     return value
 
 
@@ -96,8 +101,8 @@ def check_tests(tests) -> None:
                           % (name, MAX_SEED))
         if not isinstance(test.get("screen"), dict) or not isinstance(test.get("recipe"), dict):
             raise Refused("Test %s needs a screen entry and a recipe." % name)
-        if not _whole(test.get("events"), 1):
-            raise Refused("Test %s: events must be a whole number of 1 or more." % name)
+        if not _events_ok(test.get("events")):
+            raise Refused("Test %s: events must be a whole number from 1 to %d." % (name, MAX_EVENTS))
 
 
 def _read_plan(path: Path):

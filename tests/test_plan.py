@@ -58,6 +58,13 @@ class GridTest(PlanCase):
         self.assertIsNot(tests[0]["recipe"], tests[2]["recipe"])
         plan.check_tests(tests)
 
+    def test_a_huge_events_is_refused_not_an_overflow(self):
+        for events in (10 ** 400, plan.MAX_EVENTS + 1):
+            with self.subTest(events):
+                with self.assertRaises(Refused) as caught:
+                    plan.grid(self.catalogue, ["Home"], ["taps"], events=events, seed=1)
+                self.assertIn("--events", str(caught.exception))
+
     def test_events_given_overrides_every_recipe(self):
         tests = plan.grid(self.catalogue, ["Home"], ["taps", "fast"], events=40, seed=1)
         self.assertEqual([t["events"] for t in tests], [40, 40])
@@ -147,6 +154,11 @@ class PlanFileTest(PlanCase):
             "maxMinutes NaN": dict(base, maxMinutes=float("nan")),
             "maxMinutes Infinity": dict(base, maxMinutes=float("inf")),
             "test maxMinutes Infinity": dict(base, tests=[dict(good, maxMinutes=float("inf"))]),
+            "maxMinutes huge int": dict(base, maxMinutes=10 ** 400),
+            "test maxMinutes huge int": dict(base, tests=[dict(good, maxMinutes=10 ** 400)]),
+            "recipe maxMinutes huge int": dict(base, tests=[dict(good, recipe={"maxMinutes": 10 ** 400})]),
+            "events huge int": dict(base, tests=[dict(good, events=10 ** 400)]),
+            "events over the limit": dict(base, tests=[dict(good, events=plan.MAX_EVENTS + 1)]),
             "seed too big": dict(base, seed=2 ** 53),
             "test seed too big": dict(base, tests=[dict(good, seed=2 ** 53)]),
         }
@@ -173,6 +185,7 @@ class PlanFileTest(PlanCase):
             "screen text": lambda t: t.update(screen="Home"),
             "recipe text": lambda t: t.update(recipe="taps"),
             "events 0": lambda t: t.update(events=0),
+            "events huge int": lambda t: t.update(events=10 ** 400),
         }
         for label, change in broken.items():
             with self.subTest(label):

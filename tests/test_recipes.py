@@ -1,5 +1,6 @@
 """Recipes: the built-in files, the checks and the digest (FR-C8, FR-I7, FR-R8, FR-R5)."""
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,6 +98,9 @@ class CheckTest(RecipeCase):
             "maxMinutes Infinity": {"maxMinutes": float("inf")},
             "weight NaN": {"mix": {"tap": float("nan")}},
             "weight Infinity": {"mix": {"tap": float("inf")}},
+            "maxMinutes huge int": {"maxMinutes": 10 ** 400},
+            "weight huge int": {"mix": {"tap": 10 ** 400}},
+            "chance huge int": {"stressors": {"rotation": 10 ** 400}},
         }
         for label, data in bad.items():
             with self.subTest(label):
@@ -111,6 +115,8 @@ class CheckTest(RecipeCase):
                 self.assertIn("maxMinutes", str(caught.exception))
 
     def test_a_name_with_a_trailing_newline_is_not_a_name(self):
+        # the old pattern `^[a-z0-9_-]+$` let "$" match before the newline; only fullmatch refuses it
+        self.assertIsNotNone(re.match(r"^[a-z0-9_-]+$", "taps\n"))
         self.assertIsNone(recipes.NAME.fullmatch("taps\n"))
         self.assertIsNotNone(recipes.NAME.fullmatch("taps"))
         folder = self.folder(taps={"events": 5})
@@ -149,6 +155,11 @@ class LoadTest(RecipeCase):
         with self.assertRaises(Refused) as caught:
             recipes.load_recipe("nothing", folder)
         self.assertIn("taps", str(caught.exception))
+
+    def test_a_path_that_cannot_be_read_is_refused_naming_it(self):
+        with self.assertRaises(Refused) as caught:
+            recipes.load_recipe("some\0folder/x.json", None)
+        self.assertIn("x.json", str(caught.exception))
 
     def test_list_recipes_reports_the_files_it_could_not_use(self):
         folder = self.folder(zeta={"events": 3}, alpha={"events": 4}, bad={"burst": 0})
