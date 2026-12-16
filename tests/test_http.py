@@ -1,4 +1,8 @@
+import base64
+import random
+import string
 import unittest
+import urllib.parse
 from pathlib import Path
 
 from strata import profile
@@ -216,6 +220,13 @@ class HttpTest(unittest.TestCase):
             ("/v1/a;jsessionid=ABCDEF0123456789XYZ/list", "ABCDEF0123456789XYZ", "GET /v1/a/list"),
             ("/reset/" + jwt, "eyJ", "GET /reset/{id}"),
             ("/session/Zx81QwErTy93LkJhGf52", "Zx81QwErTy93LkJhGf52", "GET /session/{id}"),
+            ("/t/" + "YWJjZGVmZ2hp" + "amtsbW5vcHFy" + "==", "YWJj", "GET /t/{id}"),
+            ("/t/aGVsbG8gd29ybGQ1Mw%3D%3D", "aGVs", "GET /t/{id}"),
+            ("/u/+971-50-123-4567", "123-4567", "GET /u/{id}"),
+            ("/u/%2B971501234567", "971501234567", "GET /u/{id}"),
+            ("/u/4111-1111-1111-1111", "4111", "GET /u/{id}"),
+            ("/u/john.doe%2540x.com", "john", "GET /u/{id}"),
+            ("/u/abcdefghijklmnopqrstuvwx", "abcdefgh", "GET /u/{id}"),
         ]
         for path, secret, expected in cases:
             with self.subTest(path=path):
@@ -251,10 +262,15 @@ class HttpTest(unittest.TestCase):
     def test_a_duration_that_is_not_an_ascii_number_does_not_raise(self):
         patterns = dict(PATTERNS, response=r"^<-- (?P<status>\d{3}) (?P<url>\S+) (?P<ms>\S+)$")
         tracker = HttpTracker(patterns)
+        stacks = []
         for index, ms in enumerate(["\u00b2", "abc", "-5", "12"]):
             tracker.feed(request("12-16 10:00:0%d.000" % index, "GET", "/v1/a"))
             found = tracker.feed(line("12-16 10:00:0%d.100" % index, "<-- 500 %s/v1/a %s" % (HOST, ms)))
             self.assertEqual(len(found), 1)
+            stacks.append(" ".join(found[0].stack))
+        for bad in ("(abcms)", "(-5ms)", "(\u00b2ms)"):
+            self.assertNotIn(bad, " ".join(stacks))
+        self.assertIn("(12ms)", stacks[-1])
         stats = tracker.stats()
         self.assertEqual(stats["timed"], 1)
         self.assertEqual(stats["errors"], 4)
@@ -273,6 +289,80 @@ class HttpTest(unittest.TestCase):
                  response("12-16 10:00:02.000", 500, "/v1/a", tid=3)]
         found, tracker = run(lines)
         self.assertEqual(found[0].signature, "? /v1/a 500")
+
+    def test_recorded_and_common_names_stay_readable(self):
+        names = ("Saytar rest servicemanagement downloadAndGet availableOfferV2 getGenericConsumptionsV2 "
+                 "getHomePageCardsV2 dailyTipsWS dailyTipsExtraGift quickAccess refreshSession getDigitalProduct "
+                 "getAddresses getURLForUser XMLHttpRequest user-profile-settings get_user_details2 "
+                 "notificationsettings checkoutpaymentmethods getHomePageCardsV12 OAuth2Callback q12x en-US "
+                 "v1.2.3 1.0").split()
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(endpoint("GET", "/a/" + name), "GET /a/" + name)
+
+    def test_padded_and_encoded_tokens_become_id(self):
+        raw = "YWJjZGVmZ2hp" + "amtsbW5vcHFy"
+        for text in (raw, raw + "==", raw + "%3D%3D", raw + "%3d%3d", "aGVsbG8gd29ybGQ1Mw%3D%3D",
+                     "YWJjZGVm+Z2hpamtsbW5v", "YWJjZGVm%2BZ2hpamtsbW5v"):
+            with self.subTest(text=text):
+                self.assertEqual(endpoint("GET", "/t/" + text), "GET /t/{id}")
+        self.assertEqual(endpoint("GET", "/auth/Bearer%20abcDEFghiJKLmnoPQRstu1"), "GET /auth/{id}")
+        rng = random.Random(16)
+        for count in (12, 16, 24):
+            for _ in range(50):
+                data = bytes(rng.randrange(256) for _ in range(count))
+                text = urllib.parse.quote(base64.b64encode(data).decode(), safe="")
+                self.assertEqual(endpoint("GET", "/t/" + text), "GET /t/{id}", text)
+
+    def test_random_tokens_with_few_digits_become_id(self):
+        rng = random.Random(6)
+        alpha = string.ascii_letters + "-_"
+        for length in (16, 22, 32):
+            for digits in range(4):
+                for _ in range(25):
+                    chars = [rng.choice(alpha) for _ in range(length - digits)]
+                    for _ in range(digits):
+                        chars.insert(rng.randrange(len(chars) + 1), rng.choice(string.digits))
+                    text = "".join(chars)
+                    self.assertEqual(endpoint("GET", "/reset/" + text), "GET /reset/{id}", text)
+        self.assertEqual(endpoint("GET", "/reset/abcdefghijklmnopqrstuvwx"), "GET /reset/{id}")
+        # accepted false redaction: a real name that looks like a token is hidden too
+        self.assertEqual(endpoint("GET", "/reset/getUserByIdAndType"), "GET /reset/{id}")
+
+    def test_separated_phone_card_and_id_numbers_become_id(self):
+        for text in ("+971-50-123-4567", "%2B971501234567", "+971%2050%20123%204567", "4111-1111-1111-1111",
+                     "784-1990-1234567-1", "1990-01-15", "sid=AbCd1234"):
+            with self.subTest(text=text):
+                self.assertEqual(endpoint("GET", "/u/" + text), "GET /u/{id}")
+        self.assertEqual(endpoint("GET", "/api/1.0/x"), "GET /api/1.0/x")
+
+    def test_double_encoded_email_becomes_id(self):
+        for text in ("john.doe%2540x.com", "john%252540x.com", "john%25252540x.com"):
+            with self.subTest(text=text):
+                self.assertEqual(endpoint("GET", "/u/" + text), "GET /u/{id}")
+
+    def test_query_parameter_names_that_look_like_data_become_id(self):
+        self.assertEqual(endpoint("GET", "/a?john@x.test=1&page=2"), "GET /a?{id}&page")
+        self.assertEqual(endpoint("GET", "/a?john%40x.test=1"), "GET /a?{id}")
+        self.assertEqual(endpoint("GET", "/a?x@y.test=1&p@q.test=2"), "GET /a?{id}")
+        self.assertEqual(endpoint("GET", "/a?a=1&b=2"), "GET /a?a&b")
+
+    def test_stack_shows_the_parsed_duration(self):
+        patterns = dict(PATTERNS, response=r"^<-- (?P<status>\d{3}) (?P<url>\S+) \[(?P<ms>[^\]]*)\]$")
+        for ms, shown in ((" 12 ", "(12ms)"), ("1_000", "(1000ms)"), ("\u0664\u0662", "(42ms)")):
+            with self.subTest(ms=ms):
+                tracker = HttpTracker(patterns)
+                tracker.feed(request("12-16 10:00:01.000", "GET", "/v1/a"))
+                found = tracker.feed(line("12-16 10:00:01.100", "<-- 500 %s/v1/a [%s]" % (HOST, ms)))
+                self.assertEqual(len(found), 1)
+                self.assertTrue(found[0].stack[-1].endswith(shown), found[0].stack)
+
+    def test_a_guess_ignores_earlier_orphan_entries(self):
+        lines = [response("12-16 10:00:00.500", 500, "/v1/a", tid=2),
+                 request("12-16 10:00:01.000", "GET", "/v1/a"), response("12-16 10:00:01.100", 200, "/v1/a"),
+                 response("12-16 10:00:02.000", 500, "/v1/a", tid=3)]
+        found, _ = run(lines)
+        self.assertEqual([d.signature for d in found], ["? /v1/a 500", "GET /v1/a 500"])
 
 
 if __name__ == "__main__":

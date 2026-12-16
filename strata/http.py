@@ -6,10 +6,11 @@ device times and the tracker drops the others). Latency is the app's own figure 
 response line; with no duration in the line it is "not available", never zero.
 """
 import re
+import urllib.parse
 from collections import deque
 from typing import Dict, List
 
-from . import detectors
+from . import detectors, redact
 from .detectors import Detection
 
 DEFAULT_FAILED = r"^<-- HTTP FAILED: (?P<error>.+)$"
@@ -26,7 +27,12 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 _LONG_HEX = re.compile(r"^(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}$")
 _PHONE = re.compile(r"^\+[0-9]+$")
 _JWT = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
-_TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,}$")
+_SEPARATED_NUMBER = re.compile(r"^\+?[0-9][0-9 .()/-]*[0-9]$")
+_LONG_SEGMENT = re.compile(r"^[A-Za-z0-9_+=/-]{16,}$")
+_NAME_STEM = re.compile(r"^[A-Za-z]+(?:[-_][A-Za-z]+)*$")
+_VERSION = re.compile(r"[Vv]?[0-9]{1,3}$")
+_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_CONSONANTS = re.compile(r"[b-df-hj-np-tv-xz]{5,}", re.IGNORECASE)
 
 
 def _host(url):
@@ -34,18 +40,48 @@ def _host(url):
     return found.group("host") if found else ""
 
 
+def _decoded(part):
+    """`part` percent-decoded until it stops changing (at most 3 rounds); `+` stays `+`."""
+    for _ in range(3):
+        more = urllib.parse.unquote(part)
+        if more == part:
+            break
+        part = more
+    return part
+
+
+def _looks_like_name(core):
+    """Readable words (`getHomePageCardsV2`, `user-profile-settings`), not a random token."""
+    stem = _VERSION.sub("", core, count=1)
+    if not _NAME_STEM.match(stem):
+        return False
+    words = _WORDS.findall(stem)
+    if not words:
+        return False
+    if any(word.isupper() and len(word) > 4 for word in words):
+        return False
+    if any(_CONSONANTS.search(word) for word in words):
+        return False
+    return sum(map(len, words)) >= 3.5 * len(words)
+
+
 def _is_id(part):
-    """A path segment that is a number, UUID, long hex, e-mail, phone number, JWT or long token."""
-    if part.isdigit() or _UUID.match(part) or _LONG_HEX.match(part):
+    """A path or query-name segment that is data: number, UUID, hex, e-mail, phone, card, JWT, secret or long token."""
+    text = _decoded(part)
+    if not text:
+        return False
+    if text.isdigit() or _UUID.match(text) or _LONG_HEX.match(text):
         return True
-    if "@" in part or "%40" in part.lower() or _PHONE.match(part):
+    if "@" in text or "%40" in text.lower() or _PHONE.match(text):
         return True
-    if _JWT.match(part) and len(part) >= 20:
+    if _JWT.match(text) and len(text) >= 20:
         return True
-    # A long token mixes letters with digits; a long word with one version digit (`...CardsV2`) is a name.
-    digits = re.findall(r"[0-9]+", part)
-    return bool(_TOKEN.match(part) and re.search(r"[A-Za-z]", part)
-                and (len(digits) >= 2 or sum(map(len, digits)) >= 4))
+    if _SEPARATED_NUMBER.match(text) and sum(c.isdigit() for c in text) >= 6:
+        return True
+    if redact.redact(text) != text:
+        return True
+    core = text.rstrip("=")
+    return bool(_LONG_SEGMENT.match(core) and not _looks_like_name(core))
 
 
 def _path_and_query(url):
@@ -64,6 +100,8 @@ def _path_and_query(url):
     names = []
     for item in query.split("&"):
         name = item.split("=", 1)[0] if "=" in item else ""
+        if name and _is_id(name):
+            name = "{id}"
         if name and name not in names:
             names.append(name)
     return path + ("?" + "&".join(names) if names else "")
@@ -171,7 +209,7 @@ class HttpTracker:
     def _guess(self, url):
         """`? /path` for a response with no request, unless exactly one known endpoint has that path."""
         key = _path_and_query(url)
-        same = [name for name in self._tracked if name.split(" ", 1)[1] == key]
+        same = [name for name in self._tracked if not name.startswith("? ") and name.split(" ", 1)[1] == key]
         return same[0] if len(same) == 1 else "? " + key
 
     def _take(self, tid, key=None):
@@ -194,23 +232,20 @@ class HttpTracker:
         url = groups.get("url") or ""
         pending = self._take(line.tid, _path_and_query(url))
         name = pending["name"] if pending else self._guess(url)
-        ms = groups.get("ms")
         try:
-            duration = int(ms)
+            duration = int(groups.get("ms"))
         except (TypeError, ValueError):
             duration = None
         if duration is not None and duration < 0:
             duration = None
-        if duration is None:
-            ms = None  # no usable duration: not a number, so not in the figures or the text
-        else:
+        if duration is not None:  # no usable duration: not in the figures or the text
             self._durations.setdefault(self._slot(name), []).append(duration)
         if status < 400:
             return []
         self._errors += 1
         self._entry(name)["errors"] += 1
         host = pending["host"] if pending else _host(url)
-        text = "%s -> %d" % (name, status) + (" (%sms)" % ms if ms else "")
+        text = "%s -> %d" % (name, status) + (" (%dms)" % duration if duration is not None else "")
         detail = "HTTP %d" % status + (" from " + host if host else "")
         return [Detection("http-error", "%s %d" % (name, status), name, [text], line.time, line.pid, detail)]
 
