@@ -1418,6 +1418,11 @@ class EndOfRunTest(RunCase):
             runner._strata_error(recording, into, "report", OSError("cannot write /runs/a.html"))
         self.assertIn("/runs/a.html", into[0]["detail"])
 
+    def test_a_strata_error_with_no_message_has_no_trailing_colon(self):
+        into = []
+        runner._strata_error(mock.Mock(), into, "end of run", KeyboardInterrupt())
+        self.assertEqual(into[0]["detail"], "end of run: KeyboardInterrupt")
+
 
 class GivenRecipesTest(RunCase):
     def given(self, recipe_name="taps", **changes):

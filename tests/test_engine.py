@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import types
@@ -1040,7 +1041,8 @@ class BeforeRunEndedTest(unittest.TestCase):
 
     def test_a_failing_hook_is_a_strata_error_and_the_run_still_ends(self):
         plain = rig(self).run()
-        for error in (RuntimeError("x"), KeyboardInterrupt()):
+        for error, detail in ((RuntimeError("x"), "end of run: RuntimeError: x"),
+                              (KeyboardInterrupt(), "end of run: KeyboardInterrupt")):
             with self.subTest(type(error).__name__):
                 r = rig(self)
 
@@ -1052,9 +1054,63 @@ class BeforeRunEndedTest(unittest.TestCase):
                 errors = [e for e in r.events() if e["type"] == "strata-error"]
                 self.assertEqual(len(errors), 1)
                 self.assertIsNone(errors[0]["test"])
-                self.assertEqual(errors[0]["detail"], "end of run: %s: %s" % (type(error).__name__, error))
+                self.assertEqual(errors[0]["detail"], detail)
                 self.assertLess(kinds.index("strata-error"), kinds.index("run-ended"))
                 self.assertEqual((run["status"], run["exitCode"]), (plain["status"], plain["exitCode"]))
+
+    def test_an_unprintable_error_from_the_hook_still_ends_the_run(self):
+        class Unprintable(Exception):
+            def __str__(self):
+                raise ValueError("no text")
+        plain = rig(self).run()
+        r = rig(self)
+
+        def hook():
+            raise Unprintable()
+        r.session.before_run_ended = hook
+        run = r.run()
+        errors = [e["detail"] for e in r.events() if e["type"] == "strata-error"]
+        self.assertEqual(errors, ["end of run: Unprintable: <unprintable>"])
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+        self.assertEqual((run["status"], run["exitCode"]), (plain["status"], plain["exitCode"]))
+
+    def test_an_error_text_shows_the_home_folder_as_a_tilde(self):
+        r = rig(self)
+
+        def hook():
+            raise RuntimeError("cannot read /home/zed/x, not /home/zedx/y")
+        r.session.before_run_ended = hook
+        with mock.patch.object(os.path, "expanduser", return_value="/home/zed"):
+            r.run()
+        errors = [e["detail"] for e in r.events() if e["type"] == "strata-error"]
+        self.assertEqual(errors, ["end of run: RuntimeError: cannot read ~/x, not /home/zedx/y"])
+
+    def test_a_stop_at_once_while_joining_late_findings_is_a_strata_error_and_the_run_ends(self):
+        class Stopping(list):
+            def __iter__(self):
+                raise KeyboardInterrupt()
+        plain = rig(self).run()
+        r = rig(self)
+        r.session.before_run_ended = lambda: {"reason": None, "findings": Stopping([{"id": "F-1", "tests": ["t1"]}])}
+        run = r.run()
+        errors = [e for e in r.events() if e["type"] == "strata-error"]
+        self.assertEqual([e["detail"] for e in errors], ["end of run: KeyboardInterrupt"])
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+        self.assertEqual((run["status"], run["exitCode"]), (plain["status"], plain["exitCode"]))
+
+    def test_late_findings_skip_results_without_a_findingIds_list(self):
+        tests = make_tests(3)
+        odd = result_for(tests[0])
+        del odd["findingIds"]
+        wrong = result_for(tests[1])
+        wrong["findingIds"] = "F-0"
+        good = result_for(tests[2])
+        changed = engine.late_findings([odd, "not a dict", None, wrong, good],
+                                       [{"id": "F-1", "tests": ["t1", "t2", "t3"]}, {"id": "F-2", "tests": ["t3"]}])
+        self.assertEqual(changed, [good])
+        self.assertEqual((odd["state"], "findingIds" in odd), ("passed", False))
+        self.assertEqual((wrong["state"], wrong["findingIds"]), ("passed", "F-0"))
+        self.assertEqual((good["state"], good["findingIds"]), ("found", ["F-1", "F-2"]))
 
     def test_late_findings_keep_worse_states_and_skip_what_is_not_a_finding(self):
         tests = make_tests(2)
@@ -1069,6 +1125,16 @@ class BeforeRunEndedTest(unittest.TestCase):
         again = engine.late_findings([aborted, passed], [{"id": "F-0001", "tests": ["t1", "t2"]}])
         self.assertEqual(again, [])
         self.assertEqual(passed["findingIds"], ["F-0001"])
+
+    def test_late_findings_keep_the_changes_made_before_a_result_without_a_state(self):
+        tests = make_tests(2)
+        first = result_for(tests[0])
+        odd = result_for(tests[1])
+        del odd["state"]
+        changed = engine.late_findings([first, odd], [{"id": "F-1", "tests": ["t1", "t2"]}])
+        self.assertEqual(changed, [first])
+        self.assertEqual((first["state"], first["findingIds"]), ("found", ["F-1"]))
+        self.assertNotIn("state", odd)
 
     def test_the_hook_is_called_once(self):
         def counted(r):

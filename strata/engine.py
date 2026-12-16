@@ -10,6 +10,8 @@ and only then the exit code is decided and `run-ended` written, so the stream, `
 give one answer.
 """
 import dataclasses
+import os
+import re
 import time
 import types
 from dataclasses import dataclass, field
@@ -96,7 +98,8 @@ def late_findings(results, findings):
     Each finding (a dict with a `str` id and a list `tests`) is added to the `findingIds` of its tests in `results`,
     and a `passed` test becomes `found`; a worse state stays. Anything else in `findings` is skipped. It never
     sets an exit code: `outcome()` does."""
-    by_id = {result.get("id"): result for result in results}
+    by_id = {result.get("id"): result for result in results
+             if isinstance(result, dict) and isinstance(result.get("findingIds"), list)}
     changed = set()
     for finding in findings:
         if not isinstance(finding, dict) or not isinstance(finding.get("id"), str) \
@@ -108,10 +111,37 @@ def late_findings(results, findings):
                 continue
             if finding["id"] not in result["findingIds"]:
                 result["findingIds"].append(finding["id"])
-            if result["state"] == "passed":
+            if result.get("state") == "passed":
                 result["state"] = "found"
                 changed.add(id(result))
     return [result for result in results if id(result) in changed]
+
+
+def _home_as_tilde(text):
+    """The home folder shown as `~`, only where it is a whole path start (a copy of the rule in `runner`, which
+    imports this module: an error text may hold a path and a strata-error is evidence)."""
+    home = os.path.expanduser("~").rstrip("/\\")
+    if len(home) <= 1 or re.fullmatch(r"[A-Za-z]:", home):  # a root would match every path
+        return text
+    forms = [home]
+    if os.name == "nt":
+        forms += [home.replace("\\", "\\\\"), home.replace("\\", "/")]
+    forms = sorted(set(forms), key=len, reverse=True)
+    start = r"(?<![\w.~/\\-])"
+    if os.name == "nt":
+        start = r"(?:" + start + r"|(?<=\\\\\?\\))"
+    pattern = start + r"(?:" + "|".join(re.escape(form) for form in forms) + r")(?![\w-])(?!\.\w)"
+    return re.sub(pattern, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
+
+
+def _end_of_run_detail(error):
+    """The strata-error detail for a failure at the end of the run; never raises, no trailing colon when the
+    message is empty, the home folder shown as `~`."""
+    try:
+        message = _home_as_tilde(str(error))
+    except Exception:
+        message = "<unprintable>"
+    return "end of run: %s: %s" % (type(error).__name__, message) if message else "end of run: " + type(error).__name__
 
 
 def blank_result(test, state, reason, confirmed="not-opened"):
@@ -452,7 +482,7 @@ class _Run:
         try:
             answer = hook()
         except (Exception, KeyboardInterrupt) as error:
-            self._strata_error(None, "end of run: %s: %s" % (type(error).__name__, error))
+            self._strata_error(None, _end_of_run_detail(error))
             return
         if not isinstance(answer, dict):
             return
@@ -464,8 +494,8 @@ class _Run:
             if isinstance(findings, list):
                 for result in late_findings(list(self.results.values()), findings):
                     self._emit("test-ended", test=result["id"], state="found", reason=result.get("reason"))
-        except Exception as error:
-            self._strata_error(None, "end of run: %s: %s" % (type(error).__name__, error))
+        except (Exception, KeyboardInterrupt) as error:
+            self._strata_error(None, _end_of_run_detail(error))
 
     def _finish(self):
         """Put the device back first, then call `before_run_ended`, then write what is left; nothing here may raise.
