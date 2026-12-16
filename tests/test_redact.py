@@ -374,6 +374,33 @@ class RedactTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact.redact(text), want)
 
+    def test_a_secret_after_a_path_is_still_redacted(self):
+        """The path mask runs last: it must not eat the key name of a `key: value` that follows."""
+        for text, secret in (
+                ('upload /data/user/0/com.x/files/Ahmed Salem.txt token: "abcdef123"', "abcdef123"),
+                ("/sdcard/x.log password: hunter22", "hunter22"),
+                ('/sdcard/x token="abc12345"', "abc12345"),
+                ("/sdcard/x Cookie: session=abc12345", "abc12345")):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                self.assertNotIn(secret, got)
+                self.assertNotIn("Salem", got)
+                self.assertNotIn("x.log", got)
+                self.assertIn("<path>", got)
+
+    def test_a_masked_path_ends_at_a_tab_or_a_carriage_return(self):
+        self.assertEqual(redact.redact("open /sdcard/a b.txt\tmore"), "open /sdcard/<path>\tmore")
+        self.assertEqual(redact.redact("open /sdcard/a b.txt\r\nnext"), "open /sdcard/<path>\r\nnext")
+
+    def test_a_name_with_an_apostrophe_comma_or_parenthesis_leaves_a_tail(self):
+        """Accepted gaps (best effort): the mask ends at the first terminator inside such a name."""
+        for text, want in (
+                ("/sdcard/Download/Ahmed's CV.pdf", "/sdcard/<path>'s CV.pdf"),
+                ("/sdcard/Download/Salem, Ahmed.pdf", "/sdcard/<path>, Ahmed.pdf"),
+                ("/sdcard/Download/CV (Ahmed Salem).pdf", "/sdcard/<path> (Ahmed Salem).pdf")):
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), want)
+
 
 if __name__ == "__main__":
     unittest.main()

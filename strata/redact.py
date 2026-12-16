@@ -17,14 +17,18 @@ _LINE = re.compile(
 
 # Device paths hold personal names (a file named after a user, a downloaded document): after the
 # app's own folders and the shared storage only the root stays. The mask runs to the next `: `, ` (`,
-# quote, comma or the end of the line, not to the first space, so a name with spaces (`Ahmed Salem CV.pdf`)
-# is masked whole. `/system/...` and `/data/app/...` have no personal data and native frames need them,
-# so they are left alone.
+# quote, comma, tab, `\r` or the end of the line, not to the first space, so a name with spaces
+# (`Ahmed Salem CV.pdf`) is masked whole. Accepted gaps (best effort): a name that itself holds an
+# apostrophe, a comma or ` (` (`Ahmed's CV.pdf`, `Salem, Ahmed.pdf`, `CV (Ahmed Salem).pdf`) ends the mask
+# there and leaves the rest. `)`, `]`, `;`, `<` and `>` do not end it: that over-masks (a bracketed path
+# loses its closing bracket and what follows on the line), so some evidence is lost and signatures differ
+# from older runs once. `/system/...` and `/data/app/...` have no personal data and native frames need
+# them, so they are left alone. The mask runs after the secret passes, so it cannot hide a `key: value`.
 PATH_MASK = "<path>"
 _APP_PATH = re.compile(
     r"(?<![\w.~-])(?P<root>/data/user/[0-9]+/[\w.]+/|/data/data/[\w.]+/|/data/user_de/[0-9]+/[\w.]+/|"
     r"/storage/emulated/[0-9]+/|/storage/self/primary/|/storage/[0-9A-F]{4}-[0-9A-F]{4}/|"
-    r"/data/media/[0-9]+/|/mnt/sdcard/|/sdcard/)(?:(?!: | \()[^\"',\n])+")
+    r"/data/media/[0-9]+/|/mnt/sdcard/|/sdcard/)(?:(?!: | \()[^\"',\n\r\t])+")
 _COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
 _DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
 _REPLACED_WHOLE = [
@@ -65,8 +69,7 @@ def _mask_path(match):
 
 def redact(text, extra_patterns=()):
     """Replace secret-looking parts with <redacted>. The profile's patterns are added."""
-    out = _APP_PATH.sub(_mask_path, text)
-    out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
+    out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
     out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
     for quoted in _QUOTED_VALUES:
         out = quoted.sub(lambda m: m.group("key") + REDACTED, out)
@@ -75,7 +78,7 @@ def redact(text, extra_patterns=()):
         out = pattern.sub(REDACTED, out)
     for pattern in extra_patterns or ():
         out = re.sub(pattern, REDACTED, out)
-    return out
+    return _APP_PATH.sub(_mask_path, out)
 
 
 def redaction_note():

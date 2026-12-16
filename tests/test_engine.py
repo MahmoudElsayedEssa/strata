@@ -651,6 +651,15 @@ class FailingLog:
         self.inner.close()
 
 
+class ClosingLog(FailingLog):
+    """A run log that raises a Ctrl-C on `run-ended`, as a stop at once while closing does."""
+
+    def emit(self, kind, **fields):
+        if kind == "run-ended":
+            raise KeyboardInterrupt()
+        super().emit(kind, **fields)  # after `after` lines FailingLog raises its OSError
+
+
 class LogFailureTest(unittest.TestCase):
     def change_font(self, session, test):
         session.journal.change("system font_scale", read="settings get system font_scale",
@@ -729,13 +738,8 @@ class LateFailureTest(unittest.TestCase):
                 self.assertIn("engine bug", run["tests"][0]["reason"])
 
     def test_a_third_stop_while_the_log_is_closed_still_returns_the_summary(self):
-        class Closing(FailingLog):
-            def emit(self, kind, **fields):
-                if kind == "run-ended":
-                    raise KeyboardInterrupt()
-                self.inner.emit(kind, **fields)
         r = rig(self, tests=make_tests(3))
-        r.session.runlog = Closing(r.runlog, 99)
+        r.session.runlog = ClosingLog(r.runlog, 99)
         calls = []
 
         def stop():
@@ -749,17 +753,22 @@ class LateFailureTest(unittest.TestCase):
 
     def test_a_stop_at_once_while_closing_is_a_problem(self):
         """FR-K4: the log went quiet while closing, so the run says run-ended was not written."""
-        class Closing(FailingLog):
-            def emit(self, kind, **fields):
-                if kind == "run-ended":
-                    raise KeyboardInterrupt()
-                self.inner.emit(kind, **fields)
         r = rig(self)
-        r.session.runlog = Closing(r.runlog, 99)
+        r.session.runlog = ClosingLog(r.runlog, 99)
         run = r.run()
         self.assertIn({"key": "run log", "expected": "written",
                        "actual": "stopped at once while closing; run-ended not written"}, run["problems"])
         self.assertEqual(sum(1 for p in run["problems"] if p["key"] == "run log"), 1)
+
+    def test_a_stop_at_once_while_closing_keeps_the_first_log_problem(self):
+        """An earlier write error stays the one `run log` problem; the Ctrl-C does not replace it."""
+        r = rig(self)
+        failing = ClosingLog(r.runlog, 1)  # the second line raises OSError, then run-ended raises Ctrl-C
+        r.session.runlog = failing
+        run = r.run()
+        got = [p for p in run["problems"] if p["key"] == "run log"]
+        self.assertEqual(got, [{"key": "run log", "expected": "written",
+                                "actual": "OSError: No space left on device"}])
 
 
 class BootIdTest(unittest.TestCase):
