@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from strata import control, runfolder
 from strata.errors import Refused
@@ -50,9 +51,10 @@ class FakeClock:
 class FakeSignal:
     """A `signal` module; `SIGBREAK` exists only when asked (Windows)."""
     SIGINT = 2
+    SIG_DFL = "default"
 
-    def __init__(self, with_break=True):
-        self.handlers = {self.SIGINT: "old-int"}
+    def __init__(self, with_break=True, previous="old-int"):
+        self.handlers = {self.SIGINT: previous}
         if with_break:
             self.SIGBREAK = 21
             self.handlers[21] = "old-break"
@@ -86,7 +88,6 @@ class ControlTest(unittest.TestCase):
     def status(self, alive=lambda pid: True, ref="latest"):
         return control.status(self.root, ref, alive=alive)
 
-    # detach
 
     def test_detach_starts_its_own_process_and_returns_at_once(self):
         """FR-C6"""
@@ -95,7 +96,7 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(pid, 4242)
         self.assertEqual(len(popen.calls), 1)
         argv, kwargs = popen.calls[0]
-        self.assertEqual(argv, ["/py/python", "-m", "strata", "run", "--from-request", str(self.folder)])
+        self.assertEqual(argv, ["/py/python", "-m", "strata", "run", "--from-request", str(self.folder.resolve())])
         self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
         self.assertTrue((self.folder / runfolder.LOG).exists())
         self.assertIs(kwargs["stdout"], kwargs["stderr"])
@@ -126,11 +127,78 @@ class ControlTest(unittest.TestCase):
         windows = FakePopen()
         control.detach(self.folder, popen=windows, os_name="nt", executable="python")
         kwargs = windows.calls[0][1]
-        self.assertEqual(kwargs["creationflags"], 0x00000008 | 0x00000200 | 0x08000000)
+        self.assertEqual(kwargs["creationflags"], 0x00000008 | 0x00000200 | 0x08000000 | 0x01000000)
         self.assertTrue(kwargs["close_fds"])
         self.assertNotIn("start_new_session", kwargs)
 
-    # status
+
+    def test_detach_writes_the_childs_pid_before_it_returns(self):
+        """FR-C6"""
+        seen = []
+
+        class Checking(FakePopen):
+            def __call__(inner, argv, **kwargs):
+                seen.append(runfolder.read_pid(self.folder))
+                return super().__call__(argv, **kwargs)
+
+        pid = control.detach(self.folder, popen=Checking(), os_name="posix", executable="python")
+        self.assertEqual(seen, [None])
+        self.assertEqual(pid, 4242)
+        self.assertEqual(runfolder.read_pid(self.folder), 4242)
+
+    def test_a_child_that_dies_before_writing_anything_is_interrupted(self):
+        """FR-R9"""
+
+        class Pid4321(FakePopen):
+            def __call__(inner, argv, **kwargs):
+                process = super().__call__(argv, **kwargs)
+                process.pid = 4321
+                return process
+
+        control.detach(self.folder, popen=Pid4321(), os_name="posix", executable="python")
+        result = self.status(alive=lambda pid: pid != 4321)
+        self.assertEqual(result["status"], "interrupted")
+        self.assertEqual(result["exitCode"], 3)
+        self.assertIn("pid 4321", result["reason"])
+        self.assertFalse(result["alive"])
+
+    def test_a_pid_file_that_cannot_be_written_is_refused(self):
+        """FR-C6"""
+        with mock.patch.object(runfolder, "write_pid", side_effect=OSError("disk full")):
+            with self.assertRaises(Refused) as caught:
+                control.detach(self.folder, popen=FakePopen(), os_name="posix", executable="python")
+        self.assertEqual(str(caught.exception),
+                         "The run started as process 4242, but Strata could not write %s: disk full. "
+                         "Stop it with `strata stop %s`." % (self.folder.resolve() / runfolder.PID, RUN_ID))
+
+    def test_windows_breaks_away_from_the_job_and_falls_back_without_it(self):
+        """NFR-4"""
+        class Denied(FakePopen):
+            def __call__(inner, argv, **kwargs):
+                super().__call__(argv, **kwargs)
+                if len(inner.calls) == 1:
+                    raise PermissionError("job does not allow breakaway")
+                return FakeProcess()
+
+        popen = Denied()
+        self.assertEqual(control.detach(self.folder, popen=popen, os_name="nt", executable="python"), 4242)
+        self.assertEqual(len(popen.calls), 2)
+        self.assertEqual(popen.calls[0][1]["creationflags"], 0x00000008 | 0x00000200 | 0x08000000 | 0x01000000)
+        self.assertEqual(popen.calls[1][1]["creationflags"], 0x00000008 | 0x00000200 | 0x08000000)
+        self.assertTrue(popen.calls[1][1]["close_fds"])
+
+    def test_windows_raises_the_second_error_when_the_fallback_fails_too(self):
+        """NFR-4"""
+        calls = []
+
+        def popen(argv, **kwargs):
+            calls.append(kwargs["creationflags"])
+            raise OSError("second" if len(calls) == 2 else "first")
+
+        with self.assertRaises(OSError) as caught:
+            control.detach(self.folder, popen=popen, os_name="nt", executable="python")
+        self.assertEqual(str(caught.exception), "second")
+        self.assertEqual(len(calls), 2)
 
     def test_status_of_a_finished_run_comes_from_results_json(self):
         """FR-R9"""
@@ -198,13 +266,38 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["exitCode"], 0)
 
+    def test_a_run_that_ended_its_log_but_still_writes_is_running(self):
+        """FR-R9: `run-ended` is written, the leak wait, history and report are not done: not over yet."""
+        self.results(status="running", reason=None, exitCode=None, restored=None)
+        runfolder.write_pid(self.folder, 77)
+        self.events({"type": "test-started", "test": "t1"},
+                    {"type": "run-ended", "status": "completed", "exitCode": 0})
+        result = self.status(alive=lambda pid: True)
+        self.assertEqual(result["status"], "running")
+        self.assertEqual(result["reason"], "finishing: writing results and the report")
+        self.assertTrue(result["alive"])
+        self.assertIsNone(result["current"])
+        self.assertIsNone(result["exitCode"])
+        fake = FakeClock()
+        fake.on_sleep = lambda count: self.results(status="completed", exitCode=0)
+        waited = control.wait(self.root, "latest", 60, fake.clock, fake.sleep, poll=2.0, alive=lambda pid: True)
+        self.assertEqual(waited["status"], "completed")
+        self.assertEqual(fake.sleeps, [2.0])
+
+    def test_a_run_that_ended_its_log_without_results_and_alive_is_running(self):
+        """FR-R9"""
+        runfolder.write_pid(self.folder, 77)
+        self.events({"type": "run-ended", "status": "completed", "exitCode": 0})
+        result = self.status(alive=lambda pid: True)
+        self.assertEqual(result["status"], "running")
+        self.assertEqual(result["reason"], "finishing: writing results and the report")
+
     def test_a_run_not_started_yet_is_running_starting(self):
         self.assertEqual(self.status()["status"], "running")
         self.assertEqual(self.status()["reason"], "starting")
         self.assertFalse(self.status()["alive"])
         self.assertIsNone(self.status()["current"])
 
-    # wait
 
     def test_wait_returns_when_the_run_ends(self):
         """FR-C6"""
@@ -228,7 +321,15 @@ class ControlTest(unittest.TestCase):
         result = control.wait(self.root, "latest", 5, fake.clock, fake.sleep, poll=2.0, alive=lambda pid: True)
         self.assertEqual(result["status"], "running")
         self.assertEqual(result["waited"], "timeout")
-        self.assertEqual(sum(fake.sleeps), 6.0)
+        self.assertEqual(fake.sleeps, [2.0, 2.0, 1.0])
+
+    def test_wait_never_sleeps_past_its_timeout(self):
+        """FR-C6"""
+        fake = FakeClock()
+        runfolder.write_pid(self.folder, 77)
+        result = control.wait(self.root, "latest", 2.5, fake.clock, fake.sleep, poll=1.0, alive=lambda pid: True)
+        self.assertEqual(result["waited"], "timeout")
+        self.assertEqual(fake.sleeps, [1.0, 1.0, 0.5])
 
     def test_wait_never_touches_a_device(self):
         """NFR-3: no device or adb is given; only the clock moves and files are read."""
@@ -240,7 +341,6 @@ class ControlTest(unittest.TestCase):
         imported = [name for name in vars(control) if name in ("adb", "device", "prepare", "journal")]
         self.assertEqual(imported, [])
 
-    # stop
 
     def test_the_first_stop_asks_to_finish_and_the_second_to_stop_at_once(self):
         """FR-K4"""
@@ -252,6 +352,14 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(second["level"], 2)
         self.assertEqual(second["meaning"], "stop at once; the device is still put back")
         self.assertEqual(runfolder.stop_level(self.folder), 2)
+
+    def test_stop_on_a_folder_that_cannot_be_written_is_refused(self):
+        """FR-R8"""
+        runfolder.write_pid(self.folder)
+        with mock.patch.object(runfolder, "request_stop", side_effect=PermissionError("read-only")):
+            with self.assertRaises(Refused) as caught:
+                control.stop(self.root, "latest")
+        self.assertEqual(str(caught.exception), "Strata could not ask run %s to stop: read-only." % RUN_ID)
 
     def test_stop_of_an_ended_run_is_refused(self):
         self.results(status="completed", exitCode=0)
@@ -295,7 +403,14 @@ class ControlTest(unittest.TestCase):
                 if with_break:
                     self.assertEqual(fake.handlers[21], "old-break")
 
-    # refusals
+
+    def test_put_back_uses_the_default_handler_where_there_was_none(self):
+        """FR-K4"""
+        fake = FakeSignal(with_break=True, previous=None)
+        fake.handlers[21] = None
+        control.StopSource(self.folder).install(fake)()
+        self.assertEqual(fake.handlers[2], "default")
+        self.assertEqual(fake.handlers[21], "default")
 
     def test_an_unknown_run_is_refused(self):
         """FR-R8"""

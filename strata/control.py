@@ -12,6 +12,7 @@ from strata import lock, runfolder
 from strata.errors import Refused
 
 _WINDOWS_FLAGS = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+_BREAKAWAY = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB: a job with kill-on-close (IDE terminal, CI) must not take the run with it
 
 INTERRUPTED_EXIT = 3
 _INTERRUPTED = ("The run process (pid %d) ended without closing the run; "
@@ -24,17 +25,31 @@ def detach(folder, popen=subprocess.Popen, os_name=os.name, executable=sys.execu
     """Start `strata run --from-request <folder>` as its own process and return its pid at once.
 
     Its output is appended to `<folder>/strata.log` (private); it has no stdin, no terminal and, on Windows, no window.
+    The child's pid is written to `run.pid` before this returns (the run writes its own pid again at its start), so a
+    child that dies before writing anything reads `interrupted`. On Windows the child breaks away from the job its parent
+    is in; where the job forbids that, it starts without breaking away.
     """
     folder = Path(folder)
-    argv = [executable, "-m", "strata", "run", "--from-request", str(folder)]
+    argv = [executable, "-m", "strata", "run", "--from-request", str(folder.resolve())]
     options = {"stdin": subprocess.DEVNULL}
     if os_name == "nt":
-        options.update(creationflags=_WINDOWS_FLAGS, close_fds=True)
+        options.update(creationflags=_WINDOWS_FLAGS | _BREAKAWAY, close_fds=True)
     else:
         options["start_new_session"] = True
     descriptor = os.open(str(folder / runfolder.LOG), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(descriptor, "ab") as log:
-        process = popen(argv, stdout=log, stderr=log, **options)
+        try:
+            process = popen(argv, stdout=log, stderr=log, **options)
+        except OSError:
+            if os_name != "nt":
+                raise
+            options["creationflags"] = _WINDOWS_FLAGS
+            process = popen(argv, stdout=log, stderr=log, **options)
+    try:
+        runfolder.write_pid(folder, process.pid)
+    except OSError as error:
+        raise Refused("The run started as process %s, but Strata could not write %s: %s. Stop it with `strata stop %s`."
+                      % (process.pid, folder.resolve() / runfolder.PID, error, runfolder.run_id_of(folder.name)))
     return process.pid
 
 
@@ -73,7 +88,10 @@ def status(root, ref, alive=lock.pid_alive):
     """The state of a run, from its files: `results.json`, `events.ndjson`, `run.pid`, `stop`. `Refused` for an unknown run.
 
     `status` is the run's own while it says so; a run that was not closed (no `run-ended`) whose process is gone is
-    `interrupted`, exit 3, `restored` None. No `run.pid` and no results yet: `running`, reason "starting".
+    `interrupted`, exit 3, `restored` None. No `run.pid` and no results yet: `running`, reason "starting". A run that
+    wrote `run-ended` but whose process still lives (it is writing `results.json` and the report) is `running`, reason
+    "finishing". Accepted gap: a pid that another process now uses reads alive (as `lock.pid_alive` counts a
+    `PermissionError` as alive, on purpose); `wait --timeout` ends such a wait.
     """
     folder = runfolder.find_run(root, ref)
     results = _results(folder)
@@ -89,11 +107,14 @@ def status(root, ref, alive=lock.pid_alive):
     if results is not None and results.get("status") not in (None, "running"):
         data.update({key: results.get(key) for key in ("status", "reason", "exitCode", "restored")})
         return data
+    pid = runfolder.read_pid(folder)
     if ended is not None:
+        if pid is not None and alive(pid):
+            data.update(reason="finishing: writing results and the report", alive=True)
+            return data
         data.update(status=ended.get("status"), reason=ended.get("reason"), exitCode=ended.get("exitCode"))
         return data
     data["current"] = _current(events)
-    pid = runfolder.read_pid(folder)
     if pid is None:
         if results is None:
             data["reason"] = "starting"
@@ -115,7 +136,7 @@ def wait(root, ref, timeout, clock, sleep, poll=1.0, alive=lock.pid_alive):
         if timeout is not None and clock() - started >= timeout:
             current["waited"] = "timeout"
             return current
-        sleep(poll)
+        sleep(poll if timeout is None else min(poll, timeout - (clock() - started)))
 
 
 def stop(root, ref):
@@ -123,7 +144,10 @@ def stop(root, ref):
     current = status(root, ref)
     if current["status"] != "running":
         raise Refused("Run %s has already ended (%s)." % (current["runId"], current["status"]))
-    level = runfolder.request_stop(runfolder.find_run(root, ref))
+    try:
+        level = runfolder.request_stop(runfolder.find_run(root, ref))
+    except OSError as error:
+        raise Refused("Strata could not ask run %s to stop: %s." % (current["runId"], error))
     return {"runId": current["runId"], "level": level, "meaning": _MEANING[level]}
 
 
@@ -159,6 +183,6 @@ class StopSource:
 
         def restore():
             for number, previous in old.items():
-                signal_module.signal(number, previous)
+                signal_module.signal(number, signal_module.SIG_DFL if previous is None else previous)
 
         return restore
