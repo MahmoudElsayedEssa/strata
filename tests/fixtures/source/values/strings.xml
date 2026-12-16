@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Shop</string>
+    <string name="pay_now">Pay now</string>
+    <string name="confirm_order">Confirm the order</string>
+    <string name="subscribe_cta">Subscribe to this plan</string>
+    <string name="menu_logout">Log out</string>
+    <string name="display_title">Display settings</string>
+    <string name="otp_hint">Enter the OTP we sent you</string>
+    <string name="card_number_label">Card number</string>
+    <string name="usage_title">My usage</string>
+    <string name="quote_title">Don\'t miss it &amp; save</string>
+    <string name="internal_flag" translatable="false">pay</string>
+</resources>
