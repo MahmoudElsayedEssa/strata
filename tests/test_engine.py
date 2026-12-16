@@ -222,6 +222,38 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(r.events()[-1]["type"], "run-ended")
         self.assertTrue(run["restored"])
 
+    def test_a_stop_at_once_during_the_lock_wait_returns_the_summary(self):
+        r = rig(self, tests=make_tests(3))
+
+        def interrupted_sleep(seconds):
+            raise KeyboardInterrupt
+
+        def lock(session, test):
+            r.device.answers[ready.LOCK_COMMAND] = LOCKED
+            session.sleep = interrupted_sleep
+        run = r.run({"t1": lock})
+        self.assertEqual(r.states(run), {"t1": ("passed", None), "t2": ("notrun", "not run: stopped"),
+                                         "t3": ("notrun", "not run: stopped")})
+        self.assertEqual((run["status"], run["reason"], run["exitCode"]), ("stopped", "stopped at once", 3))
+        self.assertTrue(run["restored"])
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+
+    def test_a_stop_request_during_the_lock_wait_ends_the_wait(self):
+        r = rig(self, tests=make_tests(3))
+        asked = []
+
+        def stop():
+            asked.append(1)
+            return 0 if len(asked) <= 2 else 1
+        r.session.stop = stop
+        started = r.clock.now
+        run = r.run({"t1": lambda s, t: r.device.answers.update({ready.LOCK_COMMAND: LOCKED})})
+        self.assertLess(r.clock.now - started, ready.UNLOCK_INTERVAL_S)
+        self.assertEqual([c["id"] for c in r.script.calls], ["t1"])
+        self.assertEqual(r.states(run), {"t1": ("passed", None), "t2": ("notrun", "not run: stopped"),
+                                         "t3": ("notrun", "not run: stopped")})
+        self.assertEqual((run["status"], run["reason"], run["exitCode"]), ("stopped", "stopped on request", 3))
+
 
 class LogoutTest(unittest.TestCase):
     def logged_out(self, r):
@@ -331,6 +363,37 @@ class DeviceTest(unittest.TestCase):
         run = r.run({"t1": restart_once("boot-2"), "t2": restart_once("boot-2")})
         self.assertEqual(r.states(run)["t1"], ("aborted", "device restarted"))
         self.assertEqual(r.states(run)["t2"], ("aborted", "device disconnected"))
+
+    def test_a_stop_at_once_during_the_device_wait_returns_the_summary(self):
+        r = rig(self, tests=make_tests(3))
+
+        def interrupted_sleep(seconds):
+            raise KeyboardInterrupt
+
+        def unplug(session, test):
+            session.connected = lambda: False
+            session.sleep = interrupted_sleep
+            return {"metrics": {"launchMs": 900}}
+        run = r.run({"t1": unplug})
+        self.assertEqual(run["tests"][0]["metrics"], {"launchMs": 900})
+        self.assertEqual(r.states(run), {"t1": ("aborted", "device disconnected"), "t2": ("notrun", "not run: stopped"),
+                                         "t3": ("notrun", "not run: stopped")})
+        self.assertEqual((run["status"], run["reason"], run["exitCode"]), ("stopped", "stopped at once", 3))
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+        self.assertEqual([c["id"] for c in r.script.calls], ["t1"])
+
+    def test_a_stop_request_during_the_device_wait_ends_the_wait(self):
+        r = rig(self, tests=make_tests(3))
+
+        def unplug(session, test):
+            session.connected = lambda: False
+            session.stop = lambda: 1
+        started = r.clock.now
+        run = r.run({"t1": unplug})
+        self.assertLess(r.clock.now - started, engine.POLL_S)
+        self.assertEqual(r.states(run), {"t1": ("aborted", "device disconnected"), "t2": ("notrun", "not run: stopped"),
+                                         "t3": ("notrun", "not run: stopped")})
+        self.assertEqual((run["status"], run["reason"], run["exitCode"]), ("stopped", "stopped on request", 3))
 
 
 class KeepGoingTest(unittest.TestCase):
@@ -468,7 +531,7 @@ class KeepGoingTest(unittest.TestCase):
         ended = {e["test"] for e in events if e["type"] == "test-ended"}
         self.assertEqual(ended, {"t1", "t2", "t3"})  # the ones that never ran got their end too
 
-    def test_a_stop_at_once_outside_a_test_restores_ends_the_log_and_is_raised_again(self):
+    def test_a_stop_at_once_outside_a_test_returns_the_summary(self):
         r = rig(self, tests=make_tests(3))
         calls = []
 
@@ -478,13 +541,53 @@ class KeepGoingTest(unittest.TestCase):
                 raise KeyboardInterrupt
             return 0
         r.session.stop = stop
-        with self.assertRaises(KeyboardInterrupt):
-            r.run()
+        run = r.run()
+        self.assertEqual((run["status"], run["reason"], run["exitCode"]), ("stopped", "stopped at once", 3))
+        self.assertEqual(r.states(run), {"t1": ("passed", None), "t2": ("notrun", "not run: stopped"),
+                                         "t3": ("notrun", "not run: stopped")})
         events = r.events()
         self.assertEqual((events[-1]["type"], events[-1]["status"]), ("run-ended", "stopped"))
         self.assertEqual(r.journal.pending(), [])
         self.assertEqual(r.device.settings["system screen_off_timeout"], "60000")
         self.assertEqual({e["test"] for e in events if e["type"] == "test-ended"}, {"t1", "t2", "t3"})
+
+    def test_a_stop_at_once_while_the_stopped_test_is_put_back_still_ends_that_test(self):
+        r = rig(self, tests=make_tests(3))
+        real, asked = r.journal.restore, []
+
+        def restore():
+            asked.append(1)
+            if len(asked) == 1:
+                raise KeyboardInterrupt
+            return real()
+        r.journal.restore = restore
+
+        def interrupt(session, test):
+            raise KeyboardInterrupt
+        run = r.run({"t1": interrupt})
+        self.assertEqual(r.states(run), {"t1": ("aborted", "stopped at once"), "t2": ("notrun", "not run: stopped"),
+                                         "t3": ("notrun", "not run: stopped")})
+        self.assertEqual(run["tests"][0]["signal"], "stopped")
+        self.assertIsNone(run["tests"][0]["screen"]["confirmed"])
+        self.assertEqual([t["id"] for t in run["tests"]], ["t1", "t2", "t3"])
+        last = [e for e in r.events() if e["type"] == "test-ended" and e["test"] == "t1"][-1]
+        self.assertEqual(last["state"], "aborted")
+        self.assertTrue(run["restored"])
+        self.assertEqual(run["status"], "stopped")
+
+    def test_a_stop_at_once_skips_the_device_wait_and_the_second_restore(self):
+        r = rig(self, tests=make_tests(3))
+        marks = []
+
+        def interrupt(session, test):
+            session.connected = lambda: False
+            marks.append(len(r.device.log))
+            raise KeyboardInterrupt
+        started = r.clock.now
+        r.run({"t1": interrupt})
+        self.assertEqual(r.clock.now - started, 0)
+        self.assertEqual(r.device.log.count(engine.BOOT_ID), 1)
+        self.assertEqual(r.device.log[marks[0]:].count(STOP_MONKEY), 2)
 
     def test_run_started_names_the_run_and_the_test_count(self):
         r = rig(self)
@@ -563,6 +666,13 @@ class LogFailureTest(unittest.TestCase):
         self.assertEqual(r.journal.pending(), [])
         self.assertEqual(r.device.settings["system screen_off_timeout"], "60000")
 
+    def test_a_run_log_failure_is_a_problem_but_leaves_the_exit_code_to_fr_r8(self):
+        r = rig(self, tests=make_tests(2))
+        r.session.runlog = FailingLog(r.runlog, 3)
+        run = r.run()
+        self.assertEqual((run["status"], run["exitCode"]), ("completed", 0))
+        self.assertIn("run log", [p["key"] for p in run["problems"]])
+
 
 class BootIdTest(unittest.TestCase):
     def test_a_failed_boot_id_read_at_the_start_still_writes_the_log_and_runs(self):
@@ -601,6 +711,17 @@ class BootIdTest(unittest.TestCase):
         run = r.run({"t1": lambda s, t: {"state": "aborted", "reason": "logged out", "signal": "logged-out"}})
         self.assertEqual(r.states(run)["t2"], ("passed", None))
         self.assertEqual(r.states(run)["t3"], ("passed", None))
+
+    def test_a_failing_screen_timeout_at_the_start_still_starts_and_ends_the_log(self):
+        r = rig(self, tests=make_tests(3))
+        with mock.patch.object(engine.ready, "keep_screen_on", side_effect=OSError("adb gone")):
+            run = r.run()
+        events = r.events()
+        self.assertEqual(events[0]["type"], "run-started")
+        self.assertEqual((events[-1]["type"], events[-1]["status"]), ("run-ended", "interrupted"))
+        self.assertEqual(r.states(run), {t["id"]: ("notrun", "not run: Strata failed") for t in r.tests})
+        self.assertEqual(r.script.calls, [])
+        self.assertEqual(run["status"], "interrupted")
 
 
 class PlanTest(unittest.TestCase):
@@ -655,6 +776,23 @@ class RestoreProblemTest(unittest.TestCase):
         self.assertFalse(run["restored"])
         self.assertEqual(run["exitCode"], 4)
         self.assertTrue(run["problems"])
+
+    def test_a_stop_at_once_during_the_final_restore_still_ends_the_log(self):
+        r = rig(self, tests=make_tests(2))
+        real, asked = r.journal.restore, []
+
+        def restore():
+            asked.append(1)
+            if len(asked) == 3:
+                raise KeyboardInterrupt
+            return real()
+        r.journal.restore = restore
+        run = r.run()
+        self.assertEqual((run["status"], run["exitCode"], run["restored"]), ("completed", 4, False))
+        mine = [p for p in run["problems"] if p["key"] == "journal"]
+        self.assertEqual([p["actual"] for p in mine], ["restore stopped at once"])
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+        self.assertEqual(r.events()[-1]["exitCode"], 4)
 
 
 class ResultShapeTest(unittest.TestCase):
