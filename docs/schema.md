@@ -76,7 +76,30 @@ Events are written in the order they happen; `t` can repeat. `results.json` is a
 
 `name`, `noTap` (only `true` counts), `description`, `events` (default 1000), `burst` (default 100), `throttleMs` (default 250), `mix` (weights for `tap`, `doubleTap`, `longPress`, `scroll`, `fling`, `pinch`, `back`, `text`; missing = 0; all zero = `scroll` 90, `back` 10), `stressors{<name>: chance 0..1 per burst}`, `stressorOrder` (`random` default, `each` for a sweep), `stay` (`stay`\|`roam`; default `roam` for the `app` screen, else `stay`), `markerEvery` (default 10), `maxMinutes` (per test, optional), `capturesEveryBurst`. Stressor names follow `capabilities.STRESSORS`: `rotation, large_screen, dark_mode, font_size, process_death, dont_keep_activities, background, offline, permission_revoke`. `language` and the tap shield are P2.
 
+## manifest.json (per test, FR-F6)
+
+`strata-runs/<folder>/tests/<tN>/manifest.json`, owner-only, written after every burst (a temporary file, then a rename, so it is whole or the old one stays; FR-K5). A field Strata could not read is `null`, never missing. `evidence/<F-NNNN>.png` (kept captures) and `evidence/<F-NNNN>.ui.xml` (UI tree) sit beside it; an aborted test's picture is `evidence/aborted.png`.
+
+| Key | Content |
+|---|---|
+| `schema` | `strata/1` |
+| `strata` | Strata's version |
+| `app` | `{package, versionName, versionCode, buildType, installTime}` |
+| `backend` | `{class, evidence[]}` (`class` `test`\|`production`\|`unknown`; `evidence` as in `results.json`) |
+| `device` | `{model, android, widthPx, heightPx, density, rotation, fontScale, darkMode, language, navigation}` |
+| `start` | `{cold, snapshot, loggedIn, screen{id, confirmed}}` (`snapshot`: the name loaded or null; `confirmed`: `confirmed`\|`unconfirmed`\|`not-opened`) |
+| `recipe` | the whole recipe as used (a copy, every key), not its name |
+| `seed` | the test seed |
+| `bursts[]` | `{n, seed, eventsFile, injected}`; `eventsFile` is relative to the test folder (`bursts/b001.mks`) and holds the exact Monkey script that was sent |
+| `stressors[]` | `{order, burst, name, values, effect}`; `values` are the concrete values used, `effect` is `applied`\|`no-effect`\|`failed` |
+| `recoveries[]` | `{burst, detail}` (a recovery or a reopen) |
+| `ended` | `{state, reason}`; null while the test runs |
+
+A replay (FR-F3) reads `bursts[].eventsFile` and `stressors[]` in `order` and sends them as they are. Its class: `best-effort` when the lists had to change (the changes are listed), `same-input` when the lists are sent unchanged but the build, device, screen configuration, backend class or starting state differs (the differences are listed), `same-input-env` when none differs.
+
+A finding's `evidence` also carries `uiDump{state, reason, file}` (`state` as for `capture`) when a UI tree was taken after it; `capture.state` is `withheld` with a reason when no screenshot was held before the finding.
+
 ## Not settled yet
 
-- `manifest.json` per test (FR-F6) and the event-list files: their shape comes from the device check.
+- The event-list files (`bursts/b001.mks`) are Monkey scripts (step 5b); their header and line forms are in `strata/events.py`.
 - The journal file (FR-S4) is internal and not in this schema.
