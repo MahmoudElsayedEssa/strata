@@ -637,7 +637,8 @@ class CommandLineTest(unittest.TestCase):
         # the Windows rules, as the command line of cmd.exe reads them
         quiet, note = cli._replay_command("F-0001", "run-1", "C:\\my runs", os_name="nt")
         self.assertEqual(quiet, 'strata replay F-0001 --run run-1 --until-first --runs "C:\\my runs"')
-        for folder in ("C:\\a&b", "C:\\a^b", "C:\\100%", "C:\\a|b", "C:\\a<b", 'C:\\a"b'):
+        for folder in ("C:\\a&b", "C:\\a^b", "C:\\100%", "C:\\a|b", "C:\\a<b", 'C:\\a"b', "C:\\a$b", "C:\\a`b",
+                       "C:\\a!b", "C:\\$(id)"):
             command, note = cli._replay_command("F-0001", "run-1", folder, os_name="nt")
             self.assertIsNone(command, folder)
             self.assertIn(folder, note)  # the folder is given in the text instead
@@ -660,6 +661,26 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(paths[1:8], [None] * 7)
         self.assertTrue(paths[8].endswith("F-0009.png"))  # an empty name means the default file
 
+    def test_a_symlinked_test_folder_gives_no_evidence_path(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        items = []
+        for number, test in ((1, "t1"), (2, "t2")):
+            item = make_finding("F-%04d" % number, test=test)
+            item["evidence"] = {"capture": {"state": "kept", "file": "evidence/x.png"}}
+            items.append(item)
+        root = self.finding_run(items)
+        folder = root / "2026-12-10_09-00-00"
+        (folder / "tests" / "t1").mkdir(parents=True)
+        os.symlink(str(outside), str(folder / "tests" / "t2"))
+        shown = json.loads(call("findings", "latest", "--runs", str(root), "--json")[1])["findings"]
+        self.assertTrue(shown[0]["evidence"]["capture"]["path"].endswith("x.png"))
+        self.assertNotIn("path", shown[1]["evidence"]["capture"])  # tests/t2 leads out of the run
+        os.rename(str(folder / "tests"), str(folder / "real-tests"))
+        os.symlink(str(folder / "real-tests"), str(folder / "tests"))  # the tests folder itself is a link
+        shown = json.loads(call("findings", "latest", "--runs", str(root), "--json")[1])["findings"]
+        self.assertNotIn("path", shown[0]["evidence"]["capture"])
+
     def test_one_malformed_finding_does_not_hide_the_others(self):
         broken = {"id": "F-0001", "kind": "crash", "stack": "notalist", "evidence": "nope", "tests": "t1",
                   "first": "t1", "replay": ["x"]}
@@ -678,6 +699,51 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("boom", text)
         self.assertEqual([r["id"] for r in json.loads(call("findings", "latest", "--runs", str(root), "--json")[1])["findings"]],
                          ["F-0001", "F-0002", "F-0003"])
+
+    def test_a_finding_that_cannot_be_read_or_printed_is_listed_without_its_parts(self):
+        good = make_finding("F-0002")
+        good["stack"] = ["boom"]
+        nul = make_finding("F-0001", test="t1")
+        nul["evidence"] = {"capture": {"state": "kept", "file": "evidence/a\x00.png"}}
+        loop = make_finding("F-0003", test="t1")
+        loop["evidence"] = {"capture": {"state": "kept", "file": "evidence/loop/x.png"}}
+        deep = make_finding("F-0004", test="t1")
+        deep["deep"] = "@@DEEP@@"
+        nan = make_finding("F-0005", test="t1")
+        nan["count"] = "@@NAN@@"
+        root = self.finding_run([nul, good, loop, deep, nan])
+        folder = root / "2026-12-10_09-00-00"
+        (folder / "tests" / "t1" / "evidence").mkdir(parents=True)
+        os.symlink("loop", str(folder / "tests" / "t1" / "evidence" / "loop"))  # a link that leads to itself
+        written = (folder / "results.json").read_text(encoding="utf-8")
+        written = written.replace('"@@DEEP@@"', "[" * 600 + "]" * 600).replace('"@@NAN@@"', "1e999")
+        (folder / "results.json").write_text(written, encoding="utf-8")
+        for extra in ((), ("--json",)):
+            with self.subTest(extra=extra):
+                code, out, err = call("findings", "latest", "--runs", str(root), *extra)
+                self.assertEqual((code, err), (0, ""))
+                for ident in ("F-0001", "F-0002", "F-0003", "F-0004", "F-0005"):
+                    self.assertIn(ident, out)
+        data = json.loads(call("findings", "latest", "--runs", str(root), "--json")[1])  # valid JSON: no NaN, no Infinity
+        self.assertEqual([f["id"] for f in data["findings"]], ["F-0001", "F-0002", "F-0003", "F-0004", "F-0005"])
+        self.assertEqual(data["findings"][1]["stack"], ["boom"])
+
+    def test_text_lines_show_no_control_characters_from_a_log(self):
+        nasty = make_finding("F-0001", kind="crash\x1b[2J", signature="sig\x07")
+        nasty["frame"] = "Foo\x1b]0;title\x07.bar\x9b"
+        nasty["stack"] = ["\x1b[31mboom\r", "ok\tfine"]
+        root = self.finding_run([nasty])
+        code, out, err = call("findings", "latest", "--runs", str(root))
+        self.assertEqual((code, err), (0, ""))
+        for bad in ("\x1b", "\x07", "\x9b", "\r"):
+            self.assertNotIn(bad, out)
+        self.assertIn("boom", out)
+        self.assertIn("ok\tfine", out)  # a tab stays
+
+    def test_a_run_id_of_dots_gives_no_replay_command(self):
+        for run_id in ("..", "."):
+            with self.subTest(run_id=run_id):
+                self.assertIsNone(cli._replay_command("F-0001", run_id)[0])
 
     def test_from_request_refuses_every_other_run_flag(self):
         child = self.patch("strata.launch.child", return_value=runner.Outcome(0, "run-1", None))
@@ -750,6 +816,20 @@ class CommandLineTest(unittest.TestCase):
             with self.subTest(exit_code=value):
                 wait.return_value = {"status": "completed", "exitCode": value}
                 self.assertEqual(call("wait", "run-1")[0], 3)
+
+    def test_a_really_closed_pipe_is_quiet_and_keeps_the_exit_code(self):
+        for argv in (["schema"], ["schema", "--json"], ["recipes"], ["devices", "--bogus"]):
+            with self.subTest(argv=argv):
+                reader, writer = os.pipe()
+                os.close(reader)  # nobody reads our output
+                try:
+                    done = subprocess.run([sys.executable, "-m", "strata", *argv], cwd=ROOT, stdout=writer,
+                                          stderr=subprocess.PIPE, timeout=30)
+                finally:
+                    os.close(writer)
+                self.assertEqual(done.returncode, 2 if argv[-1] == "--bogus" else 0, done.stderr)
+                self.assertNotIn(b"BrokenPipe", done.stderr)
+                self.assertNotIn(b"Traceback", done.stderr)
 
     def test_a_closed_pipe_is_quiet_and_a_plain_error_is_exit_3(self):
         class Closed:

@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from strata import __version__
@@ -212,8 +213,11 @@ def _close_stdout():
     """The reader of our output went away (`| head`): send what is left to nowhere, quietly."""
     try:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-    except (OSError, ValueError, AttributeError):
-        pass  # no real file behind it (a test, an embedded caller)
+    except (OSError, ValueError, AttributeError):  # no real file behind it (a test, an embedded caller)
+        try:
+            sys.stdout = open(os.devnull, "w")
+        except OSError:
+            pass
 
 
 def _say(text=""):
@@ -224,7 +228,12 @@ def _say(text=""):
 
 
 def _print_json(data):
-    _say(json.dumps(data, indent=2, ensure_ascii=False))
+    _say(json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False))  # never `NaN` or `Infinity`: not JSON
+
+
+def _safe(text):
+    """One line for a terminal: a control character (an escape sequence from a log) shows as `?`; a tab stays."""
+    return "".join("?" if unicodedata.category(c) == "Cc" and c != "\t" else c for c in str(text))
 
 
 def _answer(args, data, lines):
@@ -233,7 +242,7 @@ def _answer(args, data, lines):
         _print_json({"schema": profiles.SCHEMA, **data})
     else:
         for line in lines:
-            _say(line)
+            _say(_safe(line))
     return 0
 
 
@@ -356,7 +365,7 @@ def run_stop(args):
 _FINDING_ID = re.compile(r"F-[0-9]{4,}|t[0-9]+")
 _RUN_ID = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")  # as `launch._RUN_ID`, and never a leading `-`
 _TEST_ID = re.compile(r"t[0-9]+")
-_CMD_META = set('&^%|<>"')  # what cmd.exe acts on inside double quotes (or in spite of them)
+_CMD_META = set('&^%|<>"$`!')  # what cmd.exe and PowerShell act on in a command line, double quotes or not
 
 
 def _replay_command(target, run_id, folder=None, os_name=os.name):
@@ -366,7 +375,7 @@ def _replay_command(target, run_id, folder=None, os_name=os.name):
     part cannot be trusted or the folder cannot be quoted."""
     if not isinstance(target, str) or not _FINDING_ID.fullmatch(target):
         return None, "the finding has no id Strata can replay"
-    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id) or not run_id.strip("."):
         return None, "the run id in the results file is not one Strata can replay"
     command = f"strata replay {target} --run {run_id} --until-first"
     if folder is None:  # the runs folder is the default one
@@ -380,17 +389,22 @@ def _replay_command(target, run_id, folder=None, os_name=os.name):
 
 
 def _evidence_path(folder, test, name):
-    """The absolute path of an evidence file, or None when anything could leave `tests/<test>` of the run."""
+    """The absolute path of an evidence file, or None when anything could leave `tests/<test>` of the run.
+
+    Neither `tests` nor `tests/<test>` may be a link, and the file's own resolved path must stay under `tests/<test>`."""
     if not isinstance(test, str) or not _TEST_ID.fullmatch(test) or not isinstance(name, str):
         return None
     parts = name.replace("\\", "/").split("/")
     if any(part in ("", ".", "..") or ":" in part for part in parts):
         return None
-    base = Path(folder).resolve().joinpath(runfolder.TESTS, test)
-    path = base.joinpath(*parts).resolve()
     try:
-        path.relative_to(base.resolve())
-    except ValueError:
+        tests = Path(folder).resolve() / runfolder.TESTS
+        base = tests / test
+        if os.path.islink(str(tests)) or os.path.islink(str(base)):
+            return None
+        path = base.joinpath(*parts).resolve()  # a link loop or a NUL byte raises here
+        path.relative_to(base)
+    except (OSError, ValueError, RuntimeError):
         return None
     return str(path)
 
@@ -399,7 +413,27 @@ def _dict(value):
     return value if isinstance(value, dict) else {}
 
 
+def _bare_row(found, run_id, runs):
+    """What a finding that cannot be read shows: its id and kind (when they are texts), and that it was unreadable."""
+    row = {key: found.get(key) for key in ("id", "kind") if isinstance(found.get(key), str)}
+    command, note = _replay_command(row.get("id"), run_id, None if runs == DEFAULT_RUNS else os.path.abspath(runs))
+    row["unreadable"] = True
+    row["replay"] = {"command": command, "commandNote": note or "the finding could not be read in full"}
+    return row
+
+
 def _finding_row(found, folder, run_id, runs):
+    """The finding with its absolute evidence paths and a rebuilt replay command; a finding Strata cannot copy, read
+    or print as JSON (too deep, NaN, a damaged value) is shown bare, the others are listed as usual."""
+    try:
+        row = _full_row(found, folder, run_id, runs)
+        json.dumps(row, allow_nan=False)  # what is printed must be JSON: checked here, row by row
+        return row
+    except (Exception, RecursionError):
+        return _bare_row(found, run_id, runs)
+
+
+def _full_row(found, folder, run_id, runs):
     row = copy.deepcopy(found)
     first = _dict(row.get("first"))
     tests = row.get("tests") if isinstance(row.get("tests"), list) else []
@@ -436,6 +470,8 @@ def _finding_lines(row):
         item = _dict(_dict(row.get("evidence")).get(key))
         if isinstance(item.get("path"), str):
             lines.append(f"    {key}: {item['path']}")
+    if row.get("unreadable"):
+        lines.append("    (this finding could not be read in full)")
     replay = row["replay"]
     lines.append(f"    replay: {replay['command']}" if replay["command"]
                  else f"    replay: not shown ({replay.get('commandNote')})")
@@ -447,7 +483,7 @@ def run_findings(args):
     data = runfolder.read_json(folder / runfolder.RESULTS)
     if not isinstance(data, dict):
         raise Refused(f"Strata could not read {folder / runfolder.RESULTS}: it is not a results file.")
-    run_id = data.get("runId") or runfolder.run_id_of(folder.name)
+    run_id = data.get("runId") if isinstance(data.get("runId"), str) else runfolder.run_id_of(folder.name)
     listed = data.get("findings") if isinstance(data.get("findings"), list) else []
     rows = [_finding_row(f, folder, run_id, args.runs) for f in listed
             if isinstance(f, dict) and (not args.kind or f.get("kind") == args.kind)]
@@ -564,6 +600,17 @@ def _interrupted(command):
 
 
 def main(argv):
+    code = _main(argv)
+    try:
+        sys.stdout.flush()  # a pipe is block-buffered: a reader that is gone shows here, not at the interpreter's exit
+    except BrokenPipeError:
+        _close_stdout()  # the command's own code stands
+    except (OSError, ValueError):
+        pass
+    return code
+
+
+def _main(argv):
     _utf8_output()
     command, as_json = next((a for a in argv if not a.startswith("-")), None), "--json" in argv
     try:
@@ -572,8 +619,6 @@ def main(argv):
         if command == "profile":
             return run_profile_build(args)
         if command is None:
-            if as_json:
-                return _error(None, True, "No command given; see `strata --help`.", 2)
             parser().print_usage(sys.stderr)
             return 2
         return COMMANDS[command](args)
