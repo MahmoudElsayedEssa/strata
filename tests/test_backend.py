@@ -1,7 +1,8 @@
 import unittest
 from pathlib import Path
 
-from strata.backend import Backend, BackendWatch, classify
+from strata.backend import Backend, BackendWatch, call_host, classify
+from strata.profile import load_profile
 
 FIXTURES = Path(__file__).parent / "fixtures" / "device" / "xiaomi-25080RABDG-api37"
 
@@ -132,6 +133,52 @@ class WatchTest(unittest.TestCase):
         watch = BackendWatch(classify([], PROFILE), PROFILE)
         watch.see(TEST_CALL)
         self.assertEqual(watch.cls, "unknown")
+
+
+class LoadedProfileTest(unittest.TestCase):
+    """A loaded profile has `^`-anchored default patterns that expect the message part."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.profile = load_profile("myetisalat")
+
+    def test_real_threadtime_line_gives_the_host(self):
+        lines = (FIXTURES / "http-lines-cold-start.txt").read_text(encoding="utf-8").splitlines()
+        hosts = [call_host(line, self.profile) for line in lines]
+        self.assertIn("mab.etisalat.com.eg", hosts)
+
+    def test_bare_message_gives_the_host(self):
+        self.assertEqual(call_host("--> GET https://mab.etisalat.com.eg:11003/x http/1.1", self.profile),
+                         "mab.etisalat.com.eg")
+        self.assertEqual(call_host("<-- 200 OK https://mab.etisalat.com.eg/x (12ms)", self.profile),
+                         "mab.etisalat.com.eg")
+
+    def test_a_line_matching_no_pattern_gives_none(self):
+        self.assertIsNone(call_host(PREFIX + "just a message about https://mab.etisalat.com.eg/", self.profile))
+        self.assertIsNone(call_host("not a log line", self.profile))
+        self.assertIsNone(call_host("", self.profile))
+
+    def test_production_and_staging_through_classify_and_watch(self):
+        prod = request("https://mab.etisalat.com.eg:11003/Saytar/rest/account/profile")
+        staging = request("https://api.staging.example.test/v1/profile")
+        profile = dict(self.profile, hosts={"production": ["etisalat.com.eg"], "test": ["staging.example.test"]})
+        self.assertEqual(classify([prod], profile).cls, "production")
+        self.assertEqual(classify([staging], profile).cls, "test")
+        watch = BackendWatch(classify([staging], profile), profile)
+        self.assertEqual(watch.cls, "test")
+        self.assertIsNone(watch.see(staging))
+        self.assertEqual(watch.see(prod), "stop")
+        self.assertEqual(watch.cls, "production")
+        self.assertEqual(watch.trigger, ("mab.etisalat.com.eg", "production"))
+
+    def test_an_unanchored_override_still_works(self):
+        profile = dict(self.profile, http_patterns={
+            "request": r"--> (?P<method>[A-Z]+) (?P<url>https?://\S+)",
+            "response": r"<-- (?P<status>\d{3})\b.*?(?P<url>https?://\S+?)(?: \((?P<ms>\d+)ms\))?$",
+        })
+        self.assertEqual(call_host(PROD_CALL, profile), "mab.etisalat.com.eg")
+        self.assertEqual(call_host("--> GET https://a.example.test/ http/1.1", profile), "a.example.test")
+        self.assertIsNone(call_host(PREFIX + "nothing here", profile))
 
 
 if __name__ == "__main__":
