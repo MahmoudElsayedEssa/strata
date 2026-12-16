@@ -74,7 +74,8 @@ def _open_command(entry, package, profile, app):
     if kind == "deeplink":
         url = how.get("url") or (profile.get("open") or {}).get("deeplink_template", "").replace("{id}", str(entry.get("id", "")))
         entry_activity = (profile.get("open") or {}).get("entry_activity", "")
-        return f"am start -W -n {package}/{entry_activity} -a android.intent.action.VIEW -d {_quote(url)}"
+        quoted = "'" + str(url).replace("'", "'\\''") + "'"
+        return f"am start -W -n {package}/{entry_activity} -a android.intent.action.VIEW -d {quoted}"
     if kind == "activity":
         command = f"am start -W -n {package}/{how.get('activity', '')}"
         for key, value in (how.get("extras") or {}).items():
@@ -91,7 +92,9 @@ def _flags(entry):
 def _read_dump(device, journal):
     journal.change(DUMP_KEY, read=f"ls {DUMP_FILE} 2>/dev/null", apply=f"uiautomator dump {DUMP_FILE}",
                    restore=f"rm -f {DUMP_FILE}")
-    return device.shell(f"cat {DUMP_FILE}")
+    xml = device.shell(f"cat {DUMP_FILE}")
+    device.shell(f"rm -f {DUMP_FILE}")  # an old dump must never confirm a later screen; the journal entry stays the safety net
+    return xml
 
 
 def open_screen(device, entry, package, profile, app, journal, policy, clock, sleep, timeout=10) -> Opened:
@@ -115,13 +118,19 @@ def open_screen(device, entry, package, profile, app, journal, policy, clock, sl
         arrived = shown is not None and (shown == expected_full if expected_full else front_package == package)
         if arrived:
             seen_activity = shown
-            if confirm == "activity" or (confirm == "unconfirmed" and entry.get("open", {}).get("kind") == "app"):
+            if confirm == "activity" or (confirm == "unconfirmed" and (entry.get("open") or {}).get("kind") == "app"):
                 return Opened("confirmed", shown, "", launch_ms)
             if confirm == "unconfirmed":
                 return Opened("unconfirmed", shown, f"Opened, not confirmed: {shown} is in front, and it holds more than this screen.", launch_ms)
             if entry.get("noCapture") or not policy.may_take(shown, screen_id):
                 return Opened("unconfirmed", shown, f"Opened, not confirmed: {WITHHELD} on this screen, so its marker was not looked for.", launch_ms)
-            if marker_seen(_read_dump(device, journal), marker):
+            xml = _read_dump(device, journal)
+            _, after = _front(device)
+            if after != shown:
+                xml = ""  # the dump may show another screen than the one that was checked
+                if not policy.may_take(after, screen_id):
+                    return Opened("unconfirmed", after, f"Opened, not confirmed: {WITHHELD}; the screen in front changed to one that is not captured.", launch_ms)
+            elif marker_seen(xml, marker):
                 return Opened("confirmed", shown, "", launch_ms)
             marker_missing = True
         if clock() - started + INTERVAL_S > timeout:

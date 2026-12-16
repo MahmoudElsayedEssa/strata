@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from strata.adb import DeviceTimeout
 from strata.device import AppFacts
 from strata.errors import Refused
 from strata.journal import Journal
@@ -125,6 +126,45 @@ class ReadyTest(unittest.TestCase):
         self.device.answers["dumpsys package com.etisalat"] = ""
         outcome, reason = after_logout(self.device, PROFILE, self.start_app(), True)
         self.assertEqual(outcome, "interrupted")
+
+    def test_unknown_build_on_either_side_interrupts_the_run(self):
+        self.device.answers["dumpsys package com.etisalat"] = PACKAGE_TEXT
+        plain = AppFacts("com.etisalat", "88.8.8", 888, True, "com.etisalat/.view.splash.SplashActivity")
+        outcome, reason = after_logout(self.device, PROFILE, plain, True)
+        self.assertEqual(outcome, "interrupted")
+        self.assertIn("could not confirm", reason)
+        outcome, reason = after_logout(self.device, PROFILE, self.start_app(updated=None), True)
+        self.assertEqual(outcome, "interrupted")
+        outcome, reason = after_logout(self.device, PROFILE, self.start_app(code=None), True)
+        self.assertEqual(outcome, "interrupted")
+        self.device.answers["dumpsys package com.etisalat"] = PACKAGE_TEXT.replace("lastUpdateTime=", "lastUpdate=")
+        outcome, reason = after_logout(self.device, PROFILE, self.start_app(), True)
+        self.assertEqual(outcome, "interrupted")
+        self.assertIn("could not confirm", reason)
+
+    def test_snapshot_answer_must_start_with_ok(self):
+        self.device.answers["dumpsys package com.etisalat"] = PACKAGE_TEXT
+        for answer in ("", "something odd"):
+            self.device.emu_answers["avd snapshot load clean"] = answer
+            outcome, reason = after_logout(self.device, PROFILE, self.start_app(), True)
+            self.assertEqual(outcome, "interrupted")
+        self.assertNotIn("dumpsys package com.etisalat", self.device.log)
+
+    def test_device_timeout_interrupts_the_run(self):
+        def slow_emu(command, timeout=30):
+            raise DeviceTimeout("No answer")
+        self.device.emu = slow_emu
+        outcome, reason = after_logout(self.device, PROFILE, self.start_app(), True)
+        self.assertEqual(outcome, "interrupted")
+        self.assertIn("No answer", reason)
+        fresh = FakeDevice()
+
+        def slow_shell():
+            raise DeviceTimeout("No answer from dumpsys")
+        fresh.on("dumpsys package com.etisalat", slow_shell)
+        outcome, reason = after_logout(fresh, PROFILE, self.start_app(), True)
+        self.assertEqual(outcome, "interrupted")
+        self.assertIn("No answer", reason)
 
     def test_logged_out_without_a_snapshot_marks_the_rest_not_run(self):
         outcome, reason = after_logout(self.device, {"snapshot": None}, self.start_app(), True)

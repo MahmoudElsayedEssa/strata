@@ -104,6 +104,17 @@ class ScreensTest(unittest.TestCase):
             "com.etisalat/com.etisalat.view", "com.etisalat_testing/com.etisalat.view"))
         self.assertIn("com.etisalat_testing/com.etisalat.view.splash.SplashActivity", self.device.log[0])
 
+    def test_deeplink_url_is_always_quoted(self):
+        self.front("usage")
+        self.open(usage_entry(open={"kind": "deeplink", "url": "https://app.eand.com.eg/screen"}))
+        self.assertEqual(self.device.log[0], "am start -W -n com.etisalat/com.etisalat.view.splash.SplashActivity "
+                         "-a android.intent.action.VIEW -d 'https://app.eand.com.eg/screen'")
+
+    def test_entry_with_open_null_does_not_crash(self):
+        self.front("usage")
+        entry = usage_entry(open=None, confirm="unconfirmed")
+        self.assertEqual(self.open(entry).state, "unconfirmed")
+
     def test_activity_screen_is_opened_by_name_with_its_extras_in_order(self):
         self.front("usage")
         entry = usage_entry(open={"kind": "activity", "activity": USAGE, "extras": {"mode": "bill", "tab": "two words"}})
@@ -146,6 +157,32 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(self.journal.restore(), [])
         self.assertEqual(self.device.answers[DUMP_READ], "")
         self.assertIn(DUMP_RESTORE, self.device.log)
+
+    def test_dump_file_is_removed_after_it_is_read_so_an_old_one_cannot_confirm_a_screen(self):
+        self.front("main")
+        writes = []
+
+        def write_once():
+            if not writes:
+                writes.append(1)
+                self.device.answers[DUMP_READ] = DUMP_FILE
+                self.device.answers[DUMP_CAT] = fixture("ui-dump-card-list.xml")
+        self.device.answers[DUMP_READ] = ""
+        self.device.on(DUMP_APPLY, write_once)
+        self.device.on(DUMP_RESTORE, lambda: self.device.answers.pop(DUMP_CAT, None))
+        self.assertEqual(self.open(card_entry()).state, "confirmed")
+        self.assertLess(self.device.log.index(DUMP_CAT), self.device.log.index(DUMP_RESTORE))
+        self.clock.now = 0.0
+        second = self.open(card_entry())
+        self.assertEqual(second.state, "not-opened")
+
+    def test_dump_is_dropped_when_the_front_screen_became_a_refused_one(self):
+        self.front("main", "pin")
+        self.dump_on_device("ui-dump-card-list.xml")
+        policy = CapturePolicy(["com.etisalat.view.pin.PinEntryActivity"], False)
+        opened = self.open(card_entry(), policy=policy)
+        self.assertEqual(opened.state, "unconfirmed")
+        self.assertIn("capture withheld", opened.reason)
 
     def test_arabic_text_marker_confirms_too(self):
         self.front("main")
