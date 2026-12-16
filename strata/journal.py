@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -127,8 +128,9 @@ class Journal:
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.name != "nt":
             try:
-                info = os.stat(self.folder)
-                if info.st_uid == os.getuid() and info.st_mode & 0o777 != 0o700:
+                info = os.lstat(self.folder)
+                if (not stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid()
+                        and info.st_mode & 0o777 != 0o700):
                     os.chmod(self.folder, 0o700)
             except OSError:
                 pass  # not ours or not changeable: the files inside are 0600 anyway
@@ -157,8 +159,14 @@ class Journal:
         temporary = self.file.with_suffix(".json.tmp")
         text = json.dumps({"serial": self.serial, "entries": [asdict(e) for e in self.entries]}, indent=1)
         # FR-S5: the journal is on disk before the change is sent, so the data is flushed before the rename.
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # No symbolic link is followed: a link left at the temporary name makes the save fail, so no change is sent.
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            handle = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
             if hasattr(os, "fchmod"):
                 os.fchmod(handle.fileno(), 0o600)  # a temporary file left by a crash may have another mode
             handle.write(text)
@@ -201,7 +209,7 @@ class Journal:
             if failed is not None:  # the file must match memory on the way out; never mask what is raised
                 try:
                     self.save()
-                except OSError:
+                except Exception:
                     pass
             raise
         if failed is not None:

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from strata.errors import NotRestored, Refused
-from strata.journal import Journal, file_name
+from strata.journal import Entry, Journal, file_name
 from tests.fakes import FakeDevice
 
 FONT = ("settings get system font_scale", "settings put system font_scale 1.5", "settings put system font_scale {original}")
@@ -488,6 +488,66 @@ class JournalTest(unittest.TestCase):
             journal.restore()
         self.assertEqual([e.key for e in self.journal().pending()], ["font"])
         self.assertEqual(self.device.settings["global wifi_on"], "1")
+
+    def test_a_failing_retry_save_never_replaces_the_error_being_raised(self):
+        from strata.adb import DeviceTimeout
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        calls = []
+
+        def save():
+            calls.append(1)
+            raise OSError("disk full") if len(calls) == 1 else ValueError("odd")
+
+        journal.save = save
+        self.device.on("settings put system font_scale 1.0",
+                       lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(DeviceTimeout):
+            journal.restore()
+        self.assertEqual(len(calls), 2)  # the retry save was tried
+
+    @unittest.skipIf(os.name == "nt", "symbolic links need rights on Windows")
+    def test_a_journal_that_cannot_be_written_sends_no_change(self):
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        before = journal.file.read_bytes()
+        target = self.folder / "elsewhere.txt"
+        target.write_text("keep me")
+        os.symlink(target, self.folder / "phone-1.json.tmp")
+        self.device.log.clear()
+        with self.assertRaises(OSError):
+            self.change(journal, "wifi", WIFI)
+        self.assertNotIn(WIFI[1], self.device.log)
+        self.assertEqual(self.device.settings["global wifi_on"], "1")
+        self.assertEqual(journal.file.read_bytes(), before)
+        self.assertEqual(target.read_text(), "keep me")
+
+    def test_the_descriptor_is_closed_when_fdopen_fails(self):
+        journal = self.journal()
+        journal.entries.append(Entry("font", *FONT[:1], FONT[2], "1.0"))
+        real_close, closed = os.close, []
+
+        def close(fd):
+            closed.append(fd)
+            real_close(fd)
+
+        with mock.patch("strata.journal.os.fdopen", side_effect=OSError("no memory")), \
+                mock.patch("strata.journal.os.close", close):
+            with self.assertRaises(OSError):
+                journal.save()
+        self.assertEqual(len(closed), 1)
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes and links")
+    def test_a_symlinked_journal_folder_is_not_chmodded(self):
+        real = self.folder / "real"
+        real.mkdir()
+        os.chmod(real, 0o755)
+        link = self.folder / "link"
+        os.symlink(real, link)
+        journal = Journal(self.device, "phone-1", link)
+        self.change(journal, "font", FONT)
+        self.assertEqual(os.stat(real).st_mode & 0o777, 0o755)
 
 
 if __name__ == "__main__":
