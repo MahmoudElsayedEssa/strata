@@ -244,9 +244,10 @@ class Keeper:
         self._boundary_pids = {int(pid) for pid in pids}
         self._started_pids = set()
 
-    def learn_pids(self, parsed):
-        """Learn the app's process ids from one parsed line without storing it (a `Start proc` line of the app)."""
-        self._learn_pids(parsed)
+    def started_pid(self, parsed):
+        """The process id a `Start proc` line of the app names, or None. Nothing is learned: the caller decides."""
+        started = _START_PROC.match(parsed.msg) if parsed.tag == "ActivityManager" else None
+        return int(started["pid"]) if started and self._is_ours(started["process"]) else None
 
     def store(self, line):
         stored = self.store_lines(line)

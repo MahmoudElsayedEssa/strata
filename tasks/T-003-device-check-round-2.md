@@ -50,3 +50,4 @@ Copied from `tasks/T-001-strata-p1.md`, "Manual checks for T-003". Each one is d
 - T7-15 `logcat -v threadtime -T '<MM-DD HH:MM:SS.mmm>'` is accepted on API 26 and 37 (the per-test stream start), and `date '+%Y-%m-%dT%H:%M:%S'` answers.
 - T7-16 FR-S9 (item 9): with a `blocked_screens` activity in the profile, the `START ... cmp=` line arrives fast enough that Monkey is stopped within about a second; how many events still landed.
 - T7-17 Windows: a burst of 500 events fits the command line (`MAX_BURST`); the detached child runs with no window; the stop file works.
+- T7-18 `logcat -v threadtime -T '<MM-DD HH:MM:SS.mmm>'` across the year change: a stream started at `12-31 23:59:59.000` while the device clock reads `01-01`, and one started at `01-01` while old lines are `12-31`: which lines come (7z22 does not resume from December into January; how logcat gives the year to an `MM-DD` time is unproven).

@@ -26,9 +26,13 @@ its log at "now": a production line lost in the gap is not read again.
 A test that ended watched hands its log position on (7z22): the next test's stream starts where the last one stopped
 (`LogStream.position()`, `skip=`), so the lines logged between the last drain and the next `test_started` are read, and
 none is read twice. The lines before the new test's start (`_Test.gap_until`) go through the backend watch only (the
-process ids the last test knew count as the app's): a production line there stops the next test at its first
+process ids the last test knew count as the app's, for the gap only): a production line there stops the next test at its first
 `burst_started`, which reads what the stream has at that moment (the later lines wait for the boundary's drain). They
-are not evidence, findings or HTTP figures of the new test. A dead or failed log hands nothing on.
+are not evidence, findings or HTTP figures of the new test. Nothing is handed on from a dead or failed log, from a test
+whose final drain did not finish or left rows behind, to a test whose device clock is before the resume (it went back) or
+in January after a December resume (the year of an `MM-DD` time is not proven); that test starts at its own start. A
+clock that prints no fractions leaves its whole second in the gap. A resume that was not used (no clock, no stream) waits
+for the next test.
 
 A LeakCanary analysis that is still running when the last test ends (FR-DT5): `test_ended` keeps that test (and its
 log stream, unless the log is dead) as `self._leak`; `end_run()` waits for the analysis, at most `LEAK_WAIT_S`, reads the
@@ -215,6 +219,9 @@ class _Test:
         self.keeper, self.scanner, self.tracker, self.evidence, self.stream = keeper, scanner, tracker, evidence, stream
         self.start = start             # the device time the test began (None: the log is not read)
         self.gap_until = None          # set when the stream began earlier than `start`: rows before it are backend only
+        self.gap_slack = 0.0           # 1 when the device clock had no fractions: its whole second stays in the gap
+        self.gap_pids = set()          # the process ids of the last test and those started in the gap: the app's, in the gap only
+        self.drained = False           # the final drain of the test ran to its end
         self.held = []                 # rows the first `burst_started` read that are at or after `start`: the next drain's
         self.notes = []
         self.burst = 0
@@ -247,6 +254,7 @@ class Observer:
         self._stopping = stopping      # None, or a callable: True once a stop was requested (it ends the leak wait)
         self._test = None
         self._stop = None              # the backend dict, pending until a test has ended with it
+        self._clock_whole = False      # the last `_device_time` read had no fractions
         self._unwatched = None         # the id of a test whose log is not read: it must not send input
         self._blind = False            # the last drain of a test could not watch: the next test is refused once
         self._leak = None              # the last test, kept for the leak wait of `end_run` (its stream is still open)
@@ -262,7 +270,8 @@ class Observer:
         self._drop_test()  # first: a watcher that hangs there leaves the run blind for this test
         # the flag is used up when the next test starts, so a test refused before its first `burst_started` still clears it
         blind, self._blind = self._blind, False
-        resume, pids, self._resume, self._resume_pids = self._resume, self._resume_pids, None, ()  # used up by this test
+        saved = (self._resume, self._resume_pids)
+        resume, pids, self._resume, self._resume_pids = self._resume, self._resume_pids, None, ()  # used up by a test with a stream
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
         patterns = dict(redact.DEFAULT_HTTP_PATTERNS)
@@ -271,7 +280,9 @@ class Observer:
         evidence = Evidence(device, self.policy, folder, keeper=keeper,
                             ui_dump=lambda: screens._read_dump(device, self.journal))
         start = self._device_time()
-        resume = resume if start is not None else None  # without a clock there is no log to resume
+        whole = self._clock_whole
+        if start is None or (resume is not None and not self._resumable(resume[0], start)):
+            resume = None  # no clock: no log to resume; a clock gone back or over the year: start at its own start
         stream = None
         try:
             if start is not None:
@@ -283,11 +294,15 @@ class Observer:
             current = _Test(test, Path(folder), keeper, scanner, HttpTracker(patterns), evidence, stream, start)
             if resume is not None:
                 current.gap_until = start
-                keeper.see_pids(pids)
+                current.gap_slack = 1.0 if whole else 0.0
+                current.gap_pids = set(pids)
         except Exception:
+            self._resume, self._resume_pids = saved  # no stream was made: the next test still resumes
             if stream is not None:
                 stream.stop()
             raise
+        if stream is None:
+            self._resume, self._resume_pids = saved
         if start is None:
             current.notes.append(CLOCK_UNREADABLE)
             self._emit("strata-error", test=current.id, detail=CLOCK_UNREADABLE)
@@ -508,18 +523,20 @@ class Observer:
 
         def read(row):
             # the app's own lines only
-            own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))
+            own = step("backend", lambda: redact.keep_line(row, t.keeper.pids | t.gap_pids, self.package))
             if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
                 self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
             parsed = step("parse", lambda: detectors.parse_line(row))
             if t.gap_until is not None:  # 7z22: the lines before this test began belong to the backend watch alone
                 if parsed is None:
                     return
-                if self._before(t.gap_until, parsed):
+                if self._before(t, parsed):
                     t.last_time = parsed.time
-                    step("backend", lambda: t.keeper.learn_pids(parsed))  # a process started in the gap is the app's
+                    started = step("backend", lambda: t.keeper.started_pid(parsed))  # a process started in the gap
+                    if started is not None:
+                        t.gap_pids.add(started)
                     return
-                t.gap_until = None
+                t.gap_until, t.gap_pids = None, set()
             if parsed is not None:
                 # before add_log trims
                 step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))
@@ -576,16 +593,26 @@ class Observer:
                 if not broken:
                     broken = True
                     self._emit("strata-error", test=t.id, detail="log rows: %s" % type(error).__name__)
+        if final:
+            t.drained = True  # every row of the last drain was handed to `read`: what the stream gave is accounted for
 
     @staticmethod
-    def _before(time, parsed):
-        """True when the parsed line is timed before the device time `time`."""
-        return detectors.elapsed(detectors.seconds(parsed.time), detectors.seconds(time)) > 0
+    def _before(t, parsed):
+        """True when the parsed line is timed before the start of the test (its whole second when the clock had no fractions)."""
+        return detectors.elapsed(detectors.seconds(parsed.time), detectors.seconds(t.gap_until)) + t.gap_slack > 0
+
+    @staticmethod
+    def _resumable(resume_time, start):
+        """A resume is used only when it is not after the start (a clock that went back would drop every new line) and
+        not a December time before a January start (how logcat dates an `MM-DD` time across the year is not proven)."""
+        if resume_time[:2] == "12" and start[:2] == "01":
+            return False
+        return detectors.elapsed(detectors.seconds(resume_time), detectors.seconds(start)) >= 0
 
     def _ends_the_gap(self, t, row):
         try:
             parsed = detectors.parse_line(row)
-            return parsed is not None and not self._before(t.gap_until, parsed)
+            return parsed is not None and not self._before(t, parsed)
         except Exception:
             return False  # `read` meets the same row next and fails it in its own place
 
@@ -778,8 +805,12 @@ class Observer:
 
     def _device_time(self):
         try:
-            return _log_start(self.device.shell(DATE_COMMAND))
+            text = str(self.device.shell(DATE_COMMAND)).strip()
+            found = _CLOCK.match(text)
+            self._clock_whole = bool(found) and found.group(2) in (None, "", "%N")
+            return _log_start(text)
         except Exception:
+            self._clock_whole = False
             return None
 
     def _drop_test(self, keep=False):
@@ -802,13 +833,17 @@ class Observer:
 
     def _remember(self, t):
         """Where the next test's log starts (7z22): where this test's stream stopped, with the process ids it knew. Nothing
-        when its log cannot be trusted (`dead`, `stream_failed`) or it was given no line at all: the next test then
-        starts at 'now', as before."""
+        when its log cannot be trusted (`dead`, `stream_failed`), its final drain did not finish, rows it was given are
+        still held back or in a watcher's buffer (the position would pass lines nobody read), or it was given no line at
+        all: the next test then starts at its own start, as before. A test with no stream leaves an earlier hand-over."""
+        if t.stream is None:
+            return  # a test with no stream read nothing: what an earlier test handed on (if any) still waits
         position, pids = None, ()
-        if t.stream is not None and not t.dead and not t.stream_failed:
+        left = t.held or any(w.buffer for w in t.lingering + ([t.watcher] if t.watcher is not None else []))
+        if not t.dead and not t.stream_failed and t.drained and not left:
             try:
                 position = t.stream.position()
-                pids = tuple(t.keeper.pids)
+                pids = tuple(t.keeper.pids | t.gap_pids)
             except Exception:
                 position = None
         self._resume, self._resume_pids = position, pids

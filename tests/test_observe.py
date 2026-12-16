@@ -939,6 +939,100 @@ class GapTest(unittest.TestCase):
                 self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:05.000'")  # as before
                 self.assertIsNone(getattr(r.observer._test, "gap_until", None))
 
+    def test_a_resume_later_than_the_start_is_dropped(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:06.000", "tick")], now="10:00:07.000")
+        r.end()
+        r.at("10:00:05.000")  # the device clock went back between the tests
+        r.start("t2")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:05.000'")
+        self.assertIsNone(r.observer._test.gap_until)
+
+    def test_a_resume_is_dropped_across_the_year_change(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, ["12-31 23:59:59.000 %5d %5d I App: tick" % (PID, PID)], now="23:59:59.500")
+        r.end()
+        r.device.answers[DATE_COMMAND] = "01-01 00:00:02.000000000"
+        r.start("t2")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '01-01 00:00:02.000'")
+        self.assertIsNone(r.observer._test.gap_until)
+
+    def test_a_final_drain_that_failed_hands_nothing_on(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [self.FIRST], now="10:00:02.000")
+        with mock.patch.object(r.observer, "_buffered", side_effect=RuntimeError("boom")):
+            r.end()
+        r.at("10:00:05.000")
+        r.start("t2")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:05.000'")
+        self.assertIsNone(r.observer._test.gap_until)
+
+    def test_rows_still_held_back_hand_nothing_on(self):
+        r = Rig(self)
+        self.first_test(r)
+        self.second_test(r, [line("10:00:05.500", "own")])
+        r.observer.burst_started("t2", 1)  # the row of t2 itself is kept back in `held`
+        self.assertTrue(r.observer._test.held)
+        r.observer._test.drained = True  # even a test that says it drained must not hand on rows it never read
+        r.observer._drop_test()
+        r.at("10:00:09.000")
+        r.start("t3")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:09.000'")
+
+    def test_the_carried_pids_are_the_apps_only_during_the_gap(self):
+        r = Rig(self)
+        self.first_test(r)
+        self.second_test(r, [self.FIRST])
+        self.assertIsNone(r.observer.burst_started("t2", 1))
+        self.assertNotIn(PID, r.observer._test.keeper.pids)  # never in the test's own keeper
+        r.device.feeds[-1].pending.extend([line("10:00:06.000", "tick"), self.prod("10:00:07.000")])
+        r.jobs.run()
+        self.assertEqual(r.observer.boundary("t2", 1), [])  # no `measured`: PID is not the app's now
+        self.assertIsNone(r.observer._test.gap_until)
+        self.assertEqual(r.observer._test.gap_pids, set())
+
+    def test_a_process_started_in_the_gap_stays_out_of_the_tests_keeper(self):
+        r = Rig(self)
+        self.first_test(r)
+        start = line("10:00:02.500", "Start proc 4242:com.etisalat/u0a234 for activity {com.etisalat/.Main}",
+                     "ActivityManager", pid=900)
+        self.second_test(r, [start])
+        r.observer.burst_started("t2", 1)
+        self.assertNotIn(4242, r.observer._test.keeper.pids)
+
+    def test_a_clock_without_fractions_leaves_its_whole_second_in_the_gap(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.device.answers[DATE_COMMAND] = "12-16 10:00:05"
+        r.start("t2")
+        r.device.feeds[-1].pending.extend([self.prod("10:00:05.400")])
+        r.jobs.run()
+        self.assertEqual(r.observer.burst_started("t2", 1), self.STOP)  # in the second the clock could not tell apart
+        self.assertEqual(r.observer._test.gap_until, "12-16 10:00:05.000")
+
+    def test_a_resume_is_kept_for_the_test_after_one_that_had_no_clock(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.device.answers[DATE_COMMAND] = ""
+        r.start("t2")  # no stream at all
+        r.end("aborted")
+        r.at("10:00:09.000")
+        r.start("t3")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:01.000'")
+
+    def test_a_resume_is_kept_when_the_stream_cannot_be_made(self):
+        r = Rig(self)
+        self.first_test(r)
+        r.at("10:00:05.000")
+        with mock.patch("strata.observe.LogStream", side_effect=OSError("adb gone")):
+            with self.assertRaises(OSError):
+                r.observer.test_started(dict(r.test, id="t2"), r.runlog.test_folder("t2"))
+        r.start("t3")
+        self.assertEqual(self.streams(r)[-1], "stream logcat -v threadtime -T '12-16 10:00:01.000'")
+
     def test_the_resume_is_used_up_by_the_next_test(self):
         r = Rig(self)
         self.first_test(r)
