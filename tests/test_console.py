@@ -48,6 +48,14 @@ class ConsoleTest(unittest.TestCase):
             "Run completed, exit code 0",
         ])
 
+    def test_an_undo_note_gets_its_own_line_and_is_never_joined_to_a_burst(self):
+        """FR-R10: the note of a failed undo is not the effect of the stressor that was applied."""
+        note = {"t": 3.0, "type": "stressor", "test": "t1", "burst": 2, "name": "rotation", "label": "rotate",
+                "effect": "applied", "detail": "undo: undo failed: RuntimeError: x", "values": {}}
+        self.assertEqual(feed_all(Console(), [burst(2), note]),
+                         ["t1 b2  100 events  rss 150.5 MB", "  t1 b2 undo rotate: undo failed: RuntimeError: x"])
+        self.assertEqual(feed_all(Console(), [note]), ["  t1 b2 undo rotate: undo failed: RuntimeError: x"])
+
     def test_a_burst_is_held_until_the_next_record_or_a_flush(self):
         console = Console()
         self.assertEqual(console.feed(burst(1)), [])

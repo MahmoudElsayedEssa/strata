@@ -49,7 +49,7 @@ class RecorderTest(Case):
         recorder.close()
 
     def test_a_failing_listener_costs_one_strata_error_and_the_others_still_run(self):
-        """FR-K3: a listener's failure is a Strata error in the log, never a stop and never sent to listeners."""
+        """FR-K3: a listener's failure is a Strata error in the log, never a stop; the same error is written once."""
         got = []
 
         def broken(record):
@@ -63,11 +63,105 @@ class RecorderTest(Case):
         recorder.emit("burst", test="t1", burst=1)
         recorder.emit("burst", test="t1", burst=2)
         errors = [line for line in self.lines() if line["type"] == "strata-error"]
-        self.assertEqual(len(errors), 2)  # one per listener per event
+        self.assertEqual(len(errors), 1)  # the same error again is only counted
         self.assertIsNone(errors[0]["test"])
         self.assertEqual(errors[0]["detail"], "broken: ValueError: no room")
-        self.assertEqual(got, ["burst", "burst"])  # the error line did not go to the listeners
-        self.assertEqual([line["type"] for line in self.lines()], ["burst", "strata-error", "burst", "strata-error"])
+        self.assertEqual(got, ["burst", "strata-error", "burst"])  # the healthy listener saw the error line too
+        self.assertEqual([line["type"] for line in self.lines()], ["burst", "strata-error", "burst"])
+
+    def test_the_error_line_reaches_the_other_listeners_after_the_event_and_never_the_failed_one(self):
+        """FR-K3, spec 6: a console listener must show that another listener failed."""
+        seen = {"a": [], "broken": [], "c": []}
+
+        def listener(name, fail=False):
+            def call(record):
+                seen[name].append(record["type"])
+                if fail:
+                    raise ValueError("no room")
+            return call
+
+        recorder = Recorder(self.log, [listener("a"), listener("broken", True), listener("c")])
+        recorder.emit("burst", test="t1", burst=1)
+        self.assertEqual(seen, {"a": ["burst", "strata-error"], "broken": ["burst"], "c": ["burst", "strata-error"]})
+
+    def test_a_listener_failing_on_the_error_line_is_logged_only(self):
+        """FR-K3: no nesting and no loop: the second failure goes to the run log and to no listener."""
+        seen = []
+
+        def first(record):
+            seen.append(("first", record["type"]))
+            raise ValueError("first broke")
+
+        def second(record):
+            seen.append(("second", record["type"]))
+            if record["type"] == "strata-error":
+                raise KeyError("second broke")
+
+        recorder = Recorder(self.log, [first, second])
+        returned = recorder.emit("burst", test="t1", burst=1)
+        self.assertEqual(returned["type"], "burst")
+        lines = self.lines()
+        self.assertEqual([line["type"] for line in lines], ["burst", "strata-error", "strata-error"])
+        self.assertEqual(lines[1]["detail"], "first: ValueError: first broke")
+        self.assertTrue(lines[2]["detail"].startswith("second: KeyError: "))
+        self.assertEqual(seen, [("first", "burst"), ("second", "burst"), ("second", "strata-error")])
+
+    def test_the_same_error_is_written_once_and_counted_before_run_ended_and_at_close(self):
+        """FR-K3, R2: one line per (listener, error type, message); the repeats are counted and said at the end."""
+        got = []
+
+        def mirror(record):
+            got.append(record["type"])
+
+        def run(message):
+            def pipe(record):
+                raise BrokenPipeError(message)
+            recorder = Recorder(self.log, [pipe, mirror])
+            for n in range(5):
+                recorder.emit("burst", test="t1", burst=n + 1)
+            recorder.emit("run-ended", status="completed", exitCode=0)
+            recorder.emit("burst", test="t1", burst=6)
+            return recorder
+
+        recorder = run("pipe")
+        recorder.close()
+        recorder.close()  # harmless twice
+        lines = self.lines()
+        self.assertEqual([line["type"] for line in lines],
+                         ["burst", "strata-error"] + ["burst"] * 4 + ["strata-error", "run-ended", "burst", "strata-error"])
+        self.assertEqual(lines[1]["detail"], "pipe: BrokenPipeError: pipe")
+        self.assertIsNone(lines[1]["test"])
+        self.assertEqual(lines[6]["detail"], "pipe: BrokenPipeError: pipe (4 more times)")
+        self.assertEqual(lines[9]["detail"], "pipe: BrokenPipeError: pipe (2 more times)")
+        self.assertEqual(got.count("strata-error"), 3)  # the healthy listener heard all three lines
+
+    def test_a_second_message_gets_its_own_first_line(self):
+        """FR-K3, R2: the key holds the message."""
+        messages = iter(["pipe", "pipe", "other"])
+
+        def broken(record):
+            raise BrokenPipeError(next(messages))
+
+        recorder = Recorder(self.log, [broken])
+        for n in range(3):
+            recorder.emit("burst", test="t1", burst=n)
+        details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
+        self.assertEqual(details, ["broken: BrokenPipeError: pipe", "broken: BrokenPipeError: other"])
+
+    def test_each_listener_gets_its_own_copy_of_the_record(self):
+        """R1: a listener that changes its record changes nothing for the others, the caller or the file."""
+        seen = []
+
+        def meddler(record):
+            record["detail"] = "changed"
+            record["extra"] = 1
+
+        recorder = Recorder(self.log, [meddler, seen.append])
+        returned = recorder.emit("recovery", test="t1", burst=1, detail="original")
+        self.assertEqual(seen[0]["detail"], "original")
+        self.assertNotIn("extra", seen[0])
+        self.assertEqual(returned, {"t": 0.0, "type": "recovery", "test": "t1", "burst": 1, "detail": "original"})
+        self.assertEqual(self.lines(), [returned])
 
     def test_an_interrupt_in_a_listener_passes_and_a_log_failure_reaches_the_caller(self):
         def stop(record):
@@ -127,6 +221,44 @@ class HooksTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             hooks.boundary("t1", 1)
         self.assertEqual([c[0] for c in calls], ["a", "b", "c", "d"])
+
+
+class HooksReportTest(unittest.TestCase):
+    def test_boundary_keeps_the_answers_of_healthy_parts_and_reports_each_failure(self):
+        """FR-K1, R4: a failing part never costs the boundary the findings the other parts found."""
+        calls, reports = [], []
+        hooks = Hooks(Part("a", calls, boundary=[1]), Part("b", calls, fail=RuntimeError("one")), OnlyBoundary(),
+                      Part("d", calls, fail=ValueError("two")), report=lambda test, detail: reports.append((test, detail)))
+        self.assertEqual(hooks.boundary("t1", 3), [1, {"kind": "crash"}])
+        self.assertEqual(reports, [("t1", "hook boundary: Part: RuntimeError: one"),
+                                   ("t1", "hook boundary: Part: ValueError: two")])
+        self.assertEqual([c[0] for c in calls], ["a", "b", "d"])
+
+    def test_other_hooks_raise_the_first_error_and_report_the_rest(self):
+        """FR-K3, R4: the burst loop records the raised one; the rest still reach the run log."""
+        calls, reports = [], []
+        first, second = RuntimeError("one"), ValueError("two")
+        hooks = Hooks(Part("a", calls), Part("b", calls, fail=first), Part("c", calls, fail=second), Part("d", calls),
+                      report=lambda test, detail: reports.append((test, detail)))
+        with self.assertRaises(RuntimeError) as caught:
+            hooks.test_started({"id": "t1"}, "folder")
+        self.assertIs(caught.exception, first)
+        self.assertEqual(reports, [("t1", "hook test_started: Part: ValueError: two")])
+        self.assertEqual([c[0] for c in calls], ["a", "b", "c", "d"])
+
+    def test_a_report_that_raises_is_swallowed_and_a_test_id_is_found_in_a_dict(self):
+        calls, reports = [], []
+
+        def report(test, detail):
+            reports.append(test)
+            raise OSError("log gone")
+
+        hooks = Hooks(Part("a", calls, fail=RuntimeError("one")), Part("b", calls, fail=ValueError("two")),
+                      report=report)
+        self.assertEqual(hooks.boundary(None, 1), [])
+        with self.assertRaises(RuntimeError):
+            hooks.test_started({"id": "t7"}, "folder")
+        self.assertEqual(reports, [None, None, "t7"])
 
 
 if __name__ == "__main__":
