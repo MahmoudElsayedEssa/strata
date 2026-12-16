@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strata import redact
+from strata import profile as profile_module, redact
 from strata.errors import Refused
 from strata.profile import load_catalogue, load_profile, search
 
@@ -48,6 +48,19 @@ class ProfileCase(unittest.TestCase):
 
 
 class ProfileLoadTest(ProfileCase):
+    def test_a_very_deep_profile_is_refused(self):
+        folder = self.folder()
+        (folder / "profile.json").write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+        message = self.refused(folder)
+        self.assertIn("profile.json", message)
+
+    def test_a_profile_path_with_a_nul_is_refused(self):
+        with self.assertRaises(Refused) as caught:
+            load_profile(str(SAMPLE) + "\0x")
+        with self.assertRaises(Refused) as caught:
+            profile_module._read_json(Path("profile\0.json"), "profile")
+        self.assertIn("profile", str(caught.exception))
+
     def test_profile_loads_with_defaults(self):
         profile = load_profile(str(SAMPLE))
         self.assertEqual(profile["packages"], ["com.example.shop", "com.example.shop_testing"])

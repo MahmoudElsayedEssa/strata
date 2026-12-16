@@ -77,11 +77,11 @@ def _read_json(path, what):
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as err:
+    except (OSError, ValueError) as err:  # UnicodeDecodeError is a ValueError; so is a NUL in the path
         raise Refused(f"{path}: cannot read the {what} ({err}).")
     try:
         return json.loads(text)
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # a file nested too deep is a RecursionError
         raise Refused(f"{path}: the {what} is not valid JSON ({err}).")
 
 

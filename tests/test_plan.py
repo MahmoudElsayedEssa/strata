@@ -220,6 +220,14 @@ class PlanFileTest(PlanCase):
         loaded[0]["recipe"]["mix"]["tap"] = -5  # a change in one test must not leak into another
         self.assertNotEqual(loaded[1]["recipe"]["mix"].get("tap"), -5)
 
+    def test_a_cached_recipe_keeps_each_tests_own_time_limit(self):
+        path = self.write({"schema": "strata/1", "tests": [
+            {"screen": "Home", "recipe": "taps", "maxMinutes": 5, "seed": 1},
+            {"screen": "Home", "recipe": "taps", "seed": 2}]})
+        _, tests = self.load(path)
+        self.assertEqual(tests[0]["recipe"]["maxMinutes"], 5)
+        self.assertNotIn("maxMinutes", tests[1]["recipe"])
+
     def test_a_relative_recipe_path_in_a_plan_is_read_from_the_plan_folder(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
