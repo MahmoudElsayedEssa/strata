@@ -1363,5 +1363,143 @@ class WatcherTest(unittest.TestCase):
         self.assertIsNone(r.observer.burst_cut("t1", 1))
 
 
+class LeakWaitTest(unittest.TestCase):
+    """7n-2 (FR-DT5): at the end of a run the observer waits, bounded, for a LeakCanary analysis that is still running."""
+
+    DUMP = "12-16 10:00:01.000 31687 31740 D LeakCanary: Dumping the heap because 5 retained objects"
+
+    def leak_lines(self):
+        path = Path(__file__).parent / "fixtures" / "device" / "written" / "detectors" / "leakcanary.txt"
+        return [row for row in path.read_text(encoding="utf-8").splitlines() if row][1:]
+
+    def supply(self, r, rows):
+        """Lines the device logs after the last test ended: the reader (the Jobs queue) takes them in."""
+        r.device.feeds[-1].pending.extend(rows)
+        r.jobs.run()
+
+    def running(self, r, test_id="t1"):
+        """A test whose burst saw LeakCanary dump the heap, ended; its stream is the last feed."""
+        r.start(test_id)
+        r.burst(1, [self.DUMP], now="10:00:02.000", test_id=test_id)
+        return r.end()
+
+    def test_a_leak_analysis_running_at_the_end_is_waited_for(self):
+        r = Rig(self)
+        self.running(r)
+        self.assertFalse(r.device.feeds[-1].stopped)  # kept for the end of the run
+        self.supply(r, self.leak_lines())
+        before = r.time.now
+        answers = r.observer.end_run()
+        self.assertEqual([(a["kind"], a["id"]) for a in answers], [("leak", "F-0001")])
+        self.assertEqual(r.time.now - before, observe.LEAK_STEP_S)
+        finding = r.observer.findings.get("F-0001")
+        self.assertTrue(finding["first"]["approximate"])
+        self.assertEqual(finding["tests"], ["t1"])
+        self.assertEqual(finding["first"]["burst"], 1)
+        shown = r.events("finding")
+        self.assertEqual([(e["test"], e["burst"], e["finding"], e["kind"]) for e in shown], [("t1", 1, "F-0001", "leak")])
+        self.assertEqual(answers[0]["signature"], finding["signature"])
+        self.assertTrue(r.device.feeds[-1].stopped)
+        self.assertEqual(r.observer.end_run(), [])  # nothing kept any more: no second wait, no second finding
+
+    def test_the_leak_wait_ends_at_its_limit_with_a_strata_error(self):
+        r = Rig(self)
+        self.running(r)
+        before = r.time.now
+        sleeps = []
+        real = r.time.sleep
+        r.observer._sleep = lambda seconds: (sleeps.append(seconds), real(seconds))
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(sleeps, [observe.LEAK_STEP_S] * 60)
+        self.assertEqual(r.time.now - before, observe.LEAK_WAIT_S)
+        errors = [e for e in r.events("strata-error") if e.get("test") == "t1"]
+        self.assertEqual([e["detail"] for e in errors], ["leak analysis still running after 120 s"])
+        self.assertTrue(r.device.feeds[-1].stopped)
+
+    def test_no_wait_when_no_analysis_is_running(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.end()
+        self.assertTrue(r.device.feeds[-1].stopped)
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now, before)
+
+    def test_a_finished_analysis_is_not_waited_for(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [self.DUMP] + self.leak_lines(), now="10:00:02.000")
+        result = r.end()
+        self.assertEqual(result["findingIds"], ["F-0001"])  # found by the last drain, as before
+        self.assertTrue(r.device.feeds[-1].stopped)
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now, before)
+
+    def test_end_run_keeps_the_pending_backend_dict_first_and_appends_leaks(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [self.DUMP], now="10:00:02.000")
+        r.device.feeds[-1].pending.extend(fixture("http.txt")[4:])
+        r.jobs.run()
+        r.end("error", reason="Strata error: Monkey did not finish")  # the stop stays pending
+        self.supply(r, self.leak_lines())
+        answers = r.observer.end_run()
+        self.assertEqual([a["kind"] for a in answers], ["backend", "leak"])
+        self.assertEqual(answers[0], {"kind": "backend", "class": "production", "host": "prod.example.com"})
+
+    def test_a_new_test_stops_the_previous_tests_leak_stream(self):
+        r = Rig(self)
+        self.running(r)
+        first = r.device.feeds[-1]
+        self.assertFalse(first.stopped)
+        r.start("t2")
+        self.assertTrue(first.stopped)  # its analysis is not waited for
+        self.assertIsNot(r.device.feeds[-1], first)
+        first.pending.extend(self.leak_lines())
+        r.burst(1, [line("10:00:03.000", "tick")], now="10:00:04.000", test_id="t2")
+        r.end()
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now, before)
+        self.assertEqual(r.observer.findings.all(), [])
+
+    def test_a_stream_that_raises_ends_the_wait_with_a_strata_error(self):
+        r = Rig(self)
+        self.running(r)
+        feed = r.device.feeds[-1]
+
+        def broken():
+            raise OSError("adb gone")
+            yield  # pragma: no cover
+
+        r.observer._leak.stream.lines = broken
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now - before, observe.LEAK_STEP_S)
+        details = [e["detail"] for e in r.events("strata-error")]
+        self.assertEqual(len(details), 1)
+        self.assertIn("OSError", details[0])
+        self.assertTrue(feed.stopped)
+
+    def test_a_dead_log_keeps_nothing_for_the_end(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [self.DUMP], now="10:00:02.000")
+
+        def refuse(command):
+            raise OSError("adb gone")
+
+        r.device.stream = refuse
+        r.jobs.run()  # the reader ends: the last drain tries to restart the log and cannot
+        r.end()
+        self.assertIsNone(r.observer._leak)
+        self.assertTrue(r.device.feeds[-1].stopped)
+        before = r.time.now
+        self.assertEqual(r.observer.end_run(), [])
+        self.assertEqual(r.time.now, before)
+
+
 if __name__ == "__main__":
     unittest.main()
