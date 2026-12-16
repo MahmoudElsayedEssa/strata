@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strata.errors import Refused
 from strata.journal import Journal, file_name
 from tests.fakes import FakeDevice
 
@@ -185,7 +186,14 @@ class JournalTest(unittest.TestCase):
         self.change(self.journal(serial), "font", FONT)
         old = self._write_old(serial, {"key": "wifi", "read": WIFI[0], "restore": WIFI[2], "original": "1"})
         journal = self.journal(serial)
-        with mock.patch.object(Journal, "_drop_old", lambda self: None):  # the crash
+        original_unlink = Path.unlink
+
+        def crash(path, *args, **kwargs):  # the crash: the old file cannot be deleted
+            if path == old:
+                raise PermissionError("crash")
+            return original_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", crash):
             journal.save()
         self.assertTrue(old.exists())
         again = self.journal(serial)
@@ -246,6 +254,88 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["phone-1.json"])
         saved = json.loads((self.folder / "phone-1.json").read_text())
         self.assertEqual(saved["serial"], "phone-1")
+
+
+    # -- durability, modes, bad files ------------------------------------------------------------
+
+    def test_the_file_is_flushed_to_disk_before_it_replaces_the_journal(self):
+        journal = self.journal()
+        calls = []
+        real_fsync, real_replace = os.fsync, os.replace
+        with mock.patch("strata.journal.os.fsync", lambda fd: (calls.append("fsync"), real_fsync(fd))[1]), \
+                mock.patch("strata.journal.os.replace",
+                           lambda a, b: (calls.append("replace"), real_replace(a, b))[1]):
+            self.change(journal, "font", FONT)
+        self.assertIn("replace", calls)
+        self.assertEqual(calls[0], "fsync")  # the temporary file is flushed first
+        self.assertLess(calls.index("fsync"), calls.index("replace"))
+        if os.name != "nt":
+            self.assertEqual(calls[-1], "fsync")  # then the folder
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_the_file_is_private_and_so_is_a_new_folder(self):
+        folder = self.folder / "journal"
+        journal = Journal(self.device, "phone-1", folder)
+        self.change(journal, "font", FONT)
+        self.assertEqual(os.stat(journal.file).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_an_existing_folder_we_own_is_tightened(self):
+        folder = self.folder / "journal"
+        folder.mkdir(mode=0o755)
+        os.chmod(folder, 0o755)
+        self.change(Journal(self.device, "phone-1", folder), "font", FONT)
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_a_corrupt_old_file_refuses_naming_it_and_changes_nothing(self):
+        serial = "10.0.0.2:5555"
+        self.change(self.journal(serial), "font", FONT)
+        new = self.journal(serial).file
+        old = self.folder / (serial + ".json")
+        old.write_text("{not json")
+        before = (new.read_bytes(), old.read_bytes())
+        with self.assertRaises(Refused) as caught:
+            self.journal(serial)
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn(str(old), str(caught.exception))
+        self.assertEqual((new.read_bytes(), old.read_bytes()), before)
+
+    def test_a_journal_file_that_cannot_be_read_refuses_naming_it_and_stays(self):
+        path = self.folder / "phone-1.json"
+        for name, text in (("not json", "{nope"), ("a list", "[]"), ("no entries", "{}"),
+                           ("entry of the wrong shape", '{"entries": [{"key": "font"}]}'),
+                           ("entries not a list", '{"entries": 5}'), ("entry not an object", '{"entries": [1]}')):
+            with self.subTest(name):
+                path.write_text(text)
+                with self.assertRaises(Refused) as caught:
+                    self.journal()
+                self.assertIn(str(path), str(caught.exception))
+                self.assertEqual(path.read_text(), text)
+
+    def test_an_unreadable_journal_file_refuses_naming_it(self):
+        path = self.folder / "phone-1.json"
+        path.write_bytes(b"\xff\xfe\x00bad")
+        with self.assertRaises(Refused) as caught:
+            self.journal()
+        self.assertIn(str(path), str(caught.exception))
+        self.assertTrue(path.exists())
+
+    def test_a_serial_with_a_nul_character_does_not_crash(self):
+        serial = "ab\x00cd"
+        journal = self.journal(serial)
+        self.change(journal, "font", FONT)
+        self.assertEqual([e.key for e in self.journal(serial).pending()], ["font"])
+        self.assertEqual(self.journal(serial).restore(), [])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_reload_reads_the_file_again(self):
+        journal = self.journal()
+        self.assertEqual(journal.pending(), [])
+        self.change(self.journal(), "font", FONT)  # another run writes
+        journal.reload()
+        self.assertEqual([e.key for e in journal.pending()], ["font"])
 
 
 if __name__ == "__main__":
