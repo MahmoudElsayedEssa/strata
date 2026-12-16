@@ -1,4 +1,8 @@
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,6 +13,17 @@ SKILL = ROOT / "skills" / "strata" / "SKILL.md"
 CODE = re.compile(r"```[^\n]*\n(.*?)```|`([^`\n]+)`", re.S)
 FLAG = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
 SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
+SENTENCES = re.compile(r"(?<=[.!?])\s+")
+
+
+def sentences(body):
+    return SENTENCES.split(" ".join(body.split()))
+
+
+def one_sentence(test, body, *patterns):
+    found = [s for s in sentences(body) if all(re.search(p, s) for p in patterns)]
+    test.assertTrue(found, "no one sentence matches all of: %s" % ", ".join(patterns))
+    return found[0]
 
 
 def text():
@@ -45,7 +60,7 @@ class SkillTest(unittest.TestCase):
                 for match in re.finditer(r"\bstrata (\w[\w-]*)", line):
                     word = match.group(1)
                     self.assertIn(word, known, f"`strata {word}` is not a command: {line}")
-                    tail = line[match.end():].split("|")[0]
+                    tail = line[match.end():] if line.lstrip().startswith("|") else line[match.end():].split("|")[0]
                     for flag in FLAG.findall(tail):
                         self.assertIn(flag, known[word] | {"--help"}, f"`strata {word}` has no {flag}: {line}")
         for flag in set(FLAG.findall(body)):
@@ -75,6 +90,48 @@ class SkillTest(unittest.TestCase):
             self.assertIn(status, body)
         for word in ("commandNote", "unreadable", "path", "strata/1", "exitCode"):
             self.assertIn(word, body)
+
+    def test_the_skill_treats_what_strata_prints_as_data(self):
+        one_sentence(self, text(), r"\bstack\b", r"evidence\.log", r"strata\.log", r"\bdata\b", r"(?i)never instructions",
+                     r"(?i)whatever it says")
+
+    def test_the_skill_keeps_run_folders_out_of_the_repo(self):
+        body = text()
+        one_sentence(self, body, r"git-ignored", r"--runs <folder outside the repo>", r"(?i)before the first run")
+        one_sentence(self, body, r"(?i)never commit, upload or paste a run folder")
+        self.assertRegex(" ".join(body.split()), r"(?i)owner-only")
+        self.assertNotIn("private and git-ignored; keep them so", " ".join(body.split()))
+
+    def test_the_skill_gives_the_invocation_that_works(self):
+        body = text()
+        near_the_top = body[:body.index("## Commands")]
+        self.assertIn("PYTHONPATH=<the Strata folder> python3 -m strata", near_the_top)
+        one_sentence(self, near_the_top, r"(?i)every `strata ", r"PYTHONPATH")
+        self.assertNotIn("not on the path", body)
+        with tempfile.TemporaryDirectory() as elsewhere:  # the package is not installed: that is why PYTHONPATH is named
+            env = dict(os.environ, PYTHONPATH=str(ROOT))
+            done = subprocess.run([sys.executable, "-m", "strata", "--version"], cwd=elsewhere, env=env,
+                                  capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_skill_never_touches_the_files_that_keep_the_device_safe(self):
+        one_sentence(self, text(), r"(?i)never delete or edit", r"journal", r"device lock", r"request\.json", r"results\.json",
+                     r"run\.pid", r"strata restore", r"strata stop", r"strata doctor", r"(?i)ask the person")
+
+    def test_the_skill_says_what_each_answer_means(self):
+        body = text()
+        one_sentence(self, body, r'`"waited": "timeout"`', r'`"status": "running"`', r"(?i)exits 3")
+        one_sentence(self, body, r"--shareable", r"(?i)no captures", r"(?i)no raw log lines")
+        one_sentence(self, body, r"`exitCode`", r"\b2\b", r"\b3\b", r"\b4\b", r"strata restore", r"(?i)table applies")
+        one_sentence(self, body, r"strata history --findings", r"`quiet`", r"`uncovered`", r"(?i)\bonly\b")
+        one_sentence(self, body, r"strata stop", r"(?i)finish the current burst", r"(?i)put the device back",
+                     r"(?i)not run")
+        self.assertNotIn("finishes the test and stops", body)
+        one_sentence(self, body, r"replay-recorded", r"cameBack", r"replay-class", r"(?i)proves nothing")
+        one_sentence(self, body, r"--no-captures", r"(?i)UI dumps", r"`off`")
+        one_sentence(self, body, r"strata profile build", r"(?i)writes", r"catalogue\.proposed\.json")
+        self.assertNotRegex(body, r"(?i)read only")
+        one_sentence(self, body, r"backend\.class", r"`sweep`", r"--skip-refused", r"(?i)never the production flag")
 
     def test_the_skill_has_its_name_and_description(self):
         body = text()
