@@ -1,0 +1,17 @@
+{
+  "name": "offline",
+  "description": "Taps while the network drops and comes back.",
+  "noTap": false,
+  "events": 800,
+  "burst": 80,
+  "throttleMs": 300,
+  "mix": {
+    "tap": 60,
+    "scroll": 35,
+    "back": 5
+  },
+  "stressors": {
+    "offline": 0.5,
+    "background": 0.15
+  }
+}

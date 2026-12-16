@@ -1,0 +1,15 @@
+{
+  "name": "taps",
+  "description": "Random taps and swipes at a human pace.",
+  "noTap": false,
+  "events": 1000,
+  "burst": 100,
+  "throttleMs": 250,
+  "mix": {
+    "tap": 60,
+    "scroll": 30,
+    "pinch": 5,
+    "back": 5
+  },
+  "stressors": {}
+}

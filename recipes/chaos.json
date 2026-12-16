@@ -1,0 +1,20 @@
+{
+  "name": "chaos",
+  "description": "Everything at once, fast.",
+  "noTap": false,
+  "events": 1500,
+  "burst": 100,
+  "throttleMs": 100,
+  "mix": {
+    "tap": 70,
+    "scroll": 25,
+    "pinch": 5
+  },
+  "stressors": {
+    "process_death": 0.25,
+    "background": 0.2,
+    "dark_mode": 0.15,
+    "offline": 0.25,
+    "rotation": 0.2
+  }
+}

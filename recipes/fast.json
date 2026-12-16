@@ -1,0 +1,14 @@
+{
+  "name": "fast",
+  "description": "Taps with no pause. Finds double-tap and tap-while-loading bugs.",
+  "noTap": false,
+  "events": 2000,
+  "burst": 200,
+  "throttleMs": 0,
+  "mix": {
+    "tap": 85,
+    "scroll": 10,
+    "back": 5
+  },
+  "stressors": {}
+}

@@ -1,0 +1,18 @@
+{
+  "name": "restore",
+  "description": "Taps, then process death, background and theme changes.",
+  "noTap": false,
+  "events": 800,
+  "burst": 80,
+  "throttleMs": 250,
+  "mix": {
+    "tap": 60,
+    "scroll": 35,
+    "back": 5
+  },
+  "stressors": {
+    "process_death": 0.4,
+    "background": 0.3,
+    "dark_mode": 0.25
+  }
+}

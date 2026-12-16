@@ -1,0 +1,143 @@
+"""Recipes: the built-in files, the checks and the digest (FR-C8, FR-I7, FR-R8, FR-R5)."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from strata import recipes, stress_app, stress_display
+from strata.errors import Refused
+
+KNOWN_STRESSORS = {**stress_display.STRESSORS, **stress_app.STRESSORS}
+
+
+class RecipeCase(unittest.TestCase):
+    def folder(self, **files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, data in files.items():
+            (Path(tmp.name) / (name + ".json")).write_text(
+                data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return Path(tmp.name)
+
+    def refused(self, data):
+        with self.assertRaises(Refused) as caught:
+            recipes.check_recipe(data, "r.json")
+        self.assertIn("r.json", str(caught.exception))
+        return str(caught.exception)
+
+
+class BuiltInTest(unittest.TestCase):
+    def test_every_built_in_recipe_loads_and_says_whether_it_is_no_tap(self):
+        for name in recipes.BUILT_IN:
+            with self.subTest(name):
+                recipe = recipes.load_recipe(name)
+                self.assertEqual(recipe["name"], name)
+                self.assertIsInstance(recipe["noTap"], bool)
+                self.assertTrue(recipe["description"])
+        listing = recipes.list_recipes()
+        self.assertEqual(listing["problems"], [])
+        self.assertEqual([r["name"] for r in listing["recipes"]], sorted(recipes.BUILT_IN))
+
+    def test_sweep_is_the_only_built_in_no_tap_recipe_and_has_no_tap_weight(self):
+        no_tap = [name for name in recipes.BUILT_IN if recipes.load_recipe(name)["noTap"]]
+        self.assertEqual(no_tap, ["sweep"])
+        sweep = recipes.load_recipe("sweep")
+        self.assertEqual(sweep["stressorOrder"], "each")
+        self.assertEqual(set(sweep["mix"]), {"scroll", "back"})
+        for name in recipes.BUILT_IN:
+            if name != "sweep":
+                self.assertGreater(recipes.load_recipe(name)["mix"].get("tap", 0), 0, name)
+
+    def test_built_in_stressor_names_are_ones_strata_can_apply(self):
+        used = set()
+        for name in recipes.BUILT_IN:
+            used |= set(recipes.load_recipe(name)["stressors"])
+        self.assertLessEqual(used, set(KNOWN_STRESSORS))
+        self.assertNotIn("language", used)
+        self.assertEqual(set(recipes.load_recipe("sweep")["stressors"]),
+                         {"rotation", "large_screen", "process_death", "background", "dark_mode", "font_size",
+                          "offline", "permission_revoke"})
+
+    def test_a_recipe_that_takes_a_picture_every_burst_says_so(self):
+        self.assertTrue(recipes.load_recipe("bigtext")["capturesEveryBurst"])
+
+
+class CheckTest(RecipeCase):
+    def test_defaults_are_filled(self):
+        recipe = recipes.check_recipe({"name": "mine", "mix": {"tap": 1}}, "r.json")
+        self.assertEqual(
+            (recipe["events"], recipe["burst"], recipe["throttleMs"], recipe["markerEvery"],
+             recipe["stressorOrder"], recipe["stressors"], recipe["noTap"]),
+            (1000, 100, 250, 10, "random", {}, False))
+        self.assertEqual(recipes.check_recipe({}, "r.json")["mix"], {})
+
+    def test_unknown_key_is_refused_with_the_closest_name(self):
+        message = self.refused({"throttleMS": 5})
+        self.assertIn("throttleMS", message)
+        self.assertIn("throttleMs", message)
+
+    def test_bad_values_are_refused(self):
+        bad = {
+            "burst 0": {"burst": 0},
+            "burst 501": {"burst": recipes.MAX_BURST + 1},
+            "chance 1.5": {"stressors": {"rotation": 1.5}},
+            "events -1": {"events": -1},
+            "events too many": {"events": 1000001},
+            "throttle 10001": {"throttleMs": 10001},
+            "language stressor": {"stressors": {"language": 1}},
+            "order": {"stressorOrder": "sometimes"},
+            "noTap text": {"noTap": "yes"},
+            "stay": {"stay": "wander"},
+            "maxMinutes 0": {"maxMinutes": 0},
+            "captures text": {"capturesEveryBurst": "yes"},
+            "mix key": {"mix": {"kick": 1}},
+            "negative weight": {"mix": {"tap": -1}},
+            "events bool": {"events": True},
+        }
+        for label, data in bad.items():
+            with self.subTest(label):
+                self.refused(data)
+
+    def test_a_no_tap_recipe_with_tap_weights_is_refused(self):
+        self.refused({"noTap": True, "mix": {"scroll": 5, "tap": 1}})
+        ok = recipes.check_recipe({"noTap": True, "mix": {"scroll": 5, "back": 1, "tap": 0}}, "r.json")
+        self.assertTrue(ok["noTap"])
+
+    def test_digest_changes_with_content_not_with_description(self):
+        base = recipes.check_recipe({"name": "a", "events": 10}, "r.json")
+        same = recipes.check_recipe({"name": "a", "events": 10, "description": "words"}, "r.json")
+        other = recipes.check_recipe({"name": "a", "events": 11}, "r.json")
+        self.assertEqual(recipes.digest(base), recipes.digest(same))
+        self.assertNotEqual(recipes.digest(base), recipes.digest(other))
+        self.assertRegex(recipes.digest(base), r"^[0-9a-f]{16}$")
+
+
+class LoadTest(RecipeCase):
+    def test_recipe_by_name_and_by_path(self):
+        folder = self.folder(mine={"events": 7})
+        self.assertEqual(recipes.load_recipe("mine", folder)["events"], 7)
+        self.assertEqual(recipes.load_recipe("mine", folder)["name"], "mine")
+        path = folder / "mine.json"
+        self.assertEqual(recipes.load_recipe(str(path), None)["events"], 7)
+
+    def test_a_missing_or_broken_file_is_refused_naming_it(self):
+        folder = self.folder(broken="{not json", list=[1])
+        for ref in ("nothing", "broken", "list"):
+            with self.subTest(ref):
+                with self.assertRaises(Refused) as caught:
+                    recipes.load_recipe(ref, folder)
+                self.assertIn(ref, str(caught.exception))
+        with self.assertRaises(Refused) as caught:
+            recipes.load_recipe("nothing", folder)
+        self.assertIn("taps", str(caught.exception))
+
+    def test_list_recipes_reports_the_files_it_could_not_use(self):
+        folder = self.folder(zeta={"events": 3}, alpha={"events": 4}, bad={"burst": 0})
+        listing = recipes.list_recipes(folder)
+        self.assertEqual([r["name"] for r in listing["recipes"]], ["alpha", "zeta"])
+        self.assertEqual([p["file"] for p in listing["problems"]], ["bad.json"])
+        self.assertIn("burst", listing["problems"][0]["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()
