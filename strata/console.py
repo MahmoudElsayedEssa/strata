@@ -21,6 +21,11 @@ class Console:
         if self.json_mode:
             return [json.dumps(record, ensure_ascii=False)]
         kind, lines = record.get("type"), []
+        if kind == "stressor" and str(record.get("detail") or "").startswith("undo:"):
+            lines.extend(self.flush())  # the note of a failed undo is not the effect of the stressor; never joined
+            lines.append("  %s b%s undo %s: %s" % (record.get("test"), record.get("burst"), record.get("label"),
+                                                    str(record["detail"])[len("undo:"):].lstrip()))
+            return lines
         if kind == "stressor" and self._held and self._held.get("test") == record.get("test") \
                 and self._held.get("burst") == record.get("burst"):
             line = "%s  %s: %s" % (self._burst_line(self._held), record.get("label"), record.get("effect"))

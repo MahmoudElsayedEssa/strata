@@ -97,7 +97,8 @@ def keep_line(line, app_pids, package):
     return m.group("tag") in SYSTEM_TAGS and _package_in(m.group("msg"), package)
 
 
-def _is_http_tag(tag, http_tags=HTTP_TAGS):
+def is_http_tag(tag, http_tags=HTTP_TAGS):
+    """True when the log tag contains one of the HTTP client tag names, ignoring case."""
     return any(t.lower() in tag.lower() for t in http_tags)
 
 
@@ -149,6 +150,6 @@ def evidence_line(line, app_pids, package, patterns, extra_patterns=(), http_tag
     reduced = reduce_http(line, patterns)
     if reduced:
         return redact(format_http(reduced), extra_patterns)
-    if _is_http_tag(_parse(line).group("tag"), http_tags):
+    if is_http_tag(_parse(line).group("tag"), http_tags):
         return None
     return redact(line, extra_patterns)

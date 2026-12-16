@@ -1,9 +1,12 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from strata.journal import Journal
+from strata.errors import Refused
+from strata.journal import Journal, file_name
 from tests.fakes import FakeDevice
 
 FONT = ("settings get system font_scale", "settings put system font_scale 1.5", "settings put system font_scale {original}")
@@ -85,6 +88,150 @@ class JournalTest(unittest.TestCase):
         self.assertEqual([e.original for e in self.journal("phone-1").pending()], ["1.0"])
         self.assertEqual([e.original for e in self.journal("phone-2", other).pending()], ["1.3"])
 
+    def test_serial_with_colon_makes_a_file_name_without_colon(self):
+        for serial in ("192.168.1.5:5555", "adb-XXXX._adb-tls-connect._tcp", "[fe80::1]:5555"):
+            with self.subTest(serial=serial):
+                self.change(self.journal(serial), "font", FONT)
+                names = [p.name for p in self.folder.iterdir()]
+                self.assertTrue(all(":" not in n and "[" not in n for n in names), names)
+                self.assertEqual([e.key for e in self.journal(serial).pending()], ["font"])
+                self.journal(serial).restore()
+
+    def test_plain_serial_keeps_its_file_name(self):
+        self.change(self.journal("emulator-5554"), "font", FONT)
+        self.assertEqual([p.name for p in self.folder.iterdir()], ["emulator-5554.json"])
+
+    def test_different_serials_never_share_a_file(self):
+        self.change(self.journal("a:b"), "font", FONT)
+        self.change(self.journal("a_b"), "wifi", WIFI)
+        self.assertEqual(len(list(self.folder.iterdir())), 2)
+        self.assertEqual([e.key for e in self.journal("a:b").pending()], ["font"])
+        self.assertEqual([e.key for e in self.journal("a_b").pending()], ["wifi"])
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_leftover_under_the_old_raw_serial_name_is_found_restored_and_moved(self):
+        serial = "192.168.1.5:5555"
+        entry = {"key": "font", "read": FONT[0], "restore": FONT[2], "original": "1.0"}
+        old = self.folder / (serial + ".json")
+        old.write_text(json.dumps({"serial": serial, "entries": [entry]}))
+        self.device.settings["system font_scale"] = "1.5"
+        journal = self.journal(serial)
+        self.assertEqual([e.key for e in journal.pending()], ["font"])
+        self.assertEqual(journal.restore(), [])
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertFalse(old.exists())
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_leftover_under_the_old_name_moves_to_the_new_name_on_the_next_change(self):
+        serial = "10.0.0.2:5555"
+        entry = {"key": "font", "read": FONT[0], "restore": FONT[2], "original": "1.0"}
+        old = self.folder / (serial + ".json")
+        old.write_text(json.dumps({"serial": serial, "entries": [entry]}))
+        journal = self.journal(serial)
+        self.change(journal, "wifi", WIFI)
+        self.assertFalse(old.exists())
+        self.assertEqual([e.key for e in self.journal(serial).pending()], ["font", "wifi"])
+
+    def _write_old(self, serial, entry):
+        old = self.folder / (serial + ".json")
+        old.write_text(json.dumps({"serial": serial, "entries": [entry]}))
+        return old
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_old_and_new_file_together_are_merged_and_both_restored(self):
+        serial = "10.0.0.2:5555"
+        self.change(self.journal(serial), "font", FONT)
+        # an older build writes the old name after the newer code wrote the new one
+        old = self._write_old(serial, {"key": "wifi", "read": WIFI[0], "restore": WIFI[2], "original": "1"})
+        self.device.settings["global wifi_on"] = "0"
+        journal = self.journal(serial)
+        self.assertEqual([e.key for e in journal.pending()], ["font", "wifi"])
+        self.assertEqual(journal.restore(), [])
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual(self.device.settings["global wifi_on"], "1")
+        self.assertFalse(old.exists())
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_the_new_entry_wins_when_both_files_hold_the_same_key(self):
+        serial = "10.0.0.2:5555"
+        self.change(self.journal(serial), "font", FONT)
+        self._write_old(serial, {"key": "font", "read": FONT[0], "restore": FONT[2], "original": "9.9"})
+        pending = self.journal(serial).pending()
+        self.assertEqual([(e.key, e.original) for e in pending], [("font", "1.0")])
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_old_file_is_deleted_only_after_its_entries_are_in_the_new_file(self):
+        serial = "10.0.0.2:5555"
+        self.change(self.journal(serial), "font", FONT)
+        old = self._write_old(serial, {"key": "wifi", "read": WIFI[0], "restore": WIFI[2], "original": "1"})
+        journal = self.journal(serial)
+        new = journal.file
+        seen = {}
+        original_unlink = Path.unlink
+
+        def spy(path, *args, **kwargs):
+            if path == old:
+                seen["new"] = [e["key"] for e in json.loads(new.read_text())["entries"]]
+            return original_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", spy):
+            journal.save()
+        self.assertEqual(seen["new"], ["font", "wifi"])
+        self.assertFalse(old.exists())
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_a_crash_between_the_write_and_the_delete_loses_nothing_and_loads_the_same(self):
+        serial = "10.0.0.2:5555"
+        self.change(self.journal(serial), "font", FONT)
+        old = self._write_old(serial, {"key": "wifi", "read": WIFI[0], "restore": WIFI[2], "original": "1"})
+        journal = self.journal(serial)
+        original_unlink = Path.unlink
+
+        def crash(path, *args, **kwargs):  # the crash: the old file cannot be deleted
+            if path == old:
+                raise PermissionError("crash")
+            return original_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", crash):
+            journal.save()
+        self.assertTrue(old.exists())
+        again = self.journal(serial)
+        self.assertEqual([e.key for e in again.pending()], ["font", "wifi"])
+        again.save()
+        self.assertFalse(old.exists())
+        self.assertEqual([e.key for e in self.journal(serial).pending()], ["font", "wifi"])
+
+    @unittest.skipIf(os.name == "nt", "path separators in a serial differ on Windows")
+    def test_a_serial_that_looks_like_a_path_never_reads_or_deletes_outside_the_folder(self):
+        with tempfile.TemporaryDirectory() as outside:
+            outer = Path(outside)
+            folder = outer / "journal"
+            folder.mkdir()
+            entry = {"key": "font", "read": FONT[0], "restore": FONT[2], "original": "1.0"}
+            victim = outer / "x.json"
+            victim.write_text(json.dumps({"serial": "x", "entries": [entry]}))
+            absolute = outer / "abs"
+            absolute_file = outer / "abs.json"
+            absolute_file.write_text(json.dumps({"serial": "abs", "entries": [entry]}))
+            for serial in ("../x", str(absolute)):
+                with self.subTest(serial=serial):
+                    journal = Journal(self.device, serial, folder)
+                    self.assertEqual(journal.pending(), [])
+                    self.change(journal, "wifi", WIFI)
+                    self.assertEqual([e.key for e in Journal(self.device, serial, folder).pending()], ["wifi"])
+                    journal.restore()
+                    self.assertTrue(victim.exists())
+                    self.assertTrue(absolute_file.exists())
+                    self.assertTrue(all(p.parent == folder for p in folder.iterdir()))
+
+    def test_a_serial_with_a_lone_surrogate_gets_a_stable_file_name(self):
+        serial = "ab\ud800cd:1"
+        self.assertEqual(file_name(serial), file_name(serial))
+        self.assertTrue(file_name(serial).endswith(".json"))
+        self.change(self.journal(serial), "font", FONT)
+        self.assertEqual([e.key for e in self.journal(serial).pending()], ["font"])
+
     def test_restore_stops_monkey_before_anything_else(self):
         journal = self.journal()
         self.change(journal, "font", FONT)
@@ -107,6 +254,88 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["phone-1.json"])
         saved = json.loads((self.folder / "phone-1.json").read_text())
         self.assertEqual(saved["serial"], "phone-1")
+
+
+    # -- durability, modes, bad files ------------------------------------------------------------
+
+    def test_the_file_is_flushed_to_disk_before_it_replaces_the_journal(self):
+        journal = self.journal()
+        calls = []
+        real_fsync, real_replace = os.fsync, os.replace
+        with mock.patch("strata.journal.os.fsync", lambda fd: (calls.append("fsync"), real_fsync(fd))[1]), \
+                mock.patch("strata.journal.os.replace",
+                           lambda a, b: (calls.append("replace"), real_replace(a, b))[1]):
+            self.change(journal, "font", FONT)
+        self.assertIn("replace", calls)
+        self.assertEqual(calls[0], "fsync")  # the temporary file is flushed first
+        self.assertLess(calls.index("fsync"), calls.index("replace"))
+        if os.name != "nt":
+            self.assertEqual(calls[-1], "fsync")  # then the folder
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_the_file_is_private_and_so_is_a_new_folder(self):
+        folder = self.folder / "journal"
+        journal = Journal(self.device, "phone-1", folder)
+        self.change(journal, "font", FONT)
+        self.assertEqual(os.stat(journal.file).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_an_existing_folder_we_own_is_tightened(self):
+        folder = self.folder / "journal"
+        folder.mkdir(mode=0o755)
+        os.chmod(folder, 0o755)
+        self.change(Journal(self.device, "phone-1", folder), "font", FONT)
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(os.name == "nt", "a colon in a file name is not possible on Windows")
+    def test_a_corrupt_old_file_refuses_naming_it_and_changes_nothing(self):
+        serial = "10.0.0.2:5555"
+        self.change(self.journal(serial), "font", FONT)
+        new = self.journal(serial).file
+        old = self.folder / (serial + ".json")
+        old.write_text("{not json")
+        before = (new.read_bytes(), old.read_bytes())
+        with self.assertRaises(Refused) as caught:
+            self.journal(serial)
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn(str(old), str(caught.exception))
+        self.assertEqual((new.read_bytes(), old.read_bytes()), before)
+
+    def test_a_journal_file_that_cannot_be_read_refuses_naming_it_and_stays(self):
+        path = self.folder / "phone-1.json"
+        for name, text in (("not json", "{nope"), ("a list", "[]"), ("no entries", "{}"),
+                           ("entry of the wrong shape", '{"entries": [{"key": "font"}]}'),
+                           ("entries not a list", '{"entries": 5}'), ("entry not an object", '{"entries": [1]}')):
+            with self.subTest(name):
+                path.write_text(text)
+                with self.assertRaises(Refused) as caught:
+                    self.journal()
+                self.assertIn(str(path), str(caught.exception))
+                self.assertEqual(path.read_text(), text)
+
+    def test_an_unreadable_journal_file_refuses_naming_it(self):
+        path = self.folder / "phone-1.json"
+        path.write_bytes(b"\xff\xfe\x00bad")
+        with self.assertRaises(Refused) as caught:
+            self.journal()
+        self.assertIn(str(path), str(caught.exception))
+        self.assertTrue(path.exists())
+
+    def test_a_serial_with_a_nul_character_does_not_crash(self):
+        serial = "ab\x00cd"
+        journal = self.journal(serial)
+        self.change(journal, "font", FONT)
+        self.assertEqual([e.key for e in self.journal(serial).pending()], ["font"])
+        self.assertEqual(self.journal(serial).restore(), [])
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_reload_reads_the_file_again(self):
+        journal = self.journal()
+        self.assertEqual(journal.pending(), [])
+        self.change(self.journal(), "font", FONT)  # another run writes
+        journal.reload()
+        self.assertEqual([e.key for e in journal.pending()], ["font"])
 
 
 if __name__ == "__main__":
