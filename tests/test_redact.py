@@ -446,7 +446,7 @@ class RedactTest(unittest.TestCase):
     def test_keys_joined_to_values_in_every_shape_leave_no_secret(self):
         keys = ("token", "password", "api_key", "authToken", "session_id")
         firsts = ("abc", "Bearer abcdefgh", "/sdcard/a b", "/data/user/0/com.x/files/Ahmed Salem", "", "password: ",
-                  '"correct horse"', "'a, b & c'", '"x\\"y horse"')
+                  '"correct horse"', "'a, b & c'", '"x\\"y horse"', '"secret"', "'mytoken'")
         seps = (": ", "=", " : ")
         joiners = (" ", "{", "|", "/", ".", "[", "<", "-", "(", ";x ", ":", "=", " : ", "' ")
         seconds = ("password: ", "x.token=", 'secret": ', "api_key : ", "pwd=")
@@ -497,6 +497,18 @@ class RedactTest(unittest.TestCase):
                 ('password="a, b":', 'password="<redacted>":'),
                 ('token: "it\'s here": x', 'token: "<redacted>": x'),
                 ("token: 'say \"hi\" now'= x", "token: '<redacted>'= x")):
+            with self.subTest(text=text):
+                got = redact.redact(text)
+                self.assertEqual(got, want)
+                self.assertEqual(redact.redact(got), got)
+
+    def test_a_quoted_key_name_as_a_value_keeps_its_closing_quote(self):
+        """Redaction is idempotent here: the closing quote of a swallowed key name is put back."""
+        for text, want in (
+                ('token: "secret": hunter22, password: abc', 'token: "<redacted>", password: <redacted>'),
+                ('password="Token": x more', 'password="<redacted>" more'),
+                ("token: 'pass': 1234", "token: '<redacted>'"),
+                ('password: "mypassword": SEKA, user: ahmed', 'password: "<redacted>", user: ahmed')):
             with self.subTest(text=text):
                 got = redact.redact(text)
                 self.assertEqual(got, want)

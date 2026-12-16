@@ -83,8 +83,7 @@ _KEY_ONLY = re.compile(_KEY_NAME, re.I)
 
 
 def _redact_quoted(match):
-    """A quoted value; but a quote that closes on `:` or `=` and holds only a key name (`token:  "secret": x`)
-    is a key, not the value (any other quoted text, a space or `&` inside, is the value, redacted whole): it is left to the value pass, which redacts that key and what follows it."""
+    """A quoted value, unless it is only a key name followed by `:` or `=` (then the value pass takes it)."""
     quoted = match.group(0)[len(match.group("key")):]
     if _QUOTE_THEN_SEP.match(match.string, match.end()) and _KEY_ONLY.fullmatch(quoted):
         return match.group(0)
@@ -96,7 +95,10 @@ def _redact_value(match):
     (`token: abc{password: x` gives `token: <redacted> password: <redacted>`: the punctuation before a
     stopped-at key is dropped)."""
     after = match.string[match.end():match.end() + 1]
-    return match.group("key") + REDACTED + (" " if after.isalnum() or after == "_" else "")
+    key = match.group("key")
+    # a quoted key name swallowed with the value (`token: "secret": x`): its closing quote goes back
+    close = key[-1] if key[-1:] in ("\"", "'") and key[-1] in match.group(0)[len(key):] else ""
+    return key + REDACTED + close + (" " if after.isalnum() or after == "_" else "")
 
 
 def _mask_path(match):
