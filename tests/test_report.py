@@ -310,6 +310,114 @@ class ReportTest(unittest.TestCase):
         aborted = text_of(report.render(small(tests=[one_test(state="aborted", capture={"state": "kept", "file": "evidence/aborted.png"})])))
         self.assertIn("shows a logged-in account", aborted)
 
+    def test_the_header_shows_battery_temperature_at_start_and_end(self):
+        context = {"batteryTempStartC": 31.5, "batteryTempEndC": 36.0, "notes": {}}
+        tests = [one_test(metrics=full_metrics(context=context))]
+        words = text_of(report.render(small(tests=tests)))
+        self.assertRegex(words, r"Battery start 31\.5 .?C, end 36\.0 .?C")
+        missing = {"batteryTempStartC": None, "batteryTempEndC": None,
+                   "notes": {"batteryTempStartC": "battery temperature not available",
+                             "batteryTempEndC": "battery temperature not available"}}
+        words = text_of(report.render(small(tests=[one_test(metrics=full_metrics(context=missing))])))
+        self.assertRegex(words, r"Battery start n/a, end n/a \(battery temperature not available\)")
+        words = text_of(report.render(small(tests=[one_test()])))
+        self.assertRegex(words, r"Battery start n/a, end n/a \(battery temperature not available\)")
+        device = {"model": "Pixel 8", "battery": {"level": 80, "tempC": 29.0}}
+        words = text_of(report.render(small(device=device, tests=[one_test()])))
+        self.assertRegex(words, r"Battery start 29\.0 .?C, end n/a")
+
+    def test_the_compare_note_is_the_one_measure_owns(self):
+        from strata import measure
+        self.assertEqual(report.COMPARE_NOTE, measure.COMPARE_NOTE)
+        self.assertIn(escaped(measure.COMPARE_NOTE), report.render(small()))
+
+    def test_the_shareable_copy_says_redaction_is_best_effort_and_drops_serial_and_hosts(self):
+        results = small(findings=[finding()], tests=[one_test()],
+                        backend={"class": "test", "reason": "host stg.example.com looks like staging",
+                                 "evidence": [{"host": "10.1.2.3", "kind": "test", "calls": 4}], "notSeen": "no host 10.9.9.9"})
+        shareable = report.render(results, shareable=True)
+        words = text_of(shareable)
+        self.assertIn("Redaction is best effort", words)
+        self.assertIn("may still hold personal data", words)
+        for private in ("emulator-5554", "stg.example.com", "10.1.2.3", "10.9.9.9"):
+            self.assertNotIn(private, shareable)
+        private_copy = report.render(results)
+        for kept in ("emulator-5554", "stg.example.com", "10.1.2.3"):
+            self.assertIn(kept, private_copy)
+
+    def test_a_long_stack_is_cut_at_200_lines(self):
+        lines = ["at com.example.A.f%d(A.kt:%d)" % (n, n) for n in range(1000)]
+        page = report.render(small(findings=[finding(stack=lines)]))
+        shown = re.search(r"<pre>(.*?)</pre>", page, flags=re.S).group(1).split("\n")
+        self.assertEqual(len(shown), 200)
+        self.assertIn("800 more stack lines left out", text_of(page))
+        short = report.render(small(findings=[finding(stack=lines[:200])]))
+        self.assertNotIn("more stack lines", short)
+        self.assertLess(len(page), 100000)
+
+    def test_hostile_values_do_not_break_out_of_attributes_or_links(self):
+        from html.parser import HTMLParser
+        evil = "x\"'><b onmouseover=alert(1) x=\""
+
+        class Tags(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.found = []
+
+            def handle_starttag(self, tag, attrs):
+                self.found.append((tag, attrs))
+
+        results = small(
+            status=evil,
+            tests=[one_test(id=evil, state=evil, findingIds=[evil])],
+            findings=[finding(id=evil, tests=[evil], first={"test": evil})])
+        for shareable in (False, True):
+            page = report.render(results, shareable)
+            parser = Tags()
+            parser.feed(page)
+            tags = {tag for tag, _ in parser.found}
+            self.assertNotIn("b", tags)
+            allowed = {"id", "class", "href", "lang", "charset", "name", "content", "scope", "colspan"}
+            for tag, attrs in parser.found:
+                for name, value in attrs:
+                    self.assertIn(name, allowed, (tag, name))
+                    if name == "href":
+                        self.assertTrue(value.startswith("#") or value.startswith("tests/"), value)
+
+    def test_hostile_capture_files_make_no_link(self):
+        for file in ("javascript:alert(1)", "//host/x.png", "/abs/x.png", "../x.png", "a/../../x.png", "C:\\x.png", "..\\x.png"):
+            with self.subTest(file=file):
+                capture = {"state": "kept", "file": file}
+                page = report.render(small(findings=[finding(evidence={"capture": capture, "log": []})],
+                                           tests=[one_test(state="aborted", capture=capture)]))
+                for href in re.findall(r"href=\"([^\"]*)\"", page):
+                    self.assertTrue(href.startswith("#") or href.startswith("tests/t1/"), href)
+                    self.assertNotIn("..", href)
+                    self.assertFalse(href.lower().startswith(("javascript", "data:")), href)
+                    self.assertNotIn("//", href)
+
+    def test_the_shareable_copy_drops_only_the_known_capture_note(self):
+        other = "The device was a logged-in test phone."
+        results = small(notes=[report.ACCOUNT_NOTE, report.CAPTURE_NOTE, other])
+        shareable = text_of(report.render(results, shareable=True))
+        self.assertNotIn("logged-in account", shareable)
+        self.assertIn(other, shareable)
+        self.assertIn(other, text_of(report.render(results)))
+
+    def test_bidi_controls_are_shown_not_applied_and_arabic_is_kept(self):
+        arabic = "تعذر تحميل الاستهلاك"
+        page = report.render(small(reason="a\u202eb\u2066c\u2069d " + arabic))
+        for code in ("\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"):
+            self.assertNotIn(code, page)
+        self.assertIn("a\\u202eb\\u2066c\\u2069d", page)
+        self.assertIn(arabic, page)
+
+    def test_a_test_capture_sits_inline_in_the_details_list(self):
+        page = report.render(small(tests=[one_test(state="aborted", capture={"state": "kept", "file": "evidence/aborted.png"})]))
+        item = re.search(r"<li><strong>t1</strong>:.*?</li>", page, flags=re.S).group(0)
+        self.assertIn('href="tests/t1/evidence/aborted.png"', item)
+        self.assertNotIn("<p>", item)
+
     def test_the_report_is_rebuilt_from_results_json(self):
         with tempfile.TemporaryDirectory() as folder:
             results = fixture("20261216-1403")

@@ -7,18 +7,24 @@ The page is built from `results.json` alone, holds its own CSS, loads nothing, a
 import html
 import json
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from strata import redact
+from strata.measure import COMPARE_NOTE
 from strata.errors import Refused
 
-COMPARE_NOTE = "Numbers compare only on the same device and build type; debug builds are slower than release."
 ACCOUNT_NOTE = "This report holds captures; each one shows a logged-in account."
-SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps and raw log lines. "
-                  "It keeps redacted stacks, signatures, statistics and replay commands.")
+CAPTURE_NOTE = "Captures show a logged-in account."  # as results.json notes carry it; the shareable copy drops these two only
+SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps, raw log lines, the device serial and backend hosts. "
+                  "It keeps redacted stacks, signatures, statistics and replay commands. "
+                  "Redaction is best effort: stacks, signatures and notes may still hold personal data; "
+                  "read it before you send it.")
+BATTERY_NOTE = "battery temperature not available"
+STACK_LINES = 200
 NOISE_NOTE = "A test flagged with noise had a heap dump or a hot device: its frame and CPU figures are skewed."
 NOT_AVAILABLE = "n/a"
 REPORT_NAME = "report.html"
@@ -117,8 +123,12 @@ def _write_private(path, text):
         raise
 
 
+# Bidirectional controls would reorder the words around them: show them as text (Arabic itself is untouched, NFR-4).
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
+
+
 def _e(value):
-    return html.escape(_text(value))
+    return html.escape(_BIDI.sub(lambda match: "\\u%04x" % ord(match.group(0)), _text(value)))
 
 
 def _text(value):
@@ -155,10 +165,11 @@ def _header(results, shareable):
     if results.get("reason"):
         rows.append(_row("Reason", _e(results.get("reason"))))
     rows += [
-        _row("Device", _e(_device_words(_dict(results.get("device"))))),
+        _row("Device", _e(_device_words(_dict(results.get("device")), shareable))),
         _row("App", _e(_app_words(_dict(results.get("app"))))),
         _row("Build type", _e(_dict(results.get("app")).get("buildType") or NOT_AVAILABLE)),
-        _row("Backend", _backend(_dict(results.get("backend")))),
+        _row("Backend", _backend(_dict(results.get("backend")), shareable)),
+        _row("Battery", _e(_battery_words(results))),
     ]
     if results.get("acknowledged"):
         rows.append(_row("Acknowledged", _e(results.get("acknowledged"))))
@@ -193,7 +204,7 @@ def _not_restored(results):
     return "<div class=\"banner bad\"><strong>Device not restored</strong>%s</div>" % items
 
 
-def _device_words(device):
+def _device_words(device, shareable=False):
     if not device:
         return NOT_AVAILABLE
     name = " ".join(part for part in (_text(device.get("manufacturer")), _text(device.get("model"))) if part)
@@ -204,7 +215,7 @@ def _device_words(device):
         words.append("Android %s%s" % (device["android"], " (API %s)" % device["api"] if device.get("api") is not None else ""))
     if device.get("emulator") is not None:
         words.append("emulator" if device["emulator"] else "physical device")
-    if device.get("serial"):
+    if device.get("serial") and not shareable:
         words.append("serial %s" % device["serial"])
     return ", ".join(words)
 
@@ -220,12 +231,14 @@ def _app_words(app):
     return ", ".join(words)
 
 
-def _backend(backend):
+def _backend(backend, shareable=False):
     if not backend:
         return NOT_AVAILABLE
     parts = ["<strong>%s</strong>" % _e(backend.get("class") or NOT_AVAILABLE)]
     if backend.get("decidedAt"):
         parts.append(" <span class=\"muted\">decided at %s</span>" % _e(backend["decidedAt"]))
+    if shareable:
+        return "".join(parts)  # the reason, evidence hosts and notSeen can name hosts and internal addresses (FR-S13)
     if backend.get("reason"):
         parts.append(" <span class=\"muted\">%s</span>" % _e(backend["reason"]))
     items = []
@@ -238,6 +251,20 @@ def _backend(backend):
     if backend.get("notSeen"):
         parts.append("<div class=\"muted small\">%s</div>" % _e(backend["notSeen"]))
     return "".join(parts)
+
+
+def _battery_words(results):
+    """FR-M6: battery temperature at the start and the end of the tests, n/a with its note when the device did not say."""
+    contexts = [_dict(_dict(test.get("metrics")).get("context")) for test in _dicts(results.get("tests"))]
+    starts = [c.get("batteryTempStartC") for c in contexts if c.get("batteryTempStartC") is not None]
+    ends = [c.get("batteryTempEndC") for c in contexts if c.get("batteryTempEndC") is not None]
+    start = starts[0] if starts else _dict(_dict(results.get("device")).get("battery")).get("tempC")
+    end = ends[-1] if ends else None
+    words = "start %s, end %s" % tuple("%s °C" % value if value is not None else NOT_AVAILABLE for value in (start, end))
+    if start is None or end is None:
+        notes = [_text(note) for c in contexts for note in _dict(c.get("notes")).values() if note]
+        words += " (%s)" % (notes[0] if notes else BATTERY_NOTE)
+    return words
 
 
 def _plan_words(plan):
@@ -338,7 +365,9 @@ def _finding(found, shareable):
         parts.append("<p>History: %s</p>" % _e(history))
     stack = [_text(line) for line in _list(found.get("stack"))]
     if stack:
-        parts.append("<pre>%s</pre>" % _e("\n".join(stack)))
+        parts.append("<pre>%s</pre>" % _e("\n".join(stack[:STACK_LINES])))
+        if len(stack) > STACK_LINES:
+            parts.append("<p class=\"muted small\">%s more stack lines left out.</p>" % (len(stack) - STACK_LINES))
     if not shareable:
         parts.extend(_evidence(found))
     parts.extend(_replay(_dict(found.get("replay"))))
@@ -407,17 +436,20 @@ def _capture_detail(evidence):
     return ", ".join(words)
 
 
-def _capture_line(label, capture, test, default_file, detail=""):
+def _capture_line(label, capture, test, default_file, detail="", inline=False):
+    def wrap(words):
+        return " %s" % words if inline else "<p>%s</p>" % words
+
     state = capture.get("state")
     if not capture:
-        return "<p>%s: none taken.</p>" % _e(label)
+        return wrap("%s: none taken." % _e(label))
     if state == "kept":
         link = _evidence_link(test, capture.get("file") or default_file)
         words = "<a href=\"%s\">%s</a>%s" % (_e(link), _e(label.lower()), " (%s)" % _e(detail) if detail else "") if link \
             else "%s kept" % _e(label.lower())
-        return "<p>%s: %s</p>" % (_e(label), words)
+        return wrap("%s: %s" % (_e(label), words))
     reason = _text(capture.get("reason"))
-    return "<p>%s %s%s</p>" % (_e(label), _e(state or "not available"), ": %s" % _e(reason) if reason else "")
+    return wrap("%s %s%s" % (_e(label), _e(state or "not available"), ": %s" % _e(reason) if reason else ""))
 
 
 def _evidence_link(test, file):
@@ -565,10 +597,10 @@ def _test_details(tests, shareable):
         capture = _dict(test.get("capture"))
         capture_html = ""
         if capture and not shareable:
-            capture_html = _capture_line("Capture", capture, _text(test.get("id")), "evidence/aborted.png")
+            capture_html = _capture_line("Capture", capture, _text(test.get("id")), "evidence/aborted.png", inline=True)
         if words or capture_html:
             items.append("<li><strong>%s</strong>: %s%s</li>" % (_e(test.get("id")), _e("; ".join(words)),
-                                                                capture_html.replace("<p>", " ").replace("</p>", "")))
+                                                                capture_html))
     if not items:
         return []
     return ["<h3>Test details</h3>", "<ul>%s</ul>" % "".join(items)]
@@ -611,7 +643,7 @@ def _notes(results, shareable):
     tests = _dicts(results.get("tests"))
     texts = [_text(note) for note in _list(results.get("notes")) if _text(note)]
     if shareable:
-        texts = [note for note in texts if "logged-in" not in note]
+        texts = [note for note in texts if note not in (ACCOUNT_NOTE, CAPTURE_NOTE)]
     texts += [redact.redaction_note(), COMPARE_NOTE]
     if any(_list(_dict(test.get("metrics")).get("noise")) for test in tests):
         texts.append(NOISE_NOTE)
