@@ -9,7 +9,7 @@ from pathlib import Path
 
 from strata import events, measure, monkey, ready, redact, screens
 from strata.adb import DeviceTimeout
-from strata.boundary import Boundary
+from strata.boundary import Boundary, _listed
 from strata.engine import blank_result
 from strata.guard import Guard
 
@@ -20,7 +20,7 @@ RECOVERY_KINDS = ("crash", "native-crash", "anr", "process-death")
 DEFAULT_EVENTS = 1000
 DEFAULT_BURST = 100
 DEFAULT_THROTTLE_MS = 250
-EXPECTED_AFTER_CUT = ("Monkey printed something unexpected", "Monkey injected no events")  # a Monkey that was killed
+EXPECTED_AFTER_CUT = "Monkey printed something unexpected"  # what a Monkey that was killed prints (monkey.py makes it alone)
 HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
 
 
@@ -192,6 +192,9 @@ class _Test:
         self.result["bursts"].append(burst)
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1)
         change = monkey.put_script(self.device, self.journal, script)
+        self._leave_blocked()
+        if self.ended:
+            return burst
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
             self._end("aborted", str(answer["abort"]), answer.get("signal"))
@@ -205,10 +208,8 @@ class _Test:
             burst["cut"] = cut
         stopped_by = ({**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None)
         burst["stoppedBy"] = stopped_by
-        if cut and run.error:  # what stopping Monkey leaves behind is expected; anything else is not lost
-            kept = "; ".join(part for part in str(run.error).split("; ") if not part.startswith(EXPECTED_AFTER_CUT))
-            if kept:
-                burst["cutError"] = redact.redact(kept, self.session.profile.get("redact_patterns") or ())[:200]
+        if cut and run.error and not str(run.error).startswith(EXPECTED_AFTER_CUT):  # anything else is not lost
+            burst["cutError"] = redact.redact(str(run.error), self.session.profile.get("redact_patterns") or ())[:200]
         self.crashed = self.crashed or stopped_by is not None
         if run.error and not cut:
             self._fail(run.error)
@@ -238,6 +239,40 @@ class _Test:
         if not self.ended:
             self._undo_last()
         return burst
+
+    def _front_before_burst(self):
+        """`(package, activity)` in front, or None (a note, once) when the device could not be read."""
+        try:
+            return screens._front(self.device)
+        except DeviceTimeout as error:
+            note = f"The front activity before a burst could not be read ({error})."
+            if note not in self.notes:
+                self.notes.append(note)
+            return None
+
+    def _leave_blocked(self):
+        """FR-S9: a blocked screen in front when a burst is about to start is left first (Back, then a reopen), or the
+        test ends before Monkey runs. One read of the front at a burst boundary, only with `blocked_screens`; no loop."""
+        blocked = self.session.profile.get("blocked_screens")
+        if not blocked or self.boundary is None:
+            return
+        found = self._front_before_burst()
+        if found is None or found[0] != self.package or not _listed(blocked, found[1]):
+            return
+        front = found[1]
+        result = {"reopen": False, "back": False, "notes": []}
+        self.boundary._leave(result)
+        for note in result["notes"] + [f"blocked screen {front} was in front before a burst: Back"]:
+            if note not in self.notes:
+                self.notes.append(note)
+        if not result["reopen"]:
+            return
+        self._reopen()
+        if self.ended:
+            return
+        found = self._front_before_burst()
+        if found is not None and found[0] == self.package and _listed(blocked, found[1]):
+            self._end("aborted", f"blocked screen {found[1]} in front before a burst, after Back and a reopen")
 
     def _script(self, n, entry):
         """`(text, seed, number of events)` of burst `n`: generated, or the recorded file's bytes unchanged."""

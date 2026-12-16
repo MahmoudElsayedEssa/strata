@@ -84,8 +84,9 @@ class _Watcher:
     A line is watched for the app's own package only: another app's activity of the same name is not a blocked screen.
     The first read after the watcher is made is buffer only: the lines already in the stream (the Back press of the last
     boundary, a stressor, a relaunch, a late `Displayed` of the screen the last burst ended on) belong to no burst, and
-    judging them would cut a burst that has no Monkey yet. The boundary still scans them. What a blocked screen leaves
-    between bursts is the job of the boundary's check and Back.
+    judging them would cut a burst that has no Monkey yet. The boundary still scans them. A blocked screen already in
+    front when a burst starts is left by the burst loop before `burst_started` (bursts `_leave_blocked`); the first
+    read is made by the observer before Monkey starts, so every line Monkey causes is judged.
     A read that raises stops the watcher and is kept in `failed`: the observer then treats the test as it treats a dead
     log stream (unwatched, and the run blind after the test). `abandoned`: the observer gave up waiting for it.
     """
@@ -258,6 +259,8 @@ class Observer:
             return {"abort": UNWATCHED, "signal": None}
         if current is not None and current.stream is not None and not current.dead and self.profile.get("blocked_screens"):
             self._watch(current)
+            if current.dead:  # its first read failed: no input to a log nobody reads
+                return {"abort": UNWATCHED, "signal": None}
         return None
 
     def burst_cut(self, test_id, n):
@@ -413,6 +416,7 @@ class Observer:
                         t.notes.append(note)
                 return None
 
+        self._halt_watchers(t, join=True, final=final)  # a watcher that is still reading is waited for first
         buffered = self._buffered(t, final)  # what the watchers read during the burst comes first
         held = self._stream_held(t)  # a hung watcher is inside the stream: it is not thread-safe, read nothing from it
         try:
@@ -464,11 +468,18 @@ class Observer:
 
     def _watch(self, t):
         """Start the watcher of this burst (FR-S9). Without it the burst is simply not watched for a blocked screen."""
+        self._halt_watchers(t, join=True, final=False)  # a watcher still in the stream is waited for, never read around
         if t.watcher is not None:  # the last burst was never cut: its buffer is still taken, from `lingering`
             t.lingering.append(t.watcher)
             t.watcher = None
-        self._halt_watchers(t)
+        if t.dead:
+            return
         watcher = _Watcher(t.stream, self.device, self.package, self.profile["blocked_screens"], self._sleep)
+        watcher.step()  # the first read, here: buffer only, over before Monkey starts
+        if watcher.failed is not None:
+            t.lingering.append(watcher)  # its buffer (and the lines the failed read carried) is still drained
+            self._stream_stopped(t, watcher.failed, False)
+            return
         try:
             (self._spawn or logstream._in_a_daemon_thread)(watcher.run)
         except Exception as error:
@@ -491,7 +502,9 @@ class Observer:
         self._stream_stopped(t, TimeoutError("log watcher did not stop within 2 s"), final)
 
     def _stream_held(self, t):
-        return any(w.abandoned and not w.done.is_set() for w in t.lingering + ([t.watcher] if t.watcher else []))
+        """True while a watcher thread may be inside the stream (it began and has not ended): the main thread never
+        calls `t.stream.lines()` then, because `LogStream` is not thread-safe."""
+        return any(w.started and not w.done.is_set() for w in t.lingering + ([t.watcher] if t.watcher else []))
 
     def _copy_notes(self, t, watcher):
         for note in watcher.notes:
