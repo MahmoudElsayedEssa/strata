@@ -23,6 +23,12 @@ A test that ended unwatched leaves the run blind: the next test is refused once 
 test after it starts clean. The refused test does not read the lines the blind one lost, and the test after it starts
 its log at "now": a production line lost in the gap is not read again.
 
+A LeakCanary analysis that is still running when the last test ends (FR-DT5): `test_ended` keeps that test (and its
+log stream, unless the log is dead) as `self._leak`; `end_run()` waits for the analysis, at most `LEAK_WAIT_S`, reads the
+stream every `LEAK_STEP_S` and APPENDS what it finds to the pending backend dict (which stays first). A finding found
+late is attached to that test and marked approximate. The next `test_started` stops a kept stream without waiting. The
+wait only scans: the run is over, no input is sent after it, so the backend watch has nothing left to guard.
+
 A blocked screen that opens in the middle of a burst (FR-S9): when the profile lists `blocked_screens`, `burst_started`
 starts a `_Watcher` that reads the log stream while Monkey runs, and sends `STOP_MONKEY` (nothing else) when
 the app's own `START`/`Displayed` line names a listed activity, and again at every read from then until the burst
@@ -37,6 +43,7 @@ fails safe, the input stops.
 7m: `Observer` must come BEFORE `ManifestWriter` (and any part that answers `burst_started`) in `Hooks`: the manifest
 must see the notes and `findingIds`, and `Hooks` gives the first answer that is not None.
 """
+import dataclasses
 import re
 import threading
 import time
@@ -55,6 +62,8 @@ UNWATCHED = "log not readable: the backend cannot be watched"
 WATCH_STEP_S = 0.2   # the watcher reads the log stream this often while Monkey runs
 WATCH_JOIN_S = 2.0   # `burst_cut` waits this long for the watcher to stop
 WATCH_TAKE_S = 0.5   # the boundary waits this long for a watcher's buffer; a watcher stuck in a read never gives it
+LEAK_WAIT_S = 120   # at the end of a run, wait this long (at most) for a LeakCanary analysis that is still running
+LEAK_STEP_S = 2.0   # the leak wait reads the kept log stream this often
 KILLING_STRESSORS = ("process_death", "permission_revoke")
 CRASH_KINDS = ("crash", "native-crash", "anr")
 
@@ -206,23 +215,26 @@ class _Test:
 
 class Observer:
     def __init__(self, device, journal, profile, app, policy, runlog, backend, run_id, spawn=None,
-                 clock=time.monotonic, sleep=time.sleep):
+                 clock=time.monotonic, sleep=time.sleep, stopping=None):
         self.device, self.journal, self.profile, self.app = device, journal, profile or {}, app
         self.policy, self.runlog = policy, runlog
         self.package = app.package
         self.watch = BackendWatch(backend, self.profile)
         self.findings = Findings(run_id, redact_patterns=self.profile.get("redact_patterns") or ())
         self._spawn, self._clock, self._sleep = spawn, clock, sleep
+        self._stopping = stopping      # None, or a callable: True once a stop was requested (it ends the leak wait)
         self._test = None
         self._stop = None              # the backend dict, pending until a test has ended with it
         self._unwatched = None         # the id of a test whose log is not read: it must not send input
         self._blind = False            # the last drain of a test could not watch: the next test is refused once
+        self._leak = None              # the last test, kept for the leak wait of `end_run` (its stream is still open)
         self._windowed = set()         # (kind, signature) of the findings whose log window was taken: repeats take none
 
     # -- hooks ----------------------------------------------------------------------------------
 
     def test_started(self, test, folder):
         self._unwatched = test.get("id")  # cleared only once the log of this test is really being read
+        self._release_leak()  # the analysis of the test before is not waited for: this test reads its own log
         self._drop_test()  # first: a watcher that hangs there leaves the run blind for this test
         blind, self._blind = self._blind, False  # a test after a blind end is refused (so it ends); the next is clean
         keeper = Keeper(self.package, self.profile)
@@ -351,11 +363,27 @@ class Observer:
                     notes.append(note)
             if not notes:
                 del result["notes"]
-            self._drop_test()
+            self._drop_test(keep=not t.dead and t.stream is not None and t.scanner.analysis_running)
 
     def end_run(self):
-        """A backend dict while a stop is still pending (no later test delivered it), else nothing."""
-        return self._stopped()
+        """A backend dict while a stop is still pending (no later test delivered it) first, then the leaks that a
+        LeakCanary analysis still running at the end of the last test reported (FR-DT5). A Ctrl-C or a failure in the
+        wait ends the wait only: what was found so far is added and the answers, the backend dict first, are returned."""
+        answers = self._stopped()
+        t, self._leak = self._leak, None
+        if t is None:
+            return answers
+        try:
+            if not t.dead and not self._stream_held(t):  # a hung watcher may still be inside the stream: read nothing
+                self._wait_for_leaks(t, answers)
+        except (Exception, KeyboardInterrupt) as error:
+            self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+        finally:
+            try:
+                self._stop_stream(t)
+            except (Exception, KeyboardInterrupt) as error:
+                self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+        return answers
 
     # -- the recorder's listener ----------------------------------------------------------------
 
@@ -667,15 +695,89 @@ class Observer:
         except Exception:
             return None
 
-    def _drop_test(self):
+    def _drop_test(self, keep=False):
+        """End the running test's evidence and stream; with `keep` the stream stays open for the leak wait."""
         t, self._test = self._test, None
         if t is not None:
-            self._halt_watchers(t, join=True)
             try:
+                self._halt_watchers(t, join=True)
                 t.evidence.end_test()
             finally:
-                if t.stream is not None:
-                    t.stream.stop()
+                if keep:
+                    self._leak = t
+                else:
+                    self._stop_stream(t)
+
+    def _stop_stream(self, t):
+        if t.stream is not None:
+            t.stream.stop()
+
+    def _release_leak(self):
+        t, self._leak = self._leak, None
+        if t is not None:
+            self._stop_stream(t)
+
+    def _asked_to_stop(self):
+        try:
+            return bool(self._stopping is not None and self._stopping())
+        except Exception:  # a check that fails does not end the wait: its limit still does
+            return False
+
+    def _wait_for_leaks(self, t, answers):
+        """Wait, bounded, for the analysis of the kept test; the detections are findings of that test (approximate).
+        Each answer is appended to `answers` as it is made, so a Ctrl-C leaves what was found so far there."""
+        wait = detectors.LeakWait(self._clock, LEAK_WAIT_S)
+        found = []
+        try:
+            while wait.waiting(t.scanner.analysis_running):
+                if self._asked_to_stop():
+                    self._emit("strata-error", test=t.id, detail="leak wait ended: a stop was requested")
+                    break
+                self._sleep(LEAK_STEP_S)
+                for row in list(t.stream.lines()):
+                    found += t.scanner.feed(row)
+            if wait.timed_out:
+                self._emit("strata-error", test=t.id, detail="leak analysis still running after %d s" % LEAK_WAIT_S)
+        except Exception as error:  # the stream died: what was read still counts, the wait ends
+            self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, error))
+        except KeyboardInterrupt as error:  # the Ctrl-C has done its job here: what was found so far still counts
+            self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+        try:
+            found += t.scanner.flush()
+        except (Exception, KeyboardInterrupt) as error:
+            self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+        for detection in found:
+            finding, said, new = None, False, None
+            try:
+                if detection.kind == "leak":
+                    detection = dataclasses.replace(detection, approximate=True)
+                finding = self.findings.add(detection, t.id, t.burst, None, after=t.label)
+                new = self.findings.is_new(finding["id"])
+                answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
+                said = True
+                if new:
+                    self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
+                               signature=finding["signature"], frame=finding["frame"])
+            except Exception as error:  # one detection that fails costs that detection
+                self._emit("strata-error", test=t.id, detail="leak finding: %s: %s" % (type(error).__name__, error))
+            except KeyboardInterrupt as error:  # a finding that was added is still answered and said; the loop ends
+                if finding is not None:
+                    self._finish_late(t, finding, answers, said, new)
+                self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
+                break
+
+    def _finish_late(self, t, finding, answers, said, new):
+        """After a Ctrl-C between `findings.add` and its event: give the finding its answer and its event."""
+        try:
+            if new is None:
+                new = self.findings.is_new(finding["id"])
+            if not said:
+                answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
+            if new:
+                self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
+                           signature=finding["signature"], frame=finding["frame"])
+        except (Exception, KeyboardInterrupt):
+            pass
 
     def _emit(self, event, **fields):
         try:

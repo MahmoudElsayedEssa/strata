@@ -580,7 +580,8 @@ def run(options, env=None, tests=None):
                 context["acknowledged"] = rules.ACK_FLAG
             observer = observe.Observer(prepared.device, prepared.journal, prepared.profile, prepared.app,
                                         prepared.policy, recording, cold.backend, run_id, spawn=env.spawn,
-                                        clock=env.clock, sleep=env.sleep)
+                                        clock=env.clock, sleep=env.sleep,
+                                        stopping=lambda: stop() >= 1)  # a stop request ends the leak wait
             results_writer = results.ResultsWriter(folder, run_id, folder.name, context, tests, observer.findings.all)
             block = context["backend"]
             manifest_writer = manifests.ManifestWriter(

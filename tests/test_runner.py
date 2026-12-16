@@ -770,6 +770,32 @@ class EndOfRunTest(RunCase):
         self.assertTrue((outcome.folder / "report.html").exists())
         self.assertEqual(self.locks_left(), [])
 
+    def test_a_stop_request_ends_the_leak_wait_at_the_end_of_the_run_at_once(self):
+        """7n-2 round 3 (FR-K4): the runner gives the Observer the stop source, so a run that was asked to stop does not
+        wait up to 120 s for a LeakCanary analysis."""
+        self.device.test_lines = [log_line(49, APP_PID, "Dumping the heap because 5 retained objects", tag="LeakCanary")]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            self.clock.sleep(seconds)
+
+        def during(session, test):
+            session.hooks.test_started(test, session.runlog.test_folder(test["id"]))
+            session.hooks.measured(test["id"], 1, [APP_PID])  # the observer learns the app's process id
+            session.hooks.test_ended(engine.blank_result(test, "passed", None))  # the analysis is still running
+            runfolder.request_stop(session.runlog.folder)
+
+        outcome = runner.run(self.two_tests(), self.env(run_test=self.fake_test(during=during), sleep=sleep))
+        data = self.results_of(outcome)
+        self.assertEqual((data["status"], data["exitCode"], outcome.exit_code), ("stopped", 3, 3))
+        self.assertNotIn(observe.LEAK_STEP_S, sleeps)
+        details = [e.get("detail") for e in self.event_types(outcome) if e["type"] == "strata-error"]
+        self.assertIn("leak wait ended: a stop was requested", details)
+        self.assertEqual([(t["state"], t["reason"]) for t in data["tests"]],
+                         [("passed", None), ("notrun", "not run: stopped")])
+        self.assertTrue((outcome.folder / "report.html").exists())
+
     def test_ctrl_c_twice_still_restores_and_writes_the_report(self):
         signals = FakeSignals()
         calls = []
