@@ -58,6 +58,7 @@ class LogStream:
         self._skip = Counter()
         self.gaps = []
         self._carry = []  # lines read before a restart failed: the next `lines()` gives them first
+        self._old_streams = []  # replaced streams not yet stopped: `stop()` stops them too
         self._begin(start_time)
 
     def _begin(self, from_time):
@@ -65,6 +66,12 @@ class LogStream:
         generation = self._generation
         stream = self._device.stream("logcat -v threadtime -T '%s'" % from_time)
         self._stream = stream
+        if self._stopped:  # `stop()` ran while this one was being made and did not see it: stop it now
+            try:
+                stream.stop()
+            except Exception:
+                pass  # best effort, as in `stop()`
+            return
         self._spawn(lambda: self._read(stream, generation))
 
     def _read(self, stream, generation):
@@ -98,12 +105,15 @@ class LogStream:
         self._ended = None
         self._skip_time, self._skip = self._last_time, Counter(self._given_at_last)
         old = self._stream
+        if old is not None:
+            self._old_streams.append(old)  # before `_begin`, which can raise and leave the old one running
         self._begin(after)
         if old is not None:
             try:
                 self._spawn(old.stop)  # stopping can block on the pipe: never on the caller's thread
+                self._old_streams.remove(old)
             except Exception:
-                pass  # best effort: the new stream is running, the old reader's lines are stale anyway
+                pass  # best effort: the new stream is running, the old reader's lines are stale anyway; `stop()` retries
 
     def lines(self):
         """The lines that arrived since the last call. Never waits for the device.
@@ -117,6 +127,8 @@ class LogStream:
         try:
             return self._collect(given)
         except Exception:
+            if self._stopped:  # `stop()` ran meanwhile: nothing more is read, nothing is kept
+                return []
             self._carry = given
             raise
 
@@ -161,8 +173,13 @@ class LogStream:
     def stop(self):
         self._stopped = True
         self._carry = []
-        if self._stream is not None:
-            self._stream.stop()
+        streams = ([self._stream] if self._stream is not None else []) + self._old_streams
+        self._old_streams = []
+        for stream in streams:
+            try:
+                stream.stop()
+            except Exception:
+                pass  # one stream that cannot be stopped never keeps the others running
 
 
 class _Window:
