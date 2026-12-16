@@ -96,7 +96,8 @@ def late_findings(results, findings):
     Each finding (a dict with a `str` id and a list `tests`) is added to the `findingIds` of its tests in `results`,
     and a `passed` test becomes `found`; a worse state stays. Anything else in `findings` is skipped. It never
     sets an exit code: `outcome()` does."""
-    by_id = {result.get("id"): result for result in results}
+    by_id = {result.get("id"): result for result in results
+             if isinstance(result, dict) and isinstance(result.get("findingIds"), list)}
     changed = set()
     for finding in findings:
         if not isinstance(finding, dict) or not isinstance(finding.get("id"), str) \
@@ -112,6 +113,12 @@ def late_findings(results, findings):
                 result["state"] = "found"
                 changed.add(id(result))
     return [result for result in results if id(result) in changed]
+
+
+def _end_of_run_detail(error):
+    """The strata-error detail for a failure at the end of the run; no trailing colon when the message is empty."""
+    message = str(error)
+    return "end of run: %s: %s" % (type(error).__name__, message) if message else "end of run: " + type(error).__name__
 
 
 def blank_result(test, state, reason, confirmed="not-opened"):
@@ -452,7 +459,7 @@ class _Run:
         try:
             answer = hook()
         except (Exception, KeyboardInterrupt) as error:
-            self._strata_error(None, "end of run: %s: %s" % (type(error).__name__, error))
+            self._strata_error(None, _end_of_run_detail(error))
             return
         if not isinstance(answer, dict):
             return
@@ -464,8 +471,8 @@ class _Run:
             if isinstance(findings, list):
                 for result in late_findings(list(self.results.values()), findings):
                     self._emit("test-ended", test=result["id"], state="found", reason=result.get("reason"))
-        except Exception as error:
-            self._strata_error(None, "end of run: %s: %s" % (type(error).__name__, error))
+        except (Exception, KeyboardInterrupt) as error:
+            self._strata_error(None, _end_of_run_detail(error))
 
     def _finish(self):
         """Put the device back first, then call `before_run_ended`, then write what is left; nothing here may raise.

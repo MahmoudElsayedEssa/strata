@@ -1052,9 +1052,38 @@ class BeforeRunEndedTest(unittest.TestCase):
                 errors = [e for e in r.events() if e["type"] == "strata-error"]
                 self.assertEqual(len(errors), 1)
                 self.assertIsNone(errors[0]["test"])
-                self.assertEqual(errors[0]["detail"], "end of run: %s: %s" % (type(error).__name__, error))
+                expected = "end of run: %s: %s" % (type(error).__name__, error) if str(error) \
+                    else "end of run: %s" % type(error).__name__
+                self.assertEqual(errors[0]["detail"], expected)
                 self.assertLess(kinds.index("strata-error"), kinds.index("run-ended"))
                 self.assertEqual((run["status"], run["exitCode"]), (plain["status"], plain["exitCode"]))
+
+    def test_a_stop_at_once_while_joining_late_findings_is_a_strata_error_and_the_run_ends(self):
+        class Stopping(list):
+            def __iter__(self):
+                raise KeyboardInterrupt()
+        plain = rig(self).run()
+        r = rig(self)
+        r.session.before_run_ended = lambda: {"reason": None, "findings": Stopping([{"id": "F-1", "tests": ["t1"]}])}
+        run = r.run()
+        errors = [e for e in r.events() if e["type"] == "strata-error"]
+        self.assertEqual([e["detail"] for e in errors], ["end of run: KeyboardInterrupt"])
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+        self.assertEqual((run["status"], run["exitCode"]), (plain["status"], plain["exitCode"]))
+
+    def test_late_findings_skip_results_without_a_findingIds_list(self):
+        tests = make_tests(3)
+        odd = result_for(tests[0])
+        del odd["findingIds"]
+        wrong = result_for(tests[1])
+        wrong["findingIds"] = "F-0"
+        good = result_for(tests[2])
+        changed = engine.late_findings([odd, "not a dict", None, wrong, good],
+                                       [{"id": "F-1", "tests": ["t1", "t2", "t3"]}, {"id": "F-2", "tests": ["t3"]}])
+        self.assertEqual(changed, [good])
+        self.assertEqual((odd["state"], "findingIds" in odd), ("passed", False))
+        self.assertEqual((wrong["state"], wrong["findingIds"]), ("passed", "F-0"))
+        self.assertEqual((good["state"], good["findingIds"]), ("found", ["F-1", "F-2"]))
 
     def test_late_findings_keep_worse_states_and_skip_what_is_not_a_finding(self):
         tests = make_tests(2)
