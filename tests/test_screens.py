@@ -228,6 +228,22 @@ class ScreensTest(unittest.TestCase):
             self.assertIn("capture withheld", reason)
         self.assertNotIn(DUMP_APPLY, self.device.log)
 
+    def test_check_marker_withholds_when_the_front_became_a_refused_screen_after_the_dump(self):
+        # FR-S12: the screen in front is read again after the dump; a refused one drops the dump
+        self.front("main", "pin")
+        self.dump_on_device("ui-dump-card-list.xml")
+        policy = CapturePolicy(["com.etisalat.view.pin.PinEntryActivity"], False)
+        seen, reason = check_marker(self.device, self.journal, card_entry(), "com.etisalat", policy)
+        self.assertIsNone(seen)
+        self.assertIn("capture withheld", reason)
+
+    def test_check_marker_says_not_seen_when_the_front_became_another_allowed_screen(self):
+        # FR-I4: the dump may show the screen before the change, so the marker is not confirmed
+        self.front("main", "home")
+        self.dump_on_device("ui-dump-card-list.xml")
+        seen, reason = check_marker(self.device, self.journal, card_entry(), "com.etisalat", self.policy)
+        self.assertEqual((seen, reason), (False, ""))
+
     def test_dump_is_dropped_when_the_front_screen_became_a_refused_one(self):
         self.front("main", "pin")
         self.dump_on_device("ui-dump-card-list.xml")
