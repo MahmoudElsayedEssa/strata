@@ -978,6 +978,124 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(r.events()[-1]["type"], "run-ended")
 
 
+class BeforeRunEndedTest(unittest.TestCase):
+    """7z25: `Session.before_run_ended` runs after the device is put back and before `run-ended` (FR-C4, DT5, S2)."""
+
+    def last_kinds(self, r, count):
+        return [(e["type"], e.get("test"), e.get("state")) for e in r.events()][-count:]
+
+    def test_a_late_finding_from_the_hook_is_in_the_final_run_ended(self):
+        r = rig(self, tests=make_tests(1))
+        r.session.before_run_ended = lambda: {"reason": None, "findings": [{"id": "F-0001", "tests": ["t1"]}]}
+        run = r.run()
+        self.assertEqual((run["tests"][0]["state"], run["tests"][0]["findingIds"]), ("found", ["F-0001"]))
+        self.assertEqual((run["status"], run["exitCode"]), ("completed", 1))
+        last = r.events()[-1]
+        self.assertEqual((last["type"], last["status"], last["exitCode"]), ("run-ended", "completed", 1))
+        self.assertEqual(self.last_kinds(r, 2), [("test-ended", "t1", "found"), ("run-ended", None, None)])
+
+    def test_the_hook_runs_after_the_device_is_put_back(self):
+        r = rig(self, tests=make_tests(1))
+        r.device.settings["system font_scale"] = "1.0"
+        seen = {}
+
+        def change(session, test):
+            session.journal.change("system font_scale", read="settings get system font_scale",
+                                   apply="settings put system font_scale 1.3",
+                                   restore="settings put system font_scale {original}")
+
+        def hook():
+            seen["pending"] = r.journal.pending()
+            seen["mark"] = len(r.device.log)
+            seen["kinds"] = [e["type"] for e in r.events()]
+            return None
+        r.session.before_run_ended = hook
+        r.run({"t1": change})
+        self.assertEqual(seen["pending"], [])
+        restore = "settings put system font_scale 1.0"
+        self.assertIn(restore, r.device.log[:seen["mark"]])
+        self.assertNotIn("run-ended", seen["kinds"])
+
+    def test_a_backend_change_left_at_the_end_is_the_reason_in_run_ended(self):
+        with self.subTest("completed"):
+            r = rig(self)
+            r.session.before_run_ended = lambda: {"reason": "backend changed: h", "findings": []}
+            run = r.run()
+            self.assertEqual((run["status"], run["exitCode"], run["reason"]), ("completed", 0, "backend changed: h"))
+            self.assertEqual(r.events()[-1]["reason"], "backend changed: h")
+        with self.subTest("stopped keeps its own reason"):
+            r = rig(self)
+            r.session.stop = lambda: 1
+            r.session.before_run_ended = lambda: {"reason": "backend changed: h", "findings": []}
+            run = r.run()
+            self.assertEqual(run["status"], "stopped")
+            self.assertEqual(run["reason"], "stopped on request")
+            self.assertEqual(r.events()[-1]["reason"], "stopped on request")
+        with self.subTest("no hook"):
+            r = rig(self)
+            run = r.run()
+            self.assertIn("reason", r.events()[-1])
+            self.assertIsNone(r.events()[-1]["reason"])
+            self.assertIsNone(run["reason"])
+
+    def test_a_failing_hook_is_a_strata_error_and_the_run_still_ends(self):
+        plain = rig(self).run()
+        for error in (RuntimeError("x"), KeyboardInterrupt()):
+            with self.subTest(type(error).__name__):
+                r = rig(self)
+
+                def hook(error=error):
+                    raise error
+                r.session.before_run_ended = hook
+                run = r.run()
+                kinds = [e["type"] for e in r.events()]
+                errors = [e for e in r.events() if e["type"] == "strata-error"]
+                self.assertEqual(len(errors), 1)
+                self.assertIsNone(errors[0]["test"])
+                self.assertEqual(errors[0]["detail"], "end of run: %s: %s" % (type(error).__name__, error))
+                self.assertLess(kinds.index("strata-error"), kinds.index("run-ended"))
+                self.assertEqual((run["status"], run["exitCode"]), (plain["status"], plain["exitCode"]))
+
+    def test_late_findings_keep_worse_states_and_skip_what_is_not_a_finding(self):
+        tests = make_tests(2)
+        aborted = result_for(tests[0], "aborted", "device disconnected")
+        passed = result_for(tests[1])
+        changed = engine.late_findings([aborted, passed], [
+            {"id": "F-0001", "tests": ["t1", "t2"]}, {"id": "F-0002", "tests": ["t9"]}, "not a dict",
+            {"id": "F-0003", "tests": "t2"}, {"id": 5, "tests": ["t2"]}, {"tests": ["t2"]}])
+        self.assertEqual(changed, [passed])
+        self.assertEqual((aborted["state"], aborted["findingIds"]), ("aborted", ["F-0001"]))
+        self.assertEqual((passed["state"], passed["findingIds"]), ("found", ["F-0001"]))
+        again = engine.late_findings([aborted, passed], [{"id": "F-0001", "tests": ["t1", "t2"]}])
+        self.assertEqual(again, [])
+        self.assertEqual(passed["findingIds"], ["F-0001"])
+
+    def test_the_hook_is_called_once(self):
+        def counted(r):
+            calls = []
+            r.session.before_run_ended = lambda: calls.append(1)
+            return calls
+        with self.subTest("completed"):
+            r = rig(self)
+            calls = counted(r)
+            r.run()
+            self.assertEqual(len(calls), 1)
+        with self.subTest("stopped"):
+            r = rig(self)
+            r.session.stop = lambda: 1
+            calls = counted(r)
+            r.run()
+            self.assertEqual(len(calls), 1)
+        with self.subTest("stopped at once"):
+            r = rig(self)
+            calls = counted(r)
+
+            def interrupt(session, test):
+                raise KeyboardInterrupt
+            r.run({"t1": interrupt})
+            self.assertEqual(len(calls), 1)
+
+
 class SessionTest(unittest.TestCase):
     def test_defaults(self):
         fake = types.ModuleType("strata.stress_app")

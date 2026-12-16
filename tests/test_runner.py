@@ -751,6 +751,17 @@ class EndOfRunTest(RunCase):
         evidence = {"capture": capture} if capture else None
         return lambda observer: observer.findings.add(detection, test, 1, 1, evidence=evidence)
 
+    def leak_with_event(self, test="t1"):
+        """`leak`, and the `finding` event the observer's leak wait writes with it."""
+        add = self.leak(test)
+
+        def add_and_say(observer):
+            add(observer)
+            finding = observer.findings.all()[-1]
+            observer.runlog.emit("finding", test=test, burst=1, finding=finding["id"], kind=finding["kind"],
+                                 signature=finding["signature"], frame=finding["frame"])
+        return add_and_say
+
     def end_run_adding(self, add):
         """`Observer.end_run` that first adds a finding the way 7n-2's leak analysis does."""
         original = observe.Observer.end_run
@@ -1028,6 +1039,83 @@ class EndOfRunTest(RunCase):
                 for left in self.locks_left():
                     left.unlink()
                 file.unlink()
+
+    # -- 7z25: the observer's end of the run comes before `run-ended` ---------------------------
+
+    def test_the_stream_ends_with_the_final_exit_code_after_a_late_leak(self):
+        with self.end_run_adding(self.leak_with_event("t1")):
+            outcome = runner.run(self.run_options(json=True), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        events_seen = self.event_types(outcome)
+        last = events_seen[-1]
+        self.assertEqual((last["type"], last["exitCode"], last["status"]), ("run-ended", 1, "completed"))
+        self.assertEqual((data["exitCode"], outcome.exit_code), (1, 1))
+        kinds = [(e["type"], e.get("state")) for e in events_seen]
+        self.assertLess(kinds.index(("finding", None)), len(kinds) - 1)
+        self.assertEqual(kinds[-2], ("test-ended", "found"))
+        self.assertEqual(events_seen[-2]["test"], "t1")
+        printed = json.loads("".join(self.out).strip().splitlines()[-1])
+        self.assertEqual((printed["type"], printed["exitCode"]), ("run-ended", 1))
+
+    def test_a_backend_change_left_at_the_end_is_in_run_ended(self):
+        pending = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        with mock.patch.object(observe.Observer, "end_run", return_value=pending):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        last = self.event_types(outcome)[-1]
+        self.assertEqual(last["type"], "run-ended")
+        self.assertEqual(last["reason"], "backend changed: mab.etisalat.com.eg")
+        self.assertEqual(data["reason"], last["reason"])
+
+    def test_end_run_is_called_once_and_before_run_ended(self):
+        original = observe.Observer.end_run
+        seen = []
+
+        def end_run(observer):
+            text = (observer.runlog.runlog.folder / "events.ndjson").read_text(encoding="utf-8")
+            seen.append('"run-ended"' in text)
+            return original(observer)
+
+        with mock.patch.object(observe.Observer, "end_run", end_run):
+            runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        self.assertEqual(seen, [False])
+
+    def test_a_note_from_the_end_of_the_run_is_written_once(self):
+        items = [{"kind": "note", "text": "N"}, {"kind": "note", "text": "N"}, {"kind": "note", "text": 5}]
+        with mock.patch.object(observe.Observer, "end_run", return_value=items):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual(data["notes"].count("N"), 1)
+        self.assertNotIn(5, data["notes"])
+        self.assertEqual(data["stratErrors"], [])
+
+    def test_a_strata_error_during_the_run_is_kept_when_the_run_ends_early(self):
+        def run_plan(session, tests, *args, **kwargs):
+            session.runlog.emit("strata-error", test="t1", detail="early")
+            raise RuntimeError("boom")
+
+        with mock.patch.object(engine, "run_plan", run_plan):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual(data["status"], "interrupted")
+        self.assertIn("early", [e["detail"] for e in data["stratErrors"]])
+
+    def test_an_early_end_runs_the_leak_wait_before_run_ended(self):
+        def run_plan(session, tests, *args, **kwargs):
+            session.runlog.emit("test-started", test="t1", screen="s", recipe="taps")
+            session.runlog.emit("test-ended", test="t1", state="passed", reason=None)
+            raise RuntimeError("boom")
+
+        with self.end_run_adding(self.leak_with_event("t1")), mock.patch.object(engine, "run_plan", run_plan):
+            outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        events_seen = self.event_types(outcome)
+        kinds = [(e["type"], e.get("state")) for e in events_seen]
+        self.assertEqual(data["tests"][0]["state"], "found")
+        self.assertEqual((data["status"], data["exitCode"], outcome.exit_code), ("interrupted", 3, 3))
+        self.assertEqual(kinds[-2:], [("test-ended", "found"), ("run-ended", None)])
+        self.assertLess(kinds.index(("finding", None)), len(kinds) - 2)
+        self.assertEqual(events_seen[-1]["reason"], "Strata failed: RuntimeError: boom")
 
     # -- round 2: the fallbacks and the guards of the closing -----------------------------------
 
