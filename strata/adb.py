@@ -67,13 +67,51 @@ def choose_device(devices: List[DeviceEntry], serial: Optional[str] = None) -> s
     return ready[0]
 
 
-class Adb:
-    def __init__(self, path: str, serial: str, run=subprocess.run):
-        self.path, self.serial, self.run = path, serial, run
+class LineStream:
+    """Lines from a long-running adb command (for example logcat), as text."""
 
-    def shell(self, command: str, timeout: float = 30) -> str:
+    def __init__(self, process):
+        self.process = process
+        self._ended = False
+
+    def lines(self):
         try:
-            done = self.run([self.path, "-s", self.serial, "shell", command], capture_output=True, timeout=timeout)
+            for raw in self.process.stdout:
+                yield raw.decode("utf-8", "replace").rstrip("\r\n")
+        finally:
+            self._ended = True
+
+    def alive(self) -> bool:
+        return not self._ended and self.process.poll() is None
+
+    def stop(self) -> None:
+        self._ended = True
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+
+class Adb:
+    def __init__(self, path: str, serial: str, run=subprocess.run, popen=subprocess.Popen):
+        self.path, self.serial, self.run, self.popen = path, serial, run, popen
+
+    def _run(self, args: List[str], command: str, timeout: float) -> bytes:
+        try:
+            done = self.run([self.path, "-s", self.serial] + args, capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired as expired:
             raise DeviceTimeout(f"No answer from {self.serial} within {timeout} s: {command}") from expired
-        return done.stdout.decode("utf-8", "replace").strip()
+        return done.stdout
+
+    def shell(self, command: str, timeout: float = 30) -> str:
+        return self._run(["shell", command], command, timeout).decode("utf-8", "replace").strip()
+
+    def exec_out(self, command: str, timeout: float = 30) -> bytes:
+        return self._run(["exec-out", command], command, timeout)
+
+    def emu(self, command: str, timeout: float = 30) -> str:
+        return self._run(["emu"] + command.split(), command, timeout).decode("utf-8", "replace").strip()
+
+    def stream(self, command: str) -> LineStream:
+        return LineStream(self.popen([self.path, "-s", self.serial, "shell", command], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))

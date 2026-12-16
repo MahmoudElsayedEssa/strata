@@ -1,3 +1,4 @@
+import io
 import subprocess
 import unittest
 from pathlib import Path
@@ -70,6 +71,95 @@ class ShellTest(unittest.TestCase):
         adb = Adb("/usr/local/bin/adb", "phone-1", run=ok)
         self.assertEqual(adb.shell("settings get system font_scale"), "1.0")
         self.assertEqual(calls[0], ["/usr/local/bin/adb", "-s", "phone-1", "shell", "settings get system font_scale"])
+
+
+class ExecOutTest(unittest.TestCase):
+    def test_exec_out_returns_raw_bytes(self):
+        calls = []
+        raw = b"\x89PNG\r\n\x1a\n\x00\xff\r\n"
+
+        def ok(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=raw, stderr=b"")
+        adb = Adb("/usr/local/bin/adb", "phone-1", run=ok)
+        self.assertEqual(adb.exec_out("screencap"), raw)
+        self.assertEqual(calls[0], ["/usr/local/bin/adb", "-s", "phone-1", "exec-out", "screencap"])
+
+    def test_exec_out_timeout_becomes_device_timeout(self):
+        def hung(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+        adb = Adb("/usr/local/bin/adb", "phone-1", run=hung)
+        with self.assertRaises(DeviceTimeout) as caught:
+            adb.exec_out("screencap", timeout=5)
+        self.assertIn("screencap", str(caught.exception))
+
+
+class EmuTest(unittest.TestCase):
+    def test_emu_sends_a_console_command(self):
+        calls = []
+
+        def ok(args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=b"OK\r\n", stderr=b"")
+        adb = Adb("/usr/local/bin/adb", "emulator-5554", run=ok)
+        self.assertEqual(adb.emu("avd snapshot load clean"), "OK")
+        self.assertEqual(calls[0], ["/usr/local/bin/adb", "-s", "emulator-5554", "emu", "avd", "snapshot", "load", "clean"])
+
+    def test_emu_timeout_becomes_device_timeout(self):
+        def hung(args, **kwargs):
+            raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
+        adb = Adb("/usr/local/bin/adb", "emulator-5554", run=hung)
+        with self.assertRaises(DeviceTimeout):
+            adb.emu("avd snapshot load clean", timeout=5)
+
+
+class FakeProcess:
+    def __init__(self, data):
+        self.stdout = io.BytesIO(data)
+        self.terminated = False
+        self.killed = False
+
+    def poll(self):
+        return None if not self.terminated and self.stdout.tell() < len(self.stdout.getvalue()) else 0
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class StreamTest(unittest.TestCase):
+    def test_stream_yields_utf8_lines_and_says_when_it_ended(self):
+        calls = []
+        process = FakeProcess("12-16 10:00:00.000 E/App: \u0645\u0631\u062d\u0628\u0627\r\nsecond line\n".encode("utf-8") + b"bad \xff byte\n")
+
+        def popen(args, **kwargs):
+            calls.append(args)
+            return process
+        adb = Adb("/usr/local/bin/adb", "phone-1", popen=popen)
+        stream = adb.stream("logcat -v threadtime")
+        self.assertEqual(calls[0][:4], ["/usr/local/bin/adb", "-s", "phone-1", "shell"])
+        self.assertIn("logcat -v threadtime", calls[0][4])
+        self.assertTrue(stream.alive())
+        lines = list(stream.lines())
+        self.assertEqual(lines[0], "12-16 10:00:00.000 E/App: \u0645\u0631\u062d\u0628\u0627")
+        self.assertEqual(lines[1], "second line")
+        self.assertTrue(all(isinstance(line, str) for line in lines))
+        self.assertIn("\ufffd", lines[2])
+        self.assertFalse(stream.alive())
+
+    def test_stop_terminates_the_process_and_ends_the_stream(self):
+        process = FakeProcess(b"line\n")
+        stream = Adb("/usr/local/bin/adb", "phone-1", popen=lambda args, **kwargs: process).stream("logcat")
+        self.assertTrue(stream.alive())
+        stream.stop()
+        self.assertTrue(process.terminated)
+        self.assertFalse(stream.alive())
+        stream.stop()
 
 
 if __name__ == "__main__":
