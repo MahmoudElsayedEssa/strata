@@ -1,0 +1,2 @@
+  topResumedActivity=ActivityRecord{1a2b3c4 u0 com.etisalat/com.etisalat.view.MainActivity t312}
+    ResumedActivity: ActivityRecord{1a2b3c4 u0 com.etisalat/com.etisalat.view.MainActivity t312}

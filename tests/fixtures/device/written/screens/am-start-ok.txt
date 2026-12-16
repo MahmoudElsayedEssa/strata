@@ -1,0 +1,8 @@
+Starting: Intent { act=android.intent.action.VIEW dat=https://app.eand.com.eg/... cmp=com.etisalat/.view.splash.SplashActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.etisalat/.view.usage.UsageActivity
+ThisTime: 801
+TotalTime: 812
+WaitTime: 820
+Complete

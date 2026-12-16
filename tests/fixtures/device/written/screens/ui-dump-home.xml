@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.etisalat" content-desc="" bounds="[0,0][1080,2400]">
+    <node index="0" text="Home" resource-id="com.etisalat:id/home_title" class="android.widget.TextView" package="com.etisalat" content-desc="" bounds="[40,120][400,200]" />
+  </node>
+</hierarchy>
