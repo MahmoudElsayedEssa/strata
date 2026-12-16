@@ -802,10 +802,35 @@ class EndOfRunTest(RunCase):
         self.assertEqual((data["status"], data["exitCode"], outcome.exit_code), ("stopped", 3, 3))
         self.assertNotIn(observe.LEAK_STEP_S, sleeps)
         details = [e.get("detail") for e in self.event_types(outcome) if e["type"] == "strata-error"]
-        self.assertIn("leak wait ended: a stop was requested", details)
+        self.assertNotIn("leak wait ended: a stop was requested", details)
+        self.assertEqual(data["stratErrors"], [])
+        self.assertIn(observe.LEAK_NOTE_STOP % "t1", data["notes"])
         self.assertEqual([(t["state"], t["reason"]) for t in data["tests"]],
                          [("passed", None), ("notrun", "not run: stopped")])
         self.assertTrue((outcome.folder / "report.html").exists())
+
+    def test_a_stop_requested_before_the_last_test_ended_skips_the_leak_wait(self):
+        """FR-K4 (7n-2 review): a stop that came while the test ran is seen at the first check of the wait: no sleep, a
+        run note that says the analysis was not waited for, and the run still ends `completed` with the test's own state."""
+        self.device.test_lines = [log_line(49, APP_PID, "Dumping the heap because 5 retained objects", tag="LeakCanary")]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            self.clock.sleep(seconds)
+
+        def during(session, test):
+            runfolder.request_stop(session.runlog.folder)  # before the test ends
+            session.hooks.test_started(test, session.runlog.test_folder(test["id"]))
+            session.hooks.measured(test["id"], 1, [APP_PID])
+            session.hooks.test_ended(engine.blank_result(test, "passed", None))
+
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(during=during), sleep=sleep))
+        data = self.results_of(outcome)
+        self.assertNotIn(observe.LEAK_STEP_S, sleeps)
+        self.assertIn(observe.LEAK_NOTE_STOP % "t1", data["notes"])
+        self.assertEqual(data["stratErrors"], [])
+        self.assertEqual([e for e in self.event_types(outcome) if e["type"] == "leak-wait"], [])
 
     def test_ctrl_c_twice_still_restores_and_writes_the_report(self):
         signals = FakeSignals()
