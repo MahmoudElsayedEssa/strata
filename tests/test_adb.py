@@ -114,13 +114,19 @@ class EmuTest(unittest.TestCase):
 
 
 class FakeProcess:
-    def __init__(self, data):
+    def __init__(self, data, stderr=b"", code=0, wait_timeouts=0):
         self.stdout = io.BytesIO(data)
+        self.stderr = io.BytesIO(stderr)
+        self.code = code
         self.terminated = False
         self.killed = False
+        self.waits = []
+        self.wait_timeouts = wait_timeouts
 
     def poll(self):
-        return None if not self.terminated and self.stdout.tell() < len(self.stdout.getvalue()) else 0
+        if self.terminated or self.stdout.tell() >= len(self.stdout.getvalue()):
+            return self.code
+        return None
 
     def terminate(self):
         self.terminated = True
@@ -129,21 +135,26 @@ class FakeProcess:
         self.killed = True
 
     def wait(self, timeout=None):
-        return 0
+        self.waits.append(timeout)
+        if self.wait_timeouts:
+            self.wait_timeouts -= 1
+            raise subprocess.TimeoutExpired("adb", timeout)
+        return self.code
+
+
+def stream_of(process, calls=None):
+    def popen(args, **kwargs):
+        if calls is not None:
+            calls.append((args, kwargs))
+        return process
+    return Adb("/usr/local/bin/adb", "phone-1", popen=popen).stream("logcat")
 
 
 class StreamTest(unittest.TestCase):
     def test_stream_yields_utf8_lines_and_says_when_it_ended(self):
         calls = []
         process = FakeProcess("12-16 10:00:00.000 E/App: \u0645\u0631\u062d\u0628\u0627\r\nsecond line\n".encode("utf-8") + b"bad \xff byte\n")
-
-        def popen(args, **kwargs):
-            calls.append(args)
-            return process
-        adb = Adb("/usr/local/bin/adb", "phone-1", popen=popen)
-        stream = adb.stream("logcat -v threadtime")
-        self.assertEqual(calls[0][:4], ["/usr/local/bin/adb", "-s", "phone-1", "shell"])
-        self.assertIn("logcat -v threadtime", calls[0][4])
+        stream = stream_of(process, calls)
         self.assertTrue(stream.alive())
         lines = list(stream.lines())
         self.assertEqual(lines[0], "12-16 10:00:00.000 E/App: \u0645\u0631\u062d\u0628\u0627")
@@ -152,14 +163,82 @@ class StreamTest(unittest.TestCase):
         self.assertIn("\ufffd", lines[2])
         self.assertFalse(stream.alive())
 
+    def test_stream_runs_exactly_this_command_with_both_pipes_captured(self):
+        calls = []
+        adb = Adb("/usr/local/bin/adb", "phone-1", popen=lambda args, **kwargs: calls.append((args, kwargs)) or FakeProcess(b""))
+        adb.stream("logcat -v threadtime")
+        args, kwargs = calls[0]
+        self.assertEqual(args, ["/usr/local/bin/adb", "-s", "phone-1", "shell", "logcat -v threadtime"])
+        self.assertEqual(kwargs, {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE})
+
+    def test_leaving_the_loop_early_does_not_say_the_stream_ended(self):
+        process = FakeProcess(b"one\ntwo\nthree\n")
+        stream = stream_of(process)
+        lines = stream.lines()
+        self.assertEqual(next(lines), "one")
+        lines.close()
+        self.assertTrue(stream.alive())
+        self.assertEqual(list(stream.lines()), ["two", "three"])
+        self.assertFalse(stream.alive())
+
     def test_stop_terminates_the_process_and_ends_the_stream(self):
         process = FakeProcess(b"line\n")
-        stream = Adb("/usr/local/bin/adb", "phone-1", popen=lambda args, **kwargs: process).stream("logcat")
+        stream = stream_of(process)
         self.assertTrue(stream.alive())
         stream.stop()
         self.assertTrue(process.terminated)
+        self.assertFalse(process.killed)
         self.assertFalse(stream.alive())
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
         stream.stop()
+
+    def test_stop_kills_and_reaps_a_process_that_will_not_end(self):
+        process = FakeProcess(b"line\n", wait_timeouts=1)
+        stream = stream_of(process)
+        stream.stop()
+        self.assertTrue(process.terminated)
+        self.assertTrue(process.killed)
+        self.assertEqual(len(process.waits), 2)
+        self.assertTrue(process.stdout.closed)
+        self.assertFalse(stream.alive())
+
+    def test_stop_still_closes_the_pipes_when_the_process_cannot_be_reaped(self):
+        process = FakeProcess(b"line\n", wait_timeouts=2)
+        stream = stream_of(process)
+        stream.stop()
+        self.assertTrue(process.killed)
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
+
+    def test_reason_is_none_while_running_and_after_a_clean_end_or_a_stop(self):
+        running = FakeProcess(b"line\n", stderr=b"noise", code=1)
+        stream = stream_of(running)
+        self.assertIsNone(stream.reason())
+        stream.stop()
+        self.assertIsNone(stream.reason())
+        clean = stream_of(FakeProcess(b"line\n"))
+        list(clean.lines())
+        self.assertIsNone(clean.reason())
+
+    def test_reason_gives_the_return_code_and_the_end_of_stderr(self):
+        process = FakeProcess(b"", stderr=b"error: device offline\n", code=1)
+        stream = stream_of(process)
+        list(stream.lines())
+        reason = stream.reason()
+        self.assertIn("1", reason)
+        self.assertIn("error: device offline", reason)
+        self.assertEqual(stream.reason(), reason)
+
+    def test_reason_with_no_stderr_still_names_the_code_and_a_long_stderr_is_cut_to_its_tail(self):
+        bare = stream_of(FakeProcess(b"", code=255))
+        list(bare.lines())
+        self.assertIn("255", bare.reason())
+        noisy = stream_of(FakeProcess(b"", stderr=b"START" + b"x" * 100000 + b"the end", code=1))
+        list(noisy.lines())
+        self.assertIn("the end", noisy.reason())
+        self.assertNotIn("START", noisy.reason())
+        self.assertLess(len(noisy.reason()), 1000)
 
 
 if __name__ == "__main__":

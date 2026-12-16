@@ -67,30 +67,65 @@ def choose_device(devices: List[DeviceEntry], serial: Optional[str] = None) -> s
     return ready[0]
 
 
+STDERR_READ = 1 << 20
+STDERR_TAIL = 500
+
+
 class LineStream:
     """Lines from a long-running adb command (for example logcat), as text."""
 
     def __init__(self, process):
         self.process = process
         self._ended = False
+        self._stopped = False
+        self._reason = None
+        self._reason_read = False
 
     def lines(self):
-        try:
-            for raw in self.process.stdout:
-                yield raw.decode("utf-8", "replace").rstrip("\r\n")
-        finally:
-            self._ended = True
+        for raw in self.process.stdout:
+            yield raw.decode("utf-8", "replace").rstrip("\r\n")
+        self._ended = True  # real end of output; leaving the loop early does not end the stream
 
     def alive(self) -> bool:
-        return not self._ended and self.process.poll() is None
+        return not self._ended and not self._stopped and self.process.poll() is None
+
+    def reason(self):
+        """Why the command ended by itself: its return code and the end of its stderr. None while it runs, after stop(), or after a clean end."""
+        if self._stopped or self.process.poll() is None:
+            return None
+        if not self._reason_read:
+            self._reason_read = True
+            self._reason = self._describe_exit(self.process.poll())
+        return self._reason
+
+    def _describe_exit(self, code):
+        text = ""
+        try:
+            text = self.process.stderr.read(STDERR_READ).decode("utf-8", "replace").strip()[-STDERR_TAIL:]
+        except (OSError, ValueError, AttributeError):
+            pass
+        if code == 0 and not text:
+            return None
+        return "adb exited with code %s%s" % (code, ": " + text if text else "")
 
     def stop(self) -> None:
-        self._ended = True
-        self.process.terminate()
+        self._stopped = True
         try:
-            self.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            for pipe in (self.process.stdout, self.process.stderr):
+                try:
+                    pipe.close()
+                except (OSError, ValueError, AttributeError):
+                    pass
 
 
 class Adb:
@@ -114,4 +149,4 @@ class Adb:
         return self._run(["emu"] + command.split(), command, timeout).decode("utf-8", "replace").strip()
 
     def stream(self, command: str) -> LineStream:
-        return LineStream(self.popen([self.path, "-s", self.serial, "shell", command], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        return LineStream(self.popen([self.path, "-s", self.serial, "shell", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE))

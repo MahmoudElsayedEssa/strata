@@ -2,13 +2,16 @@ import re
 
 
 class FakeStream:
-    def __init__(self, lines):
-        self._lines = list(lines)
-        self._done = not self._lines
+    """Behaves like the real LineStream: lines are consumed once, leaving the loop early keeps it alive, stop() ends it."""
+
+    def __init__(self, lines, reason=None):
+        self._rest = iter(list(lines))
+        self._done = not list(lines)
         self._stopped = False
+        self._reason = reason
 
     def lines(self):
-        for line in self._lines:
+        for line in self._rest:
             if self._stopped:
                 break
             yield line
@@ -17,18 +20,22 @@ class FakeStream:
     def alive(self):
         return not self._done and not self._stopped
 
+    def reason(self):
+        return None if self.alive() or self._stopped else self._reason
+
     def stop(self):
         self._stopped = True
 
 
 class FakeDevice:
-    def __init__(self, settings=None, refuse=(), answers=None, binary=None, emu_answers=None, streams=None):
+    def __init__(self, settings=None, refuse=(), answers=None, binary=None, emu_answers=None, streams=None, reasons=None):
         self.settings = dict(settings or {})
         self.refuse = set(refuse)
         self.answers = dict(answers or {})
         self.binary = dict(binary or {})
         self.emu_answers = dict(emu_answers or {})
         self.streams = list(streams or [])
+        self.reasons = list(reasons or [])
         self.log = []
         self.before = {}
 
@@ -45,7 +52,7 @@ class FakeDevice:
 
     def stream(self, command):
         self.log.append(f"stream {command}")
-        return FakeStream(self.streams.pop(0) if self.streams else [])
+        return FakeStream(self.streams.pop(0) if self.streams else [], self.reasons.pop(0) if self.reasons else None)
 
     def shell(self, command, timeout=30):
         self.log.append(command)

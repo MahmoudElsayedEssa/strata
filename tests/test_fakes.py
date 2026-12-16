@@ -39,6 +39,26 @@ class FakeDeviceTest(unittest.TestCase):
         self.assertEqual(device.settings["system font_scale"], "2.0")
         self.assertEqual(device.log[-2:], ["settings get system font_scale", "settings put system font_scale 2.0"])
 
+    def test_fake_stream_behaves_like_the_real_one(self):
+        device = FakeDevice(streams=[["a", "b", "c"], ["x"], []], reasons=[None, "adb exited with code 1: error: closed", "adb exited with code 1"])
+        early = device.stream("logcat")
+        lines = early.lines()
+        self.assertEqual(next(lines), "a")
+        lines.close()
+        self.assertTrue(early.alive())
+        self.assertIsNone(early.reason())
+        self.assertEqual(list(early.lines()), ["b", "c"])
+        self.assertEqual(list(early.lines()), [])
+        self.assertFalse(early.alive())
+        failed = device.stream("logcat")
+        self.assertIsNone(failed.reason())
+        self.assertEqual(list(failed.lines()), ["x"])
+        self.assertEqual(failed.reason(), "adb exited with code 1: error: closed")
+        stopped = device.stream("logcat")
+        stopped.stop()
+        self.assertIsNone(stopped.reason())
+        self.assertEqual(list(stopped.lines()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

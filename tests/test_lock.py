@@ -297,9 +297,9 @@ class DeviceLockTest(unittest.TestCase):
         fake = FakeCtypes()
         self.assertTrue(windows_pid_alive(42, fake))
         self.assertEqual(fake.loaded, [("kernel32", True)])
-        self.assertIsNotNone(fake.kernel32.OpenProcess.restype)
-        self.assertTrue(fake.kernel32.OpenProcess.argtypes)
-        self.assertTrue(fake.kernel32.CloseHandle.argtypes)
+        self.assertEqual(fake.kernel32.OpenProcess.restype, "void*")
+        self.assertEqual(fake.kernel32.OpenProcess.argtypes, ["ulong", "int", "ulong"])
+        self.assertEqual(fake.kernel32.CloseHandle.argtypes, ["void*"])
         self.assertEqual(fake.error_reads, 1)
         calls = []
         with mock.patch.object(lock_module, "os", types.SimpleNamespace(name="nt")):
@@ -331,6 +331,34 @@ class DeviceLockTest(unittest.TestCase):
             with self.assertRaises(Refused) as caught:
                 lock.acquire()
         self.assertIn("try again", str(caught.exception).lower())
+
+    def test_a_fresh_lock_that_vanishes_during_takeover_is_refused_not_a_raw_error(self):
+        # The dead lock is gone when judged, a fresh holder appears for the link, then releases before we read it.
+        path = self.write_dead_lock()
+
+        def gone_when_judged(pid):
+            path.unlink()
+            return False
+
+        with mock.patch("strata.lock.os.link", side_effect=FileExistsError):
+            with self.assertRaises(Refused) as caught:
+                self.lock(run_id="run-2", is_alive=gone_when_judged).acquire()
+        self.assertIn("try again", str(caught.exception).lower())
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), [])
+
+    def test_the_same_holds_where_hard_links_are_not_supported(self):
+        path = self.write_dead_lock()
+
+        def gone_when_judged(pid):
+            path.unlink()
+            return False
+
+        with mock.patch("strata.lock.os.link", side_effect=OSError("no links here")):
+            with mock.patch.object(DeviceLock, "_create_in_place", return_value=False):
+                with self.assertRaises(Refused) as caught:
+                    self.lock(run_id="run-2", is_alive=gone_when_judged).acquire()
+        self.assertIn("try again", str(caught.exception).lower())
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), [])
 
     def test_default_alive_check_knows_this_process_and_a_gone_one(self):
         self.lock(run_id="run-1", is_alive=None).acquire()
