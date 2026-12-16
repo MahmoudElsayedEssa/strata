@@ -4,6 +4,7 @@ The page is built from `results.json` alone, holds its own CSS, loads nothing, a
 (FR-S13) leaves out captures, UI dumps and raw log lines.
 """
 
+import copy
 import html
 import json
 import os
@@ -14,11 +15,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 from strata import redact
-from strata.measure import COMPARE_NOTE
 from strata.errors import Refused
+from strata.measure import COMPARE_NOTE
 
 ACCOUNT_NOTE = "This report holds captures; each one shows a logged-in account."
-CAPTURE_NOTE = "Captures show a logged-in account."  # as results.json notes carry it; the shareable copy drops these two only
+# The line results.json notes carry; the shareable copy drops these two only. Step 7m's results writer must write exactly
+# CAPTURE_NOTE (or import it): any other wording stays in the shareable copy.
+CAPTURE_NOTE = "Captures show a logged-in account."
+HOST_LEFT_OUT = "a host not on the test list"
 SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps, raw log lines, the device serial and backend hosts. "
                   "It keeps redacted stacks, signatures, statistics and replay commands. "
                   "Redaction is best effort: stacks, signatures and notes may still hold personal data; "
@@ -72,6 +76,8 @@ a{color:var(--test)}
 
 def render(results, shareable=False):
     results = results if isinstance(results, dict) else {}
+    if shareable:
+        results = _without_private_names(results)
     body = [
         _header(results, shareable),
         _findings(results, shareable),
@@ -123,8 +129,46 @@ def _write_private(path, text):
         raise
 
 
-# Bidirectional controls would reorder the words around them: show them as text (Arabic itself is untouched, NFR-4).
-_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069]")
+# Bidirectional controls and direction marks would reorder the words around them: show them as text (Arabic letters are
+# untouched, NFR-4).
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+
+# Shareable copy (FR-S13): the device serial and backend hosts are left out of every text, best effort.
+_SERIAL_FORMS = re.compile(r"emulator-[0-9]+|[0-9]{1,3}(?:\.[0-9]{1,3}){3}:[0-9]+")
+_IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?(?![0-9])")
+_HOST_NAME = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+(?:com|net|org|io|dev|app|co|biz|info|eu|local|internal|lan|corp|home|test|example|localhost)"
+                        r"(?::[0-9]+)?(?![\w-])", re.IGNORECASE)
+_BACKEND_CHANGED = re.compile(r"(backend changed: ).*")
+SERIAL_LEFT_OUT = "[serial]"
+
+
+def _without_private_names(results):
+    """A copy of the results for the shareable page: the device serial and hosts replaced in the texts that can name them."""
+    copied = copy.deepcopy(results)
+    serial = _text(_dict(copied.get("device")).get("serial"))
+    serial = serial if len(serial) >= 4 else ""
+    copied = _scrub_serial(copied, serial)
+    for test in _dicts(copied.get("tests")):
+        if isinstance(test.get("reason"), str):
+            test["reason"] = _scrub_hosts(test["reason"])
+    return copied
+
+
+def _scrub_serial(value, serial):
+    if isinstance(value, str):
+        if serial:
+            value = value.replace(serial, SERIAL_LEFT_OUT)
+        return _SERIAL_FORMS.sub(SERIAL_LEFT_OUT, value)
+    if isinstance(value, list):
+        return [_scrub_serial(item, serial) for item in value]
+    if isinstance(value, dict):
+        return {key: _scrub_serial(item, serial) for key, item in value.items()}
+    return value
+
+
+def _scrub_hosts(reason):
+    reason = _BACKEND_CHANGED.sub(lambda match: match.group(1) + HOST_LEFT_OUT, reason)
+    return _HOST_NAME.sub(HOST_LEFT_OUT, _IPV4.sub(HOST_LEFT_OUT, reason))
 
 
 def _e(value):

@@ -326,9 +326,17 @@ class ReportTest(unittest.TestCase):
         words = text_of(report.render(small(device=device, tests=[one_test()])))
         self.assertRegex(words, r"Battery start 29\.0 .?C, end n/a")
 
+    def test_the_start_temperature_comes_from_the_first_test_that_has_one(self):
+        first = one_test(id="t1", metrics=full_metrics(context={"batteryTempStartC": None, "batteryTempEndC": None, "notes": {}}))
+        second = one_test(id="t2", n=2, metrics=full_metrics(context={"batteryTempStartC": 30.0, "batteryTempEndC": 35.0}))
+        third = one_test(id="t3", n=3, metrics=full_metrics(context={"batteryTempStartC": 31.0, "batteryTempEndC": 38.0}))
+        fourth = one_test(id="t4", n=4, metrics=full_metrics(context={"batteryTempStartC": 32.0, "batteryTempEndC": None, "notes": {}}))
+        words = text_of(report.render(small(tests=[first, second, third, fourth])))
+        self.assertRegex(words, r"Battery start 30\.0 .?C, end 38\.0 .?C")
+
     def test_the_compare_note_is_the_one_measure_owns(self):
         from strata import measure
-        self.assertEqual(report.COMPARE_NOTE, measure.COMPARE_NOTE)
+        self.assertIs(report.COMPARE_NOTE, measure.COMPARE_NOTE)
         self.assertIn(escaped(measure.COMPARE_NOTE), report.render(small()))
 
     def test_the_shareable_copy_says_redaction_is_best_effort_and_drops_serial_and_hosts(self):
@@ -344,6 +352,38 @@ class ReportTest(unittest.TestCase):
         private_copy = report.render(results)
         for kept in ("emulator-5554", "stg.example.com", "10.1.2.3"):
             self.assertIn(kept, private_copy)
+
+    def test_a_backend_host_in_a_test_reason_is_left_out_of_the_shareable_copy(self):
+        tests = [one_test(state="aborted", reason="backend changed: 10.1.2.3"),
+                 one_test(id="t2", n=2, state="aborted", reason="backend changed: api.shop.example.com"),
+                 one_test(id="t3", n=3, state="error", reason="could not reach stg.internal and 192.168.0.7 in time"),
+                 one_test(id="t4", n=4, state="error", reason="Crash in MainActivity.kt line 4")]
+        results = small(tests=tests)
+        private = report.render(results)
+        for shown in ("backend changed: 10.1.2.3", "backend changed: api.shop.example.com", "stg.internal", "192.168.0.7"):
+            self.assertIn(shown, private)
+        shareable = report.render(results, shareable=True)
+        for hidden in ("10.1.2.3", "api.shop.example.com", "stg.internal", "192.168.0.7"):
+            self.assertNotIn(hidden, shareable)
+        words = text_of(shareable)
+        self.assertIn("backend changed: a host not on the test list", words)
+        self.assertIn("Crash in MainActivity.kt line 4", words)
+
+    def test_the_device_serial_is_left_out_of_the_shareable_copy_wherever_it_is_named(self):
+        results = fixture("20261216-0942")
+        serial = results["device"]["serial"]
+        self.assertIn(serial, report.render(results))
+        results["tests"][0]["reason"] = "gone: %s" % serial
+        results["notes"].append("Serial %s was used." % serial)
+        results["stratErrors"] = [{"test": "t1", "detail": "adb -s %s failed" % serial}]
+        results["findings"] = [finding(signature="crash on %s" % serial)]
+        shareable = report.render(results, shareable=True)
+        self.assertNotIn(serial, shareable)
+        self.assertIn("Device disconnected", text_of(shareable))
+        plain = small(reason="lost emulator-5554 and 192.168.1.5:5555", device={"model": "Pixel 8"})
+        page = report.render(plain, shareable=True)
+        self.assertNotIn("emulator-5554", page)
+        self.assertNotIn("192.168.1.5:5555", page)
 
     def test_a_long_stack_is_cut_at_200_lines(self):
         lines = ["at com.example.A.f%d(A.kt:%d)" % (n, n) for n in range(1000)]
@@ -406,11 +446,15 @@ class ReportTest(unittest.TestCase):
 
     def test_bidi_controls_are_shown_not_applied_and_arabic_is_kept(self):
         arabic = "تعذر تحميل الاستهلاك"
-        page = report.render(small(reason="a\u202eb\u2066c\u2069d " + arabic))
-        for code in ("\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"):
+        page = report.render(small(reason="a\u202eb\u2066c\u2069d\u200e\u200f\u061c " + arabic))
+        for code in ("\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069",
+                     "\u200e", "\u200f", "\u061c"):
             self.assertNotIn(code, page)
-        self.assertIn("a\\u202eb\\u2066c\\u2069d", page)
+        self.assertIn("a\\u202eb\\u2066c\\u2069d\\u200e\\u200f\\u061c", page)
         self.assertIn(arabic, page)
+        only_arabic = report.render(small(reason=arabic))
+        self.assertIn(arabic, only_arabic)
+        self.assertNotIn("\\u0", only_arabic)
 
     def test_a_test_capture_sits_inline_in_the_details_list(self):
         page = report.render(small(tests=[one_test(state="aborted", capture={"state": "kept", "file": "evidence/aborted.png"})]))
