@@ -71,6 +71,19 @@ class ManifestTest(Case):
         self.assertEqual(data["backend"], {"class": "unknown", "evidence": []})
         self.assertIsNone(data["ended"])
 
+    def test_set_start_changes_the_start_and_writes(self):
+        manifest = self.make(start={"cold": True, "snapshot": None, "loggedIn": None,
+                                    "screen": {"id": "home", "confirmed": None}})
+        self.assertTrue(manifest.set_start(loggedIn=True, screen={"confirmed": "confirmed"}))
+        data = read_manifest(self.path)  # on disk at once
+        self.assertEqual(data["start"], {"cold": True, "snapshot": None, "loggedIn": True,
+                                         "screen": {"id": "home", "confirmed": "confirmed"}})
+        manifest.set_start(snapshot="logged-in")
+        self.assertEqual(read_manifest(self.path)["start"]["snapshot"], "logged-in")
+        self.assertEqual(manifest.to_dict()["start"]["screen"]["id"], "home")
+        with self.assertRaises(ValueError):  # a key the manifest does not have is a mistake, not a silent loss
+            manifest.set_start(colour="red")
+
     def test_manifest_keeps_the_full_recipe_not_its_name(self):
         recipe = json.loads(json.dumps(RECIPE))
         manifest = self.make(recipe=recipe)

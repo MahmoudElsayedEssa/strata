@@ -42,6 +42,17 @@ class RunLogTest(unittest.TestCase):
         lines = (self.folder / "events.ndjson").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(x)["type"] for x in lines], ["recovery", "test-ended"])
 
+    def test_emit_returns_the_record_it_wrote(self):
+        log = RunLog(self.folder, self.clock)
+        self.addCleanup(log.close)
+        self.clock.now = 101.25
+        record = log.emit("burst", test="t1", burst=1, t=999)
+        line = json.loads((self.folder / "events.ndjson").read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(record, line)
+        self.assertEqual(record, {"t": 1.25, "type": "burst", "test": "t1", "burst": 1})
+        record["burst"] = 7  # the caller's copy is its own: the log's line was already written
+        self.assertEqual(line["burst"], 1)
+
     def test_a_field_named_t_or_type_cannot_overwrite_the_time_and_type(self):
         log = RunLog(self.folder, self.clock)
         self.addCleanup(log.close)

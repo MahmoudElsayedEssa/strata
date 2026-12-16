@@ -61,6 +61,17 @@ class Manifest:
     def to_dict(self):
         return copy.deepcopy(self._data)
 
+    def set_start(self, **fields):
+        """Change `start` keys (`cold`, `snapshot`, `loggedIn`; `screen` is merged) and write; True when it is on disk."""
+        unknown = sorted(set(fields) - {"cold", "snapshot", "loggedIn", "screen"})
+        if unknown:
+            raise ValueError("start has no key %s" % ", ".join(unknown))
+        start = dict(self._data["start"])
+        for key, value in fields.items():
+            start[key] = {**start["screen"], **(value or {})} if key == "screen" else value
+        self._data["start"] = _start(start)
+        return self.write()
+
     def add_burst(self, n, seed, events_file, injected):
         self._data["bursts"].append({"n": n, "seed": _json_safe(seed), "eventsFile": events_file, "injected": injected})
         return self.write()
