@@ -84,12 +84,12 @@ def cost(model, usage):
 
 def step_in(text):
     """The step branch named in text, or ''. 'git diff base...task--s1' gives 'task--s1'. A step worktree
-    folder ('../proj-t-1-x--s2') gives its branch ('t-1/x--s2'), so a step is counted once, not per spelling."""
+    folder ('../proj-t-1-x--s2') gives its branch ('t-1/x--s2'), so a step is counted once, not per spelling.
+    A brief that names one folder '.claude/worktrees/s7m2' and 'task T-001' gives 'T-001--s7m2'."""
     match = STEP.search(text)
     if not match:
-        # The lead's own briefs name the worktree folder and the task: ".claude/worktrees/s7m2 ... task T-001".
-        folder, task = re.search(r"worktrees/s(\d+\w*)", text), re.search(r"\bT-\d+\b", text)
-        return f"{task.group(0)}--s{folder.group(1)}" if folder and task else ""
+        folders, tasks = set(re.findall(r"worktrees/s(\d+\w*)", text)), set(re.findall(r"\btask (T-\d+)\b", text))
+        return f"{tasks.pop()}--s{folders.pop()}" if len(folders) == 1 and len(tasks) == 1 else ""
     step = match.group(0).split("..")[-1].lstrip(".").removeprefix("origin/")
     folder = re.fullmatch(r"(?:.*/)?[^/]+?-(t-\d+)-(.+)", step, re.IGNORECASE)
     return f"{folder.group(1)}/{folder.group(2)}" if folder else step
@@ -129,6 +129,7 @@ def check():
     assert step_in("cd ../my-app-t-1-x--s2 && ls") == "t-1/x--s2" and step_in("t-1/x--s2") == "t-1/x--s2"
     assert step_in("Verify step 7m-2 of task T-001 in /repo/.claude/worktrees/s7m2: run the gate") == "T-001--s7m2"
     assert step_in("nine steps of task T-001, each in .claude/worktrees/s<step>") == ""
+    assert step_in("task T-001: worktrees/s7a and worktrees/s7b") == "" and step_in("see T-002; worktrees/s7a") == ""
     assert step_in("no step here") == "" and STEP.fullmatch("t-1/x--s10") and not STEP.fullmatch("main")
     usage = {"input_tokens": 1e6, "output_tokens": 1e6, "cache_read_input_tokens": 1e6,
              "cache_creation_input_tokens": 2e6, "cache_creation": {"ephemeral_1h_input_tokens": 1e6}}
