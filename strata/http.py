@@ -17,16 +17,35 @@ LOOP_COUNT = 8
 LOOP_SECONDS = 10
 SLOWEST = 5
 MAX_PENDING = 200
+MAX_ENDPOINTS = 200
+OTHER = "other"
 LATENCY_NOTE = "latency not available: the app's response lines carry no duration"
 
 _SCHEME_HOST = re.compile(r"^[A-Za-z][\w+.-]*://(?:[^/?#@]*@)?(?P<host>[^/:?#]*)(?::\d+)?")
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _LONG_HEX = re.compile(r"^(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}$")
+_PHONE = re.compile(r"^\+[0-9]+$")
+_JWT = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+_TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,}$")
 
 
 def _host(url):
     found = _SCHEME_HOST.match(url or "")
     return found.group("host") if found else ""
+
+
+def _is_id(part):
+    """A path segment that is a number, UUID, long hex, e-mail, phone number, JWT or long token."""
+    if part.isdigit() or _UUID.match(part) or _LONG_HEX.match(part):
+        return True
+    if "@" in part or "%40" in part.lower() or _PHONE.match(part):
+        return True
+    if _JWT.match(part) and len(part) >= 20:
+        return True
+    # A long token mixes letters with digits; a long word with one version digit (`...CardsV2`) is a name.
+    digits = re.findall(r"[0-9]+", part)
+    return bool(_TOKEN.match(part) and re.search(r"[A-Za-z]", part)
+                and (len(digits) >= 2 or sum(map(len, digits)) >= 4))
 
 
 def _path_and_query(url):
@@ -35,7 +54,8 @@ def _path_and_query(url):
     path, _, query = text.partition("?")
     parts = []
     for part in path.split("/"):
-        if part.isdigit() or _UUID.match(part) or _LONG_HEX.match(part):
+        part = part.split(";", 1)[0]  # matrix parameters (`;jsessionid=...`) can hold a session
+        if _is_id(part):
             part = "{id}"
         parts.append(part)
     path = "/".join(parts) or "/"
@@ -50,7 +70,7 @@ def _path_and_query(url):
 
 
 def endpoint(method, path):
-    """`METHOD /path` with numbers, long hex and UUIDs as `{id}` and the query reduced to its names.
+    """`METHOD /path` with ids, e-mails, phone numbers and tokens as `{id}`, no matrix parameters, the query reduced to its names.
 
     `path` may also be a whole address; the host is dropped."""
     return "%s %s" % ((method or "?").upper(), _path_and_query(path))
@@ -80,6 +100,8 @@ class HttpTracker:
         self._stats = {}
         self._durations = {}
         self._requests = self._errors = self._loops = 0
+        self._tracked = set()  # endpoints with their own entry (at most MAX_ENDPOINTS)
+        self._overflow = False
 
     def feed(self, line) -> List[Detection]:
         parsed = detectors.parse_line(line)
@@ -103,8 +125,18 @@ class HttpTracker:
             return False
         return self._end is None or detectors.elapsed(self._end, now) <= 0
 
+    def _slot(self, name):
+        """The name figures are kept under: the endpoint itself, or `other` once MAX_ENDPOINTS are tracked."""
+        if name in self._tracked:
+            return name
+        if len(self._tracked) < MAX_ENDPOINTS:
+            self._tracked.add(name)
+            return name
+        self._overflow = True
+        return OTHER
+
     def _entry(self, name):
-        return self._stats.setdefault(name, {"requests": 0, "errors": 0, "loops": 0})
+        return self._stats.setdefault(self._slot(name), {"requests": 0, "errors": 0, "loops": 0})
 
     def _on_request(self, line, groups):
         method = (groups.get("method") or "?").upper()
@@ -117,6 +149,8 @@ class HttpTracker:
         return self._loop_check(line, name)
 
     def _loop_check(self, line, name):
+        if self._slot(name) != name:
+            return []  # past the endpoint cap: not watched for loops
         window = self._windows.setdefault(name, deque())
         now = detectors.seconds(line.time)
         window.append((now, line.time))
@@ -133,6 +167,12 @@ class HttpTracker:
         span = detectors.elapsed(window[0][0], now)
         detail = "%d requests in %.1f s (more than %d in %d s)" % (len(window), span, self.loop_count, self.loop_seconds)
         return [Detection("http-loop", name, name, [detail], window[0][1], line.pid, detail)]
+
+    def _guess(self, url):
+        """`? /path` for a response with no request, unless exactly one known endpoint has that path."""
+        key = _path_and_query(url)
+        same = [name for name in self._tracked if name.split(" ", 1)[1] == key]
+        return same[0] if len(same) == 1 else "? " + key
 
     def _take(self, tid, key=None):
         """The unanswered request this line belongs to: same thread first, then (for an address) any thread."""
@@ -153,10 +193,18 @@ class HttpTracker:
             return []
         url = groups.get("url") or ""
         pending = self._take(line.tid, _path_and_query(url))
-        name = pending["name"] if pending else endpoint("?", url)
+        name = pending["name"] if pending else self._guess(url)
         ms = groups.get("ms")
-        if ms is not None and str(ms).isdigit():
-            self._durations.setdefault(name, []).append(int(ms))
+        try:
+            duration = int(ms)
+        except (TypeError, ValueError):
+            duration = None
+        if duration is not None and duration < 0:
+            duration = None
+        if duration is None:
+            ms = None  # no usable duration: not a number, so not in the figures or the text
+        else:
+            self._durations.setdefault(self._slot(name), []).append(duration)
         if status < 400:
             return []
         self._errors += 1
@@ -169,12 +217,11 @@ class HttpTracker:
     def _on_failed(self, line, error):
         pending = self._take(line.tid)
         self._errors += 1
+        detail = "request failed: " + error
         if not pending:
-            detail = "request failed: " + error
             return [Detection("http-error", "unknown failed", "", [detail], line.time, line.pid, detail)]
         name = pending["name"]
         self._entry(name)["errors"] += 1
-        detail = "request failed: " + error
         return [Detection("http-error", name + " failed", name, ["%s -> failed: %s" % (name, error)],
                           line.time, line.pid, detail)]
 
@@ -193,4 +240,6 @@ class HttpTracker:
             "slowest": slowest,
             "latencyNote": None if every else LATENCY_NOTE,
             "endpoints": {name: dict(values) for name, values in self._stats.items()},
+            "endpointsNote": ("more than %d endpoints: the rest are counted under '%s' and not checked for loops"
+                              % (MAX_ENDPOINTS, OTHER)) if self._overflow else None,
         }

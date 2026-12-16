@@ -205,6 +205,75 @@ class HttpTest(unittest.TestCase):
         self.assertNotIn("SECRETVALUE", text)
         self.assertEqual(found[0].signature, "GET /v1/a?code 500")
 
+    def test_personal_data_and_tokens_in_path_segments_are_not_kept(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVPmB92K27uhbUJU1p1r"
+        cases = [
+            ("/v1/users/john.doe@example.com/profile", "john.doe", "GET /v1/users/{id}/profile"),
+            ("/u/john%40example.com", "john", "GET /u/{id}"),
+            ("/u/JOHN%40EXAMPLE.COM", "JOHN", "GET /u/{id}"),
+            ("/msisdn/+201012345678/bill", "201012345678", "GET /msisdn/{id}/bill"),
+            ("/v1/a;jsessionid=ABCDEF0123456789XYZ", "ABCDEF0123456789XYZ", "GET /v1/a"),
+            ("/v1/a;jsessionid=ABCDEF0123456789XYZ/list", "ABCDEF0123456789XYZ", "GET /v1/a/list"),
+            ("/reset/" + jwt, "eyJ", "GET /reset/{id}"),
+            ("/session/Zx81QwErTy93LkJhGf52", "Zx81QwErTy93LkJhGf52", "GET /session/{id}"),
+        ]
+        for path, secret, expected in cases:
+            with self.subTest(path=path):
+                tracker = HttpTracker(PATTERNS)
+                tracker.feed(request("12-16 10:00:01.000", "GET", path))
+                found = tracker.feed(response("12-16 10:00:01.100", 500, path, 50))
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0].signature, expected + " 500")
+                text = " ".join(found[0].stack + [found[0].detail, found[0].frame, found[0].signature])
+                text += " " + " ".join(tracker.stats()["endpoints"]) + " " + str(tracker.stats()["slowest"])
+                self.assertNotIn(secret, text)
+        self.assertEqual(endpoint("GET", "/a/me@example.com"), "GET /a/{id}")
+        self.assertEqual(endpoint("GET", "/v1.2.3/items"), "GET /v1.2.3/items")
+
+    def test_many_distinct_endpoints_are_counted_under_other(self):
+        lines = []
+        for i in range(500):
+            lines.append(request("12-16 10:%02d:%02d.000" % (i // 60, i % 60), "GET", "/search/q%dx" % i))
+            lines.append(response("12-16 10:%02d:%02d.100" % (i // 60, i % 60), 500 if i % 2 else 200, "/search/q%dx" % i, 10))
+        found, tracker = run(lines)
+        stats = tracker.stats()
+        self.assertEqual(stats["requests"], 500)
+        self.assertEqual(stats["errors"], 250)
+        self.assertLessEqual(len(stats["endpoints"]), 201)
+        self.assertEqual(stats["endpoints"]["other"]["requests"], 300)
+        self.assertEqual(sum(v["requests"] for v in stats["endpoints"].values()), 500)
+        self.assertLessEqual(len(tracker._windows), 201)
+        self.assertLessEqual(len(tracker._durations), 201)
+        self.assertEqual(stats["timed"], 500)
+        self.assertIn("other", stats["endpointsNote"])
+        self.assertIsNone(HttpTracker(PATTERNS).stats()["endpointsNote"])
+
+    def test_a_duration_that_is_not_an_ascii_number_does_not_raise(self):
+        patterns = dict(PATTERNS, response=r"^<-- (?P<status>\d{3}) (?P<url>\S+) (?P<ms>\S+)$")
+        tracker = HttpTracker(patterns)
+        for index, ms in enumerate(["\u00b2", "abc", "-5", "12"]):
+            tracker.feed(request("12-16 10:00:0%d.000" % index, "GET", "/v1/a"))
+            found = tracker.feed(line("12-16 10:00:0%d.100" % index, "<-- 500 %s/v1/a %s" % (HOST, ms)))
+            self.assertEqual(len(found), 1)
+        stats = tracker.stats()
+        self.assertEqual(stats["timed"], 1)
+        self.assertEqual(stats["errors"], 4)
+        self.assertEqual(stats["latencyP50Ms"], 12)
+
+    def test_a_response_without_a_request_uses_the_one_entry_with_that_path(self):
+        lines = [request("12-16 10:00:01.000", "GET", "/v1/a"), response("12-16 10:00:01.100", 200, "/v1/a"),
+                 response("12-16 10:00:02.000", 500, "/v1/a")]
+        found, tracker = run(lines)
+        self.assertEqual(found[0].signature, "GET /v1/a 500")
+        self.assertEqual(list(tracker.stats()["endpoints"]), ["GET /v1/a"])
+        self.assertEqual(tracker.stats()["endpoints"]["GET /v1/a"], {"requests": 1, "errors": 1, "loops": 0})
+        # two entries with that path (two methods): the method stays unknown
+        lines = [request("12-16 10:00:01.000", "GET", "/v1/a"), response("12-16 10:00:01.100", 200, "/v1/a"),
+                 request("12-16 10:00:01.500", "POST", "/v1/a", tid=2), response("12-16 10:00:01.600", 200, "/v1/a", tid=2),
+                 response("12-16 10:00:02.000", 500, "/v1/a", tid=3)]
+        found, tracker = run(lines)
+        self.assertEqual(found[0].signature, "? /v1/a 500")
+
 
 if __name__ == "__main__":
     unittest.main()
