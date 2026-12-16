@@ -221,9 +221,12 @@ Step 3: write its contract tests, see them fail, then build device and app facts
 
 - 2026-12-16 First commit on `main` at the owner's yes (dc05808). Gate: GREEN, 0 secret-looking strings, tests ok. Receipt: `build/agent-receipt.md` @ dc05808.
 
+- 2026-12-16 Step 3c (builder, Sonnet 5.5): 14 tests in `tests/test_redact.py` (8) and `tests/test_captures.py` (6) written first; seen failing with ImportError (no `strata.redact` / `strata.captures`). Built `strata/redact.py` (`keep_line`, `reduce_http` returning a dict with method, host, path, status, ms, `format_http`, `evidence_line`, `redact`, `redaction_note`, `DEFAULT_HTTP_PATTERNS`) and `strata/captures.py` (`CapturePolicy.keep/may_take/evidence_text/report_note`, `notes_before_run`, `make_private_folder`, `WITHHELD`). One test failed on first run (a short activity name `.pay.CardActivity` did not match a listed full class); fixed by expanding `pkg/.Cls` to the full class name. `python3 -m unittest tests.test_redact tests.test_captures`: 14 ok. Gate not run (verifier's).
+
 ## Handoff (READ FIRST if resuming)
 - Current Step: product owner confirms the Intent and the choices in `docs/spec.md` section 11.
 - What's done: spec closed (draft 5); design done; device round 1 done; step 2 code and 19 tests green.
 - What's unfinished (exact): steps 3 (device, app, backend class, safety rules), 4 (screens), 5, 6, 7.
 - What was tried and failed: nothing yet.
 - Next command: `python3 -m unittest discover -s tests -t .`
+- Step 3c (branch T-001--s3c): done, 14 tests green. API for later steps: `redact.evidence_line(line, app_pids, package, patterns, extra_patterns)` returns the storable text or None; `redact.DEFAULT_HTTP_PATTERNS` is the default for profile key `http_patterns`; `CapturePolicy(no_capture_screens, captures_off)`. Only reads text, never touches the device.
