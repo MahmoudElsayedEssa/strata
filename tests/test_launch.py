@@ -14,7 +14,7 @@ from strata import control, engine, launch, lock, replay, runfolder, runner
 from strata.detectors import Detection
 from strata.errors import Refused
 from strata.lock import DeviceLock
-from tests.test_prepare import APP_PID, FakeRun, log_line, request
+from tests.test_prepare import APP_PID, PACKAGE, FakeRun, log_line, request
 from tests.test_runner import EMULATOR_SERIAL, FORCE_STOP, PRODUCTION, STAGING, RunCase
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "replay"
@@ -137,6 +137,47 @@ class DetachTest(LaunchCase):
         self.assertEqual(self.popen.calls, [])
         self.assertEqual((self.locks / ("%s.lock" % EMULATOR_SERIAL)).read_text(encoding="utf-8"), before)
 
+    def test_a_live_lock_without_a_run_id_is_named_neutrally(self):
+        path = self.locks / ("%s.lock" % EMULATOR_SERIAL)
+        path.parent.mkdir(parents=True)
+        for name, record in (("no run id", {"pid": 99}), ("a number", {"run_id": 5, "pid": 99}),
+                             ("control characters", {"run_id": "run-x\x1b[31m\n", "pid": 99}), ("empty", {"run_id": "", "pid": 99})):
+            with self.subTest(name):
+                path.write_text(json.dumps(record), encoding="utf-8")
+                self.err.clear()
+                outcome = self.started(env=dict(alive=lambda pid: True))
+                self.assertEqual(outcome.exit_code, 2)
+                (line,) = self.err
+                self.assertNotIn("None", line)
+                self.assertNotIn("\x1b", line)
+                self.assertTrue(line.startswith("strata: A run is using device %s;" % EMULATOR_SERIAL), line)
+                self.assertEqual(self.popen.calls, [])
+
+    def test_a_request_that_cannot_be_written_leaves_a_refused_folder(self):
+        real = runfolder.write_json
+
+        def write_json(path, data, *args, **kwargs):
+            if Path(path).name == runfolder.REQUEST:
+                raise OSError("disk full")
+            return real(path, data, *args, **kwargs)
+
+        with mock.patch.object(runfolder, "write_json", side_effect=write_json):
+            outcome = self.started()
+        self.assertEqual(outcome.exit_code, 2)
+        self.assertEqual(self.popen.calls, [])
+        self.assertIn("disk full", self.err[0])
+        (folder,) = self.run_folders()
+        data = self.results_in(folder)  # never `starting` for ever
+        self.assertEqual((data["status"], data["exitCode"]), ("refused", 2))
+        self.assertEqual(control.status(self.runs, data["runId"])["status"], "refused")
+
+    def test_a_request_and_its_refusal_that_both_cannot_be_written_leave_no_folder(self):
+        with mock.patch.object(runfolder, "write_json", side_effect=OSError("disk full")):
+            outcome = self.started()
+        self.assertEqual(outcome.exit_code, 2)
+        self.assertEqual(self.run_folders(), [])  # the empty folder is removed
+        self.assertEqual(self.popen.calls, [])
+
     def test_a_dead_or_unreadable_lock_does_not_stop_detach(self):
         path = self.locks / ("%s.lock" % EMULATOR_SERIAL)
         path.parent.mkdir(parents=True)
@@ -172,8 +213,9 @@ class DetachTest(LaunchCase):
         self.assertEqual(request["tests"], json.loads(json.dumps(drawn)))
         child_options, tests = runner.options_from_request(request)
         self.assertEqual(tests, json.loads(json.dumps(drawn)))
-        self.assertEqual(child_options, dataclasses.replace(
-            options, detach=False, dry_run=False, from_request=str(outcome.folder.resolve())))
+        self.assertEqual(child_options, dataclasses.replace(  # the parent's device and app are pinned (R2)
+            options, detach=False, dry_run=False, from_request=str(outcome.folder.resolve()),
+            device=EMULATOR_SERIAL, package=PACKAGE))
 
     def test_a_plan_detached_without_the_flag_keeps_its_time_limit_and_name(self):
         for name, changes, minutes in (("the plan's own limit", {}, 30), ("the flag wins", {"max_minutes": 3}, 3)):
@@ -347,7 +389,7 @@ class ReplayCase(LaunchCase):
     def new_runs(self):
         return [path for path in self.run_folders() if path != self.original]
 
-    def replay_test(self, came_back=True, logged_in=True, seen=None):
+    def replay_test(self, came_back=True, logged_in=True, seen=None, ran=True):
         """A `run_test` that writes the manifest like the real one and, when asked, finds the recorded crash again."""
         def run_test(session, test):
             if seen is not None:
@@ -365,6 +407,12 @@ class ReplayCase(LaunchCase):
                 finding = session.hooks.parts[0].findings.add(found, test["id"], 1, 3)
                 state = "found"
             result = engine.blank_result(test, state, None)
+            if ran:
+                result["bursts"] = [{"n": 1, "seed": test["seed"], "events": 1}]
+                result["events"]["sent"] = 1
+            else:
+                state = result["state"] = "aborted"
+                result["reason"], result["signal"] = "logged out", "logged-out"
             if came_back:
                 result["findingIds"] = [finding["id"]]
             session.runlog.emit("test-ended", test=test["id"], state=state, reason=None)
@@ -522,11 +570,169 @@ class ReplayTest(ReplayCase):
         def run_test(session, test):  # a test that wrote no manifest
             return self.replay_test(True)(session, test)
 
-        with mock.patch("strata.launch.manifest.read_manifest", side_effect=Refused("the manifest is broken")):
+        real = launch.manifest.read_manifest
+
+        def read_manifest(path):  # the recorded run's manifest reads as before; the new run's is broken
+            if outcome.folder.name in str(path):
+                raise Refused("the manifest is broken")
+            return real(path)
+
+        with mock.patch("strata.launch.manifest.read_manifest", side_effect=read_manifest):
             done = launch.child(outcome.folder, self.env(run_test=run_test))
         self.assertEqual(done.exit_code, 1)  # the exit code stays the run's
         self.assertEqual(self.original_finding()["replay"]["reproduced"], {"times": 0, "of": 0})
         self.assertIn("strata: the manifest is broken\n", self.err)
+
+
+class ChildReplayTest(ReplayCase):
+    """A detached child sends only what its parent could have sent: a hand-edited request never widens a replay."""
+
+    def request_folder(self, options, tests):
+        run_id, folder = runfolder.new_run(self.runs, datetime.datetime(2026, 12, 16, 10, 0, 0))
+        options = dataclasses.replace(options, from_request=str(folder))
+        runfolder.write_json(folder / runfolder.REQUEST, runner.options_to_request(options, tests))
+        return run_id, folder
+
+    def built(self, target="t1"):
+        found = replay.load(str(self.runs), target, RUN_ID)
+        catalogue = runner.profile_for(self.replay_options())[1]
+        return replay.build_test(found, catalogue, False)
+
+    def assert_refused_before_the_device(self, folder, run_id, before):
+        done = launch.child(folder, self.env(run_test=self.replay_test(False)))
+        self.assertEqual(done.exit_code, 2)
+        data = self.results_in(folder)
+        self.assertEqual((data["status"], data["exitCode"], data["runId"]), ("refused", 2, run_id))
+        self.assertEqual(self.fake_run.calls, [])
+        self.assertEqual(self.device.log, [])
+        self.assertFalse([c for c in self.device.log if "monkey" in c])
+        self.assertEqual((self.original / runfolder.RESULTS).read_bytes(), before)
+        self.assertEqual(len(self.err), 1)
+        self.assertTrue(self.err[0].startswith("strata: "))
+        self.assertEqual(control.status(self.runs, run_id)["status"], "refused")
+        return data
+
+    def test_a_request_that_swaps_in_an_events_file_with_taps_is_refused_before_the_device(self):
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]  # a production backend, acknowledged
+        before = (self.original / runfolder.RESULTS).read_bytes()
+        outside = self.tmp / "taps.mks"
+        outside.write_text((self.original / "tests" / "t1" / "bursts" / "b001.mks").read_text(encoding="utf-8"),
+                           encoding="utf-8")
+
+        def no_tap(test):
+            test["recipe"].update(noTap=True, mix={"scroll": 80, "back": 20})
+
+        def other_file(test):
+            test["replay"]["bursts"][0]["eventsFile"] = str(outside)
+
+        def other_folder(test):
+            test["replay"]["folder"] = str(self.tmp)
+
+        def more_stressors(test):
+            test["replay"]["stressors"].append({"burst": 1, "name": "rotation", "values": {"rotation": 90}})
+
+        def another_screen(test):
+            test["screen"] = dict(test["screen"], id="MyUsage")
+
+        for name, change in (("noTap with the file's Taps", lambda test: (no_tap(test), other_file(test))),
+                             ("another events file", other_file), ("another test folder", other_folder),
+                             ("a stressor that was not recorded", more_stressors), ("another screen", another_screen)):
+            with self.subTest(name):
+                self.err.clear()
+                self.device.log.clear()
+                test = json.loads(json.dumps(self.built()))
+                change(test)
+                run_id, folder = self.request_folder(self.replay_options("t1", allow_production_backend=True), [test])
+                self.assert_refused_before_the_device(folder, run_id, before)
+
+    def test_a_request_whose_test_is_not_the_replays_is_refused(self):
+        before = (self.original / runfolder.RESULTS).read_bytes()
+        _, _, _, plain = runner.tests_for(self.run_options(), self.env())
+        for name, tests in (("a plain test under a replay", plain), ("two tests", [self.built(), self.built()]),
+                            ("no test", [])):
+            with self.subTest(name):
+                self.err.clear()
+                run_id, folder = self.request_folder(self.replay_options("t1"), tests)
+                self.assert_refused_before_the_device(folder, run_id, before)
+
+    def test_a_test_with_recorded_input_is_refused_when_the_request_is_not_a_replay(self):
+        before = (self.original / runfolder.RESULTS).read_bytes()
+        for name, key in (("replay block", "replay"), ("replayOf", "replayOf")):
+            with self.subTest(name):
+                self.err.clear()
+                test = json.loads(json.dumps(self.built()))
+                run_id, folder = self.request_folder(self.run_options(), [test])
+                data = self.assert_refused_before_the_device(folder, run_id, before)
+                self.assertIn("replay", data["reason"])
+                test.pop("replay")
+                test.pop("replayOf")
+                test[key] = {"run": RUN_ID} if key == "replayOf" else {"bursts": []}
+                self.err.clear()
+                run_id, folder = self.request_folder(self.run_options(), [test])
+                self.assert_refused_before_the_device(folder, run_id, before)
+
+    def test_a_recording_that_breaks_the_rules_is_refused_in_the_child_too(self):
+        before = (self.original / runfolder.RESULTS).read_bytes()
+        test = json.loads(json.dumps(self.built()))
+        path = self.original / "tests" / "t1" / "manifest.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["recipe"].update(noTap=True, mix={"scroll": 80, "back": 20})  # its files hold Taps
+        path.write_text(json.dumps(data), encoding="utf-8")
+        run_id, folder = self.request_folder(self.replay_options("t1", allow_production_backend=True), [test])
+        self.assert_refused_before_the_device(folder, run_id, before)
+
+    def test_the_child_runs_the_replays_own_test(self):
+        seen = []
+        test = self.built()
+        run_id, folder = self.request_folder(self.replay_options("t1"), [json.loads(json.dumps(test))])
+        done = launch.child(folder, self.env(run_test=self.replay_test(False, seen=seen)))
+        self.assertEqual(done.exit_code, 0)
+        self.assertEqual([json.loads(json.dumps(t)) for t in seen], [json.loads(json.dumps(test))])
+
+    def test_a_child_never_makes_a_dry_run_of_a_request(self):
+        outcome = self.started()
+        with mock.patch.object(runner, "run", return_value=runner.Outcome(0, outcome.run_id, outcome.folder)) as spy:
+            data = self.request_of(outcome.folder)
+            data["options"]["dry_run"] = True
+            runfolder.write_json(outcome.folder / runfolder.REQUEST, data)
+            launch.child(outcome.folder, self.env())
+        self.assertIs(spy.call_args.args[0].dry_run, False)
+
+
+class AfterReplayTest(ReplayCase):
+    """The answer is recorded only when the replay really sent its bursts (R4)."""
+
+    def finished(self, state="passed", bursts=True, exit_code=0):
+        folder = self.tmp / "finished"
+        folder.mkdir(exist_ok=True)
+        entry = {"id": "t1", "state": state, "bursts": [{"n": 1}] if bursts else []}
+        (folder / runfolder.RESULTS).write_text(json.dumps({"findings": [], "tests": [entry]}), encoding="utf-8")
+        return runner.Outcome(exit_code, "run-x", folder)
+
+    def test_a_replay_that_did_not_run_its_bursts_records_nothing_and_says_so(self):
+        before = (self.original / runfolder.RESULTS).read_bytes()
+        cases = (("stopped", self.finished(exit_code=3)), ("refused", self.finished(exit_code=2)),
+                 ("not run", self.finished("notrun")), ("blocked", self.finished("blocked")),
+                 ("error", self.finished("error")), ("no input sent", self.finished(bursts=False)))
+        for name, outcome in cases:
+            with self.subTest(name):
+                self.err.clear()
+                with mock.patch.object(runner, "run", return_value=outcome), \
+                        mock.patch.object(replay, "record", side_effect=AssertionError("recorded")):
+                    done = launch.replay(self.replay_options(), self.env())
+                self.assertEqual(done, outcome)  # the exit code stays the run's
+                self.assertEqual(len(self.err), 1)
+                self.assertTrue(self.err[0].startswith("strata: "), self.err)
+                self.assertIn("not recorded", self.err[0])
+                self.assertNotIn("Came back: yes\n", self.out)
+                self.assertEqual((self.original / runfolder.RESULTS).read_bytes(), before)
+
+    def test_a_replay_stopped_at_a_login_screen_records_nothing(self):
+        before = (self.original / runfolder.RESULTS).read_bytes()
+        done = launch.replay(self.replay_options(), self.env(run_test=self.replay_test(False, ran=False)))
+        self.assertNotEqual(done.exit_code, 0)
+        self.assertEqual((self.original / runfolder.RESULTS).read_bytes(), before)
+        self.assertTrue([line for line in self.err if "not recorded" in line])
 
 
 if __name__ == "__main__":
