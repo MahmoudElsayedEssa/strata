@@ -23,6 +23,8 @@ UNKNOWN_DEVICE = "unknown model"
 LOCK = "index.lock"
 LOCK_WAIT = 5.0  # seconds a run waits for another run to finish writing the index
 LOCK_STEP = 0.05
+STALE_AGE = 60.0  # seconds: a lock this old is stale whatever its text says (a write under it takes far less)
+BLANK_STALE_AGE = 2.0  # seconds: an empty or non-digit lock this old was left by an owner that died before its pid
 
 _RUN_ID = re.compile(r"run-([0-9]{8})-([0-9]{6})(?:-([0-9]+))?")
 
@@ -59,17 +61,22 @@ def events_to_hit(results, finding):
     """
     first = finding.get("first") or {}
     burst = first.get("burst")
-    if not _whole(burst):
+    if not _whole(burst) or burst < 1:  # bursts count from 1
         return None
     test = next((t for t in results.get("tests") or [] if t.get("id") == first.get("test")), None)
     if test is None:
         return None
-    bursts = {}
+    bursts, given = {}, {}
     for entry in test.get("bursts") or []:
         if not isinstance(entry, dict):
             return None
         number, events = entry.get("n"), entry.get("events")
-        if _whole(number) and _whole(events):
+        if not _whole(number):
+            continue
+        if number in given and given[number] != events:  # one burst, two counts: nothing can be trusted
+            return None
+        given[number] = events
+        if _whole(events):
             bursts[number] = events
     event = first.get("event")
     needed = range(1, burst) if event is not None else range(1, burst + 1)
@@ -128,7 +135,7 @@ def _check(index):
                 or not all(isinstance(r, str) for r in entry["runs"]):
             raise ValueError("not a Strata history")
     for series_list in index["trends"].values():
-        if not _dicts(series_list) or not all(_dicts(series.get("points", [])) for series in series_list):
+        if not _dicts(series_list) or not all(_dicts(series.get("points")) for series in series_list):
             raise ValueError("not a Strata history")
     return index
 
@@ -275,7 +282,12 @@ def _update_findings(registry, results):
 
 def _set_aside(root, run_id, error):
     path = Path(root) / INDEX
-    aside = Path(root) / ("index.unreadable-%s.json" % run_id)
+    name = run_id if isinstance(run_id, str) and _RUN_ID.fullmatch(run_id) else "unknown"
+    aside = Path(root) / ("index.unreadable-%s.json" % name)
+    number = 2
+    while aside.exists():  # an earlier unreadable index is never overwritten
+        aside = Path(root) / ("index.unreadable-%s-%d.json" % (name, number))
+        number += 1
     try:
         path.replace(aside)
     except OSError as problem:
@@ -288,9 +300,9 @@ class _IndexLock:
     """`<runs>/index.lock`, made exclusively and holding the pid of its owner. Never raises: when the lock cannot be
     taken within `wait` seconds (or cannot be made at all) the run goes on without it, and `note` says so."""
 
-    def __init__(self, root, clock, sleep, alive, wait):
+    def __init__(self, root, clock, sleep, alive, wait, now=time.time):
         self.path = Path(root) / LOCK
-        self.clock, self.sleep, self.alive, self.wait = clock, sleep, alive, wait
+        self.clock, self.sleep, self.alive, self.wait, self.now = clock, sleep, alive, wait, now
         self.held = False
         self.note = None
 
@@ -305,20 +317,34 @@ class _IndexLock:
         return True
 
     def _stale(self):
-        """True when the holder's process is gone (its lock is then removed)."""
+        """True when the lock is stale or gone, so the caller tries again (a stale lock is removed here).
+
+        Stale: older than STALE_AGE by file time whatever it says; empty or not a pid and older than BLANK_STALE_AGE;
+        or a pid whose process is gone. A fresh empty lock is its owner writing its pid right now.
+        """
         try:
+            before = self.path.stat()
             text = self.path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
             return False
-        if not text.isdigit() or self.alive(int(text)):
-            return False  # empty: the holder is writing its pid right now
+        age = self.now() - before.st_mtime
+        if age >= STALE_AGE:
+            pass
+        elif text.isdigit():
+            if self.alive(int(text)):
+                return False
+        elif age < BLANK_STALE_AGE:
+            return False
         try:
-            if self.path.read_text(encoding="utf-8").strip() == text:
+            again = self.path.stat()
+            if again.st_mtime_ns == before.st_mtime_ns and self.path.read_text(encoding="utf-8").strip() == text:
                 self.path.unlink()
             return True
         except FileNotFoundError:
             return True  # someone else removed it: try again
-        except OSError:
+        except (OSError, ValueError):
             return False
 
     def __enter__(self):
@@ -342,23 +368,25 @@ class _IndexLock:
     def __exit__(self, *exc):
         if self.held:
             try:
-                self.path.unlink()
-            except OSError:
+                if self.path.read_text(encoding="utf-8").strip() == str(os.getpid()):  # not one taken over from us
+                    self.path.unlink()
+            except (OSError, ValueError):
                 pass
 
 
-def update(root, results, clock=time.monotonic, sleep=time.sleep, alive=pidlock.pid_alive, wait=LOCK_WAIT):
+def update(root, results, clock=time.monotonic, sleep=time.sleep, alive=pidlock.pid_alive, wait=LOCK_WAIT,
+           now=time.time):
     """Add one run's `results` to `<root>/index.json`; returns `{finding id: history}` for this run's findings.
 
     The same run id written again replaces its entry. An index that is not a Strata history (bad JSON, bad shape) is
-    moved aside to `index.unreadable-<runId>.json`, a new one is started, and the return carries a sentence under
-    `"_note"`; an index that cannot be read at all (an OSError) is raised, never discarded. The read-modify-write is
+    moved aside to `index.unreadable-<runId>.json` (`-2`, `-3` when taken), a new one is started, and the return
+    carries a sentence under `"_note"`; an index that cannot be read at all (an OSError) is raised, never discarded. The read-modify-write is
     under `<root>/index.lock` (see `_IndexLock`; a lock not taken within `wait` seconds adds a note and goes on).
     A write failure is raised (the caller decides: a run never stops for it).
     """
     root = Path(root)
     run_id = results.get("runId")
-    with _IndexLock(root, clock, sleep, alive, wait) as guard:
+    with _IndexLock(root, clock, sleep, alive, wait, now) as guard:
         notes = [guard.note] if guard.note else []
         try:
             index = _read_index(root)

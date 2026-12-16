@@ -13,6 +13,7 @@ RUN3 = "run-20261203-100000"
 RUN4 = "run-20261204-100000"
 DIGEST = "aaaaaaaaaaaaaaaa"
 OTHER_DIGEST = "bbbbbbbbbbbbbbbb"
+LOCK_T = 1_000_000.0
 
 
 def test_entry(test_id="t1", screen="MyUsage", digest=DIGEST, sent=500, state="passed", bursts=None, metrics=None):
@@ -206,6 +207,32 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(history.events_to_hit(data, data["findings"][0]), 240)
         self.assertIsNone(history.events_to_hit(data, finding(burst=3, event=None)))  # own burst missing, no position
 
+    def test_a_finding_at_burst_zero_has_no_count_and_does_not_break_update(self):
+        """Bursts count from 1: a burst 0 is an unknown figure, never a count."""
+        for name, event in (("with an event", 5), ("without an event", None)):
+            with self.subTest(name):
+                for old in self.root.iterdir():
+                    old.unlink()
+                data = results(RUN1, [test_entry(state="found")], [finding(burst=0, event=event)])
+                self.assertIsNone(history.events_to_hit(data, data["findings"][0]))
+                given = self.update(data)
+                self.assertEqual(given["F-0001"]["state"], "new")
+                (entry,) = history.load(self.root)["findings"].values()
+                self.assertIsNone(entry["eventsToHit"])
+
+    def test_a_burst_listed_twice_with_different_counts_has_no_count(self):
+        def entry(n, events):
+            return {"n": n, "events": events}
+
+        cases = (("different counts", [entry(1, 100), entry(2, 100), entry(2, 40), entry(3, 100)], None),
+                 ("a count then none", [entry(1, 100), entry(2, 100), entry(2, None)], None),
+                 ("the same count twice", [entry(1, 100), entry(2, 100), entry(2, 100)], 240),
+                 ("out of order", [entry(2, 100), entry(1, 100)], 240))
+        for name, bursts, want in cases:
+            with self.subTest(name):
+                data = results(RUN1, [test_entry(state="found", bursts=bursts)], [finding(burst=3, event=40)])
+                self.assertEqual(history.events_to_hit(data, data["findings"][0]), want)
+
     def test_a_finding_whose_bursts_are_missing_is_never_quiet(self):
         """FR-R5"""
         self.update(results(RUN1, [test_entry(state="found", bursts=[{"n": 3, "events": 100}])], [finding(burst=3)]))
@@ -257,6 +284,7 @@ class HistoryTest(unittest.TestCase):
                             "trends": {"s": [{"points": None}]}},
             "covered null": {"schema": "strata/1", "runs": [{"runId": RUN1, "covered": [None]}], "findings": {},
                              "trends": {}},
+            "points missing": {"schema": "strata/1", "runs": [], "findings": {}, "trends": {"s": [{"device": "x"}]}},
         }
         for name, content in bad.items():
             with self.subTest(name):
@@ -379,6 +407,94 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(index["findings"]["crash|NPE at Foo.bar"]["runs"], [RUN1])
         (series,) = index["trends"]["MyUsage"]
         self.assertEqual(len(series["points"]), 1)
+
+    def aged_lock(self, text, age):
+        """An `index.lock` with `text` whose file time is `age` seconds before the injected `now`."""
+        lock = self.root / "index.lock"
+        lock.write_text(text, encoding="utf-8")
+        os.utime(str(lock), (LOCK_T, LOCK_T))
+        return lock, (lambda: LOCK_T + age)
+
+    def test_an_empty_or_unreadable_lock_older_than_two_seconds_is_taken_over(self):
+        """R11: the owner died between creating the lock and writing its pid."""
+        for text in ("", "abc"):
+            with self.subTest(text):
+                for old in self.root.iterdir():
+                    old.unlink()
+                clock = FakeClock()
+                _, now = self.aged_lock(text, 3)
+                given = history.update(self.root, results(RUN1, [test_entry()]), clock=clock.clock,
+                                       sleep=clock.sleep, alive=lambda pid: True, now=now)
+                self.assertNotIn("_note", given)
+                self.assertEqual(clock.sleeps, [])
+                self.assertEqual([p.name for p in self.root.iterdir()], ["index.json"])
+                self.assertEqual([r["runId"] for r in history.load(self.root)["runs"]], [RUN1])
+
+    def test_a_fresh_empty_lock_is_waited_on(self):
+        clock = FakeClock()
+        lock, now = self.aged_lock("", 1)
+        given = history.update(self.root, results(RUN1, [test_entry()]), clock=clock.clock, sleep=clock.sleep,
+                               alive=lambda pid: True, now=now)
+        self.assertIn("lock", given["_note"].lower())
+        self.assertGreater(clock.now, 0)
+        self.assertLessEqual(clock.now, history.LOCK_WAIT + 1)
+        self.assertTrue(lock.exists())
+        self.assertEqual(lock.read_text(encoding="utf-8"), "")
+
+    def test_a_lock_older_than_sixty_seconds_is_stale_whatever_its_pid(self):
+        """R12: a pid that was reused by another process must not hold the index for good."""
+        with self.subTest("61 seconds"):
+            clock = FakeClock()
+            lock, now = self.aged_lock("4242", 61)
+            given = history.update(self.root, results(RUN1, [test_entry()]), clock=clock.clock, sleep=clock.sleep,
+                                   alive=lambda pid: True, now=now)
+            self.assertNotIn("_note", given)
+            self.assertEqual(clock.sleeps, [])
+            self.assertFalse(lock.exists())
+        with self.subTest("59 seconds"):
+            clock = FakeClock()
+            lock, now = self.aged_lock("4242", 59)
+            given = history.update(self.root, results(RUN2, [test_entry()]), clock=clock.clock, sleep=clock.sleep,
+                                   alive=lambda pid: True, now=now)
+            self.assertIn("lock", given["_note"].lower())
+            self.assertEqual(lock.read_text(encoding="utf-8"), "4242")
+
+    def test_a_run_does_not_remove_a_lock_that_is_no_longer_its_own(self):
+        """R12: a run that was judged stale and replaced must not take away the new owner's lock."""
+        original = history.runfolder.write_json
+        self.addCleanup(setattr, history.runfolder, "write_json", original)
+
+        def spy(path, data):
+            (self.root / "index.lock").write_text("999", encoding="utf-8")
+            return original(path, data)
+
+        history.runfolder.write_json = spy
+        self.update(results(RUN1, [test_entry()]))
+        self.assertEqual((self.root / "index.lock").read_text(encoding="utf-8"), "999")
+
+    def test_a_second_unreadable_index_does_not_overwrite_the_first_one_kept_aside(self):
+        """R13"""
+        (self.root / "index.json").write_text("{bad1", encoding="utf-8")
+        self.update(results(RUN1, [test_entry()]))
+        (self.root / "index.json").write_text("{bad2", encoding="utf-8")
+        given = self.update(results(RUN1, [test_entry()]))
+        self.assertEqual((self.root / ("index.unreadable-%s.json" % RUN1)).read_text(encoding="utf-8"), "{bad1")
+        second = self.root / ("index.unreadable-%s-2.json" % RUN1)
+        self.assertEqual(second.read_text(encoding="utf-8"), "{bad2")
+        self.assertIn(second.name, given["_note"])
+        with self.subTest("a run id that is not a run id"):
+            for old in self.root.iterdir():
+                old.unlink()
+            data = results(RUN1, [])
+            data["runId"] = None
+            (self.root / "index.json").write_text("{bad1", encoding="utf-8")
+            self.update(data)
+            (self.root / "index.json").write_text("{bad2", encoding="utf-8")
+            given = self.update(data)
+            self.assertEqual((self.root / "index.unreadable-unknown.json").read_text(encoding="utf-8"), "{bad1")
+            self.assertEqual((self.root / "index.unreadable-unknown-2.json").read_text(encoding="utf-8"), "{bad2")
+            self.assertIn("index.unreadable-unknown-2.json", given["_note"])
+            self.assertFalse(any("None" in p.name for p in self.root.iterdir()))
 
     def test_an_unreadable_index_is_kept_aside_and_a_new_one_started(self):
         """FR-R5"""
