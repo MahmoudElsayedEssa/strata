@@ -361,6 +361,21 @@ class PrepareTest(unittest.TestCase):
         self.assertNotIsInstance(caught.exception, OSError)
         self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
 
+    def test_a_failed_journal_save_names_exactly_the_entry_that_did_not_go_back(self):
+        journal = self.leftover_journal()
+        journal.change("wifi", read="settings get global wifi_on", apply="settings put global wifi_on 0",
+                       restore="settings put global wifi_on {original}")
+        prepared = self.open()
+        self.device.refuse.add("global wifi_on")
+        with mock.patch.object(Journal, "save", side_effect=OSError("disk full")):
+            with self.assertRaises(NotRestored) as caught:
+                prepare.take_device(prepared, "run-mine", self.lock_folder)
+        self.assertEqual(caught.exception.exit_code, 4)
+        self.assertIn("not put back: wifi", str(caught.exception))
+        self.assertNotIn("font", str(caught.exception))
+        self.assertNotIn("was put back", str(caught.exception))
+        self.assertEqual(list(self.lock_folder.glob("*.lock")), [])
+
     def test_the_lock_is_freed_when_restore_fails_for_any_other_reason(self):
         for error in (RuntimeError("boom"), KeyboardInterrupt()):
             with self.subTest(type(error).__name__):

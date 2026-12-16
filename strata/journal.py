@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import List, Optional
 
-from strata.errors import Refused
+from strata.errors import NotRestored, Refused
 
 STOP_MONKEY = "pkill -f com.android.commands.monkey"
 
@@ -113,7 +113,7 @@ class Journal:
             return False
         except OSError as error:
             raise Refused("The journal file %s cannot be checked (%s: %s). It may hold changes still to be put back "
-                          "on the device: make the folder readable, then try again."
+                          "on the device: check the folder and the file, then try again."
                           % (path, type(error).__name__, error)) from error
 
     def _drop_old(self):
@@ -184,23 +184,38 @@ class Journal:
     def restore(self) -> List[Problem]:
         self.device.shell(STOP_MONKEY)
         problems, failed = [], None
-        for entry in reversed(list(self.entries)):
-            self.device.shell(entry.restore.replace("{original}", entry.original))
-            actual = self.device.shell(entry.read)
-            if actual != entry.original:
-                problems.append(Problem(entry.key, entry.original, actual))
-            else:
-                # Saved after each entry: a timeout later on leaves only the entries not yet put back.
-                self.entries = [e for e in self.entries if e is not entry]
+        try:
+            for entry in reversed(list(self.entries)):
+                self.device.shell(entry.restore.replace("{original}", entry.original))
+                actual = self.device.shell(entry.read)
+                if actual != entry.original:
+                    problems.append(Problem(entry.key, entry.original, actual))
+                else:
+                    # Saved after each entry: a timeout later on leaves only the entries not yet put back.
+                    self.entries = [e for e in self.entries if e is not entry]
+                    try:
+                        self.save()
+                    except OSError as error:  # the other entries still go back; the file is tried again below
+                        failed = error
+        except BaseException:
+            if failed is not None:  # the file must match memory on the way out; never mask what is raised
                 try:
                     self.save()
-                except OSError as error:  # the other entries still go back; the file is tried again below
-                    failed = error
+                except OSError:
+                    pass
+            raise
         if failed is not None:
             try:
                 self.save()
+                failed = None
             except OSError as error:
-                raise Refused("The device was put back, but the journal file %s could not be updated (%s: %s). "
-                              "It may still list changes that are already undone; running `strata restore` again is "
-                              "harmless." % (self.file, type(error).__name__, error)) from error
+                failed = error
+        if failed is not None:
+            saved = "the journal file could not be saved: %s (%s: %s)" % (self.file, type(failed).__name__, failed)
+            if problems:
+                raise NotRestored("Changes are still on the device and could not be put back; not put back: %s; %s. "
+                                  "Run `strata restore` when the folder can be written."
+                                  % (", ".join(p.key for p in problems), saved)) from failed
+            raise Refused("The device was put back, but %s. The file may still list changes that are already "
+                          "undone; running `strata restore` again is harmless." % saved) from failed
         return problems

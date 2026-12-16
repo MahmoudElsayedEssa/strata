@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata.errors import Refused
+from strata.errors import NotRestored, Refused
 from strata.journal import Journal, file_name
 from tests.fakes import FakeDevice
 
@@ -428,6 +428,53 @@ class JournalTest(unittest.TestCase):
         self.assertIn(str(journal.file), str(caught.exception))
         self.assertEqual(self.device.settings["system font_scale"], "1.0")
         self.assertEqual([e.key for e in self.journal().pending()], ["font"])  # a later restore is harmless
+
+    def test_a_failed_save_with_an_entry_that_stayed_changed_is_not_restored_naming_it(self):
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        self.device.refuse.add("global wifi_on")  # wifi is restored first and does not go back
+        journal.save = mock.Mock(side_effect=OSError("disk full"))
+        with self.assertRaises(NotRestored) as caught:
+            journal.restore()
+        self.assertEqual(caught.exception.exit_code, 4)
+        text = str(caught.exception)
+        self.assertIn("not put back: wifi", text)
+        self.assertNotIn("font", text)
+        self.assertIn(str(journal.file), text)
+        self.assertNotIn("was put back", text)
+
+    def test_a_timeout_after_a_failed_save_still_leaves_the_file_matching_what_is_left(self):
+        from strata.adb import DeviceTimeout
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        real, calls = journal.save, []
+
+        def save():
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            real()
+
+        journal.save = save
+        # wifi goes back first (its save fails), then the font command times out.
+        self.device.on("settings put system font_scale 1.0",
+                       lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(DeviceTimeout):
+            journal.restore()
+        self.assertEqual([e.key for e in self.journal().pending()], ["font"])
+
+    def test_a_timeout_is_not_masked_when_the_retry_save_fails_too(self):
+        from strata.adb import DeviceTimeout
+        journal = self.journal()
+        self.change(journal, "font", FONT)
+        self.change(journal, "wifi", WIFI)
+        journal.save = mock.Mock(side_effect=OSError("disk full"))
+        self.device.on("settings put system font_scale 1.0",
+                       lambda: (_ for _ in ()).throw(DeviceTimeout("no answer")))
+        with self.assertRaises(DeviceTimeout):
+            journal.restore()
 
     def test_a_timeout_on_the_second_restore_keeps_only_that_entry(self):
         from strata.adb import DeviceTimeout
