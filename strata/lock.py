@@ -91,6 +91,16 @@ class DeviceLock:
                 % (self.path, self.serial)
             )
 
+    def _read_held(self) -> dict:
+        """The recorded holder of a lock that must exist. If it vanished, refuse with a try-again message."""
+        try:
+            return self._read()
+        except FileNotFoundError:
+            raise Refused(
+                "The lock file %s for device %s appeared and vanished while it was being read. "
+                "Try again." % (self.path, self.serial)
+            )
+
     def _create(self) -> bool:
         """Put the complete record in place, or return False if a lock file exists."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,11 +162,11 @@ class DeviceLock:
                 try:
                     os.link(str(temp), str(self.path))
                 except FileExistsError:
-                    self._refuse(self._read())
+                    self._refuse(self._read_held())
                 except OSError:
                     # No hard links here: never replace, a fresh lock may have appeared since the read.
                     if not self._create_in_place():
-                        self._refuse(self._read())
+                        self._refuse(self._read_held())
             else:
                 os.replace(str(temp), str(self.path))
             self.held = True
@@ -179,13 +189,7 @@ class DeviceLock:
         except FileNotFoundError:
             if self._create():
                 return self
-            try:
-                other = self._read()
-            except FileNotFoundError:
-                raise Refused(
-                    "The lock file %s for device %s appeared and vanished while it was being read. "
-                    "Try again." % (self.path, self.serial)
-                )
+            other = self._read_held()
         if self.alive(other["pid"]):
             self._refuse(other)
         self._take_over(other)
