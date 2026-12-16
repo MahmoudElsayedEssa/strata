@@ -1,0 +1,132 @@
+import unittest
+from pathlib import Path
+
+from strata.backend import Backend, BackendWatch, classify
+
+FIXTURES = Path(__file__).parent / "fixtures" / "device" / "xiaomi-25080RABDG-api37"
+
+# The MyEtisalat patterns live here until the profile file exists (step 4).
+PROFILE = {
+    "hosts": {
+        "production": ["etisalat.com.eg"],
+        "test": ["api.staging.example.test"],
+        "neutral": ["twistmena.com"],
+    },
+    "http_patterns": {
+        "request": r"--> (?P<method>[A-Z]+) (?P<url>https?://\S+)",
+        "response": r"<-- (?P<status>\d{3})\b.*?(?P<url>https?://\S+?)(?: \((?P<ms>\d+)ms\))?$",
+    },
+}
+
+PREFIX = "12-16 17:08:48.691 23414 23644 I okhttp.OkHttpClient: "
+
+
+def request(url, method="GET"):
+    return "%s--> %s %s http/1.1" % (PREFIX, method, url)
+
+
+def response(url, status="200 OK", ms=120):
+    return "%s<-- %s %s (%dms)" % (PREFIX, status, url, ms)
+
+
+TEST_CALL = request("https://api.staging.example.test/v1/profile")
+NEUTRAL_CALL = request("https://api.twistmena.com/music/tracks")
+PROD_CALL = request("https://mab.etisalat.com.eg:11003/Saytar/rest/account/profile?<query>")
+UNLISTED_CALL = request("https://tracker.unlisted.example.test/collect")
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_recorded_cold_start_is_production(self):
+        lines = (FIXTURES / "http-lines-cold-start.txt").read_text(encoding="utf-8").splitlines()
+        backend = classify(lines, PROFILE)
+        self.assertIsInstance(backend, Backend)
+        self.assertEqual(backend.cls, "production")
+        self.assertEqual(backend.hosts_by_kind["production"], ["mab.etisalat.com.eg"])
+        self.assertEqual(backend.hosts_by_kind["neutral"], ["api.twistmena.com"])
+        self.assertIn(("mab.etisalat.com.eg", "production"), backend.evidence)
+        self.assertIn(("api.twistmena.com", "neutral"), backend.evidence)
+
+    def test_any_production_host_wins_over_test_hosts(self):
+        self.assertEqual(classify([TEST_CALL, PROD_CALL], PROFILE).cls, "production")
+        self.assertEqual(classify([PROD_CALL, TEST_CALL, UNLISTED_CALL], PROFILE).cls, "production")
+
+    def test_test_needs_a_test_host_and_nothing_unlisted(self):
+        backend = classify([TEST_CALL, NEUTRAL_CALL], PROFILE)
+        self.assertEqual(backend.cls, "test")
+        self.assertEqual(backend.hosts_by_kind["test"], ["api.staging.example.test"])
+
+    def test_unlisted_host_makes_it_unknown(self):
+        backend = classify([TEST_CALL, UNLISTED_CALL], PROFILE)
+        self.assertEqual(backend.cls, "unknown")
+        self.assertEqual(backend.hosts_by_kind["unlisted"], ["tracker.unlisted.example.test"])
+        self.assertIn(("tracker.unlisted.example.test", "unlisted"), backend.evidence)
+
+    def test_no_calls_is_unknown(self):
+        self.assertEqual(classify([], PROFILE).cls, "unknown")
+
+    def test_only_neutral_calls_is_unknown(self):
+        self.assertEqual(classify([NEUTRAL_CALL], PROFILE).cls, "unknown")
+
+    def test_host_matches_subdomains_and_ignores_port(self):
+        backend = classify([request("https://mab.etisalat.com.eg:11003/x")], PROFILE)
+        self.assertEqual(backend.cls, "production")
+        self.assertEqual(backend.hosts_by_kind["production"], ["mab.etisalat.com.eg"])
+        self.assertEqual(classify([request("https://etisalat.com.eg/x")], PROFILE).cls, "production")
+        evil = classify([request("https://etisalat.com.eg.evil.test/x")], PROFILE)
+        self.assertEqual(evil.cls, "unknown")
+        self.assertEqual(evil.hosts_by_kind["unlisted"], ["etisalat.com.eg.evil.test"])
+        lookalike = classify([request("https://notetisalat.com.eg/x")], PROFILE)
+        self.assertEqual(lookalike.hosts_by_kind["production"], [])
+
+    def test_lines_not_matching_the_patterns_are_ignored(self):
+        lines = [
+            PREFIX + "Authorization: Bearer abc",
+            PREFIX + "Referer: https://etisalat.com.eg/home",
+            PREFIX + '{"redirect":"https://etisalat.com.eg/x"}',
+            "some other tag: --> not a call",
+        ]
+        backend = classify(lines + [TEST_CALL], PROFILE)
+        self.assertEqual(backend.cls, "test")
+        self.assertEqual(backend.hosts_by_kind["production"], [])
+        self.assertEqual(backend.evidence, [("api.staging.example.test", "test")])
+
+    def test_responses_count_as_evidence_too(self):
+        backend = classify([response("https://mab.etisalat.com.eg:11003/a")], PROFILE)
+        self.assertEqual(backend.cls, "production")
+
+    def test_note_says_calls_outside_the_logged_client_are_not_seen(self):
+        note = classify([TEST_CALL], PROFILE).note
+        for word in ("web view", "Flutter", "image"):
+            self.assertIn(word, note)
+        self.assertIn("not seen", note)
+
+
+class WatchTest(unittest.TestCase):
+    def test_watch_stops_input_when_production_or_unlisted_host_appears_under_test(self):
+        for bad in (PROD_CALL, UNLISTED_CALL):
+            backend = classify([TEST_CALL], PROFILE)
+            watch = BackendWatch(backend, PROFILE)
+            self.assertEqual(watch.cls, "test")
+            self.assertIsNone(watch.see(TEST_CALL))
+            self.assertIsNone(watch.see(NEUTRAL_CALL))
+            self.assertEqual(watch.see(bad), "stop")
+            self.assertEqual(watch.cls, "production")
+            self.assertIsNone(watch.see(TEST_CALL))
+            self.assertEqual(watch.cls, "production")
+
+    def test_watch_changes_nothing_under_production_rules(self):
+        for cls, lines in (("production", [PROD_CALL]), ("unknown", [])):
+            watch = BackendWatch(classify(lines, PROFILE), PROFILE)
+            self.assertEqual(watch.cls, cls)
+            for line in (TEST_CALL, UNLISTED_CALL, PROD_CALL, NEUTRAL_CALL):
+                self.assertIsNone(watch.see(line))
+            self.assertEqual(watch.cls, cls)
+
+    def test_watch_never_treats_unknown_as_test(self):
+        watch = BackendWatch(classify([], PROFILE), PROFILE)
+        watch.see(TEST_CALL)
+        self.assertEqual(watch.cls, "unknown")
+
+
+if __name__ == "__main__":
+    unittest.main()
