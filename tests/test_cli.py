@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -147,8 +148,8 @@ class CommandLineTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return patcher.start()
 
-    def make_run(self, data=None, name="2026-12-10_09-00-00"):
-        folder = self.runs / name
+    def make_run(self, data=None, name="2026-12-10_09-00-00", root=None):
+        folder = (root or self.runs) / name
         folder.mkdir(parents=True)
         (folder / "results.json").write_text(json.dumps(
             data if data is not None else make_results("run-20261210-090000", status="completed", exit_code=0)),
@@ -272,6 +273,8 @@ class CommandLineTest(unittest.TestCase):
                     self.assertIn("strata: ", err)
                     self.assertIn("strata restore", err)
                     self.assertNotIn("Traceback", err)
+                    if "--from-request" in argv:
+                        continue  # the child takes no other flag, `--json` included
                     code, out, err = call(*argv, "--json")
                     event = json.loads(out)  # one event line, nothing else
                     self.assertEqual((code, err, event["type"], event["exitCode"]), (3, "", "run-ended", 3))
@@ -563,12 +566,216 @@ class CommandLineTest(unittest.TestCase):
         web = types.SimpleNamespace(serve=mock.Mock())
         with mock.patch.dict(sys.modules, {"strata.web": web}):
             self.assertEqual(call("ui", "--port", "8123", "--no-browser", "--runs", "r", "--profile", "p")[0], 0)
-            web.serve.assert_called_once_with("r", profile="p", port=8123, open_browser=False)
+            web.serve.assert_called_once_with("r", profile="p", port=8123, open_browser=False, json=False)
             web.serve.reset_mock()
             self.assertEqual(call("ui")[0], 0)
-            web.serve.assert_called_once_with("strata-runs", profile=None, port=0, open_browser=True)
+            web.serve.assert_called_once_with("strata-runs", profile=None, port=0, open_browser=True, json=False)
+            web.serve.reset_mock()
+            self.assertEqual(call("ui", "--json", "--no-browser")[0], 0)
+            web.serve.assert_called_once_with("strata-runs", profile=None, port=0, open_browser=False, json=True)
             web.serve.side_effect = KeyboardInterrupt  # closing the page's server with Ctrl-C is not a failure
             self.assertEqual(call("ui")[0], 0)
+
+    # -- round 2 ------------------------------------------------------------------------------------
+
+    def test_an_abbreviated_flag_never_sets_an_acknowledgement(self):
+        run = self.patch("strata.runner.run")
+        detach = self.patch("strata.launch.detach")
+        child = self.patch("strata.launch.child")
+        replay = self.patch("strata.launch.replay")
+        with self.assertRaises(Refused):
+            cli.parser().parse_args(["run", "--a", "--y", "--from", "X"])
+        for argv in (["run", "--a"], ["run", "--y"], ["run", "--allow"], ["run", "--allow-prod"], ["run", "--from", "X"],
+                     ["replay", "t1", "--run", "x", "--a"], ["replay", "t1", "--run", "x", "--y"],
+                     ["run", "--det"], ["run", "--dry"]):
+            with self.subTest(argv=argv):
+                code, out, err = call(*argv)
+                self.assertEqual(code, 2)
+                self.assertIn("unrecognized", err)
+        for mocked in (run, detach, child, replay):
+            mocked.assert_not_called()
+
+    def finding_run(self, found, root=None, run_id="run-20261210-090000"):
+        root = root or self.runs
+        self.make_run(make_results(run_id, findings=found), root=root)
+        return root
+
+    def replay_commands(self, root, *extra):
+        data = json.loads(call("findings", "latest", "--runs", str(root), "--json", *extra)[1])
+        return [f["replay"] for f in data["findings"]]
+
+    def test_the_replay_command_is_rebuilt_from_checked_parts(self):
+        good = make_finding("F-0001")
+        good["replay"] = {"command": "echo injected", "class": "same-input-env"}
+        hostile_id = make_finding("F-0002 $(id)")
+        no_replay = make_finding("t1x")
+        root = self.finding_run([good, hostile_id, no_replay])
+        shown = self.replay_commands(root)
+        self.assertEqual(shown[0]["command"], "strata replay F-0001 --run run-20261210-090000 --until-first --runs %s"
+                         % __import__("shlex").quote(os.path.abspath(root)))
+        self.assertEqual(shown[0]["class"], "same-input-env")  # the rest of the stored replay stays
+        for bad in shown[1:]:
+            self.assertIsNone(bad["command"])
+            self.assertTrue(bad["commandNote"])
+        text = call("findings", "latest", "--runs", str(root))[1]
+        self.assertNotIn("injected", text)
+        self.assertNotIn("$(id)\n    replay: strata", text)
+        self.assertIn("replay: not shown", text)
+        hostile_run = self.tmp / "other"
+        self.finding_run([make_finding("F-0001")], root=hostile_run, run_id="run-1; touch pwned")
+        shown = self.replay_commands(hostile_run)
+        self.assertIsNone(shown[0]["command"])
+        self.assertNotIn("pwned", json.dumps(shown[0]["commandNote"] or ""))
+
+    def test_the_runs_folder_in_a_replay_command_is_quoted(self):
+        import shlex
+        for name in ("my runs", "it's here", "a;b"):
+            with self.subTest(folder=name):
+                root = self.finding_run([make_finding("F-0001")], root=self.tmp / name)
+                command = self.replay_commands(root)[0]["command"]
+                self.assertEqual(shlex.split(command)[-2:], ["--runs", os.path.abspath(root)])
+        # the Windows rules, as the command line of cmd.exe reads them
+        quiet, note = cli._replay_command("F-0001", "run-1", "C:\\my runs", os_name="nt")
+        self.assertEqual(quiet, 'strata replay F-0001 --run run-1 --until-first --runs "C:\\my runs"')
+        for folder in ("C:\\a&b", "C:\\a^b", "C:\\100%", "C:\\a|b", "C:\\a<b", 'C:\\a"b'):
+            command, note = cli._replay_command("F-0001", "run-1", folder, os_name="nt")
+            self.assertIsNone(command, folder)
+            self.assertIn(folder, note)  # the folder is given in the text instead
+
+    def test_evidence_paths_stay_inside_the_test_folder(self):
+        def found(number, test, name):
+            item = make_finding("F-%04d" % number, test=test)
+            item["evidence"] = {"capture": {"state": "kept", "file": name}}
+            return item
+
+        items = [found(1, "t1", "evidence/F-0001.png"), found(2, "C:", "evidence/F-0002.png"),
+                 found(3, "t1", "/etc/x"), found(4, "t1", "C:\\x"), found(5, "t1", "evidence/../../x"),
+                 found(6, "t1", "evidence\\..\\x"), found(7, "..", "evidence/F-0007.png"),
+                 found(8, "t1/..", "evidence/F-0008.png"), found(9, "t1", "")]
+        items[1]["first"]["test"] = "C:"
+        root = self.finding_run(items)
+        rows = json.loads(call("findings", "latest", "--runs", str(root), "--json")[1])["findings"]
+        paths = [r["evidence"]["capture"].get("path") for r in rows]
+        self.assertTrue(paths[0].endswith("F-0001.png"))
+        self.assertEqual(paths[1:8], [None] * 7)
+        self.assertTrue(paths[8].endswith("F-0009.png"))  # an empty name means the default file
+
+    def test_one_malformed_finding_does_not_hide_the_others(self):
+        broken = {"id": "F-0001", "kind": "crash", "stack": "notalist", "evidence": "nope", "tests": "t1",
+                  "first": "t1", "replay": ["x"]}
+        worse = {"id": "F-0003", "kind": "crash", "stack": [1, None, "ok"], "evidence": {"capture": "x"}}
+        good = make_finding("F-0002")
+        good["stack"] = ["boom"]
+        root = self.finding_run([broken, good, "not even a dict", worse])
+        for extra in ((), ("--json",)):
+            with self.subTest(extra=extra):
+                code, out, err = call("findings", "latest", "--runs", str(root), *extra)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("F-0002", out)
+                self.assertIn("F-0001", out)
+        text = call("findings", "latest", "--runs", str(root))[1]
+        self.assertNotIn("\n    n\n", text)  # no stack printed a letter at a time
+        self.assertIn("boom", text)
+        self.assertEqual([r["id"] for r in json.loads(call("findings", "latest", "--runs", str(root), "--json")[1])["findings"]],
+                         ["F-0001", "F-0002", "F-0003"])
+
+    def test_from_request_refuses_every_other_run_flag(self):
+        child = self.patch("strata.launch.child", return_value=runner.Outcome(0, "run-1", None))
+        run = self.patch("strata.runner.run")
+        for extra in (["--dry-run"], ["--yes"], ["--runs", "z"], ["--screen", "A"], ["--detach"], ["--json"],
+                      ["--events", "5"], ["--allow-production-backend"], ["--profile", "p"]):
+            with self.subTest(extra=extra):
+                code, out, err = call("run", "--from-request", "X", *extra)
+                self.assertEqual(code, 2)
+                self.assertIn("--from-request is for the detached child only", err + out)
+        child.assert_not_called()
+        run.assert_not_called()
+        self.assertEqual(call("run", "--from-request", "X")[0], 0)
+        child.assert_called_once()
+
+    def test_restore_after_a_ctrl_c_exits_4_naming_what_stays(self):
+        self.restore_setup()
+        Journal(self.device, "phone-1", self.journal_folder).change(
+            "wifi", read="settings get global wifi_on", apply="settings put global wifi_on 0",
+            restore="settings put global wifi_on {original}")
+        self.device.settings["global wifi_on"] = "1"
+
+        def interrupt():
+            raise KeyboardInterrupt
+
+        self.device.on("settings put system font_scale 1.0", interrupt)  # wifi (last change) goes back first
+        code, out, err = call("restore")
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("font", err)
+        self.assertNotIn("wifi", err)
+        self.assertEqual([e.key for e in Journal(self.device, "phone-1", self.journal_folder).pending()], ["font"])
+        self.assertEqual(list(self.locks.glob("*.lock")), [])
+        code, out, err = call("restore", "--json")
+        self.assertEqual(code, 4)
+        self.assertEqual(json.loads(out)["exitCode"], 4)
+
+    def test_restore_with_a_device_that_stops_answering_exits_4(self):
+        self.restore_setup()
+
+        def slow():
+            raise adb.DeviceTimeout("adb gave no answer")
+
+        self.device.on("settings put system font_scale 1.0", slow)
+        code, out, err = call("restore")
+        self.assertEqual((code, out), (4, ""))
+        self.assertIn("font", err)
+        self.assertIn("strata restore", err)
+        self.assertEqual(list(self.locks.glob("*.lock")), [])
+
+    def test_restore_takes_over_the_lock_of_a_run_that_is_gone(self):
+        self.restore_setup()
+        self.locks.mkdir()
+        (self.locks / "phone-1.lock").write_text(json.dumps({"run_id": "run-20261210-090000", "pid": 999999}),
+                                                 encoding="utf-8")
+        self.patch("strata.lock.pid_alive", return_value=False)
+        code, out, err = call("restore", "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["putBack"], ["font"])
+        self.assertEqual(self.device.settings["system font_scale"], "1.0")
+        self.assertEqual(list(self.locks.glob("*.lock")), [])
+
+    def test_no_command_prints_usage_on_stderr_and_exits_2(self):
+        code, out, err = call()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("usage: strata", err)
+
+    def test_a_hand_edited_exit_code_that_is_not_an_int_is_not_the_runs(self):
+        wait = self.patch("strata.control.wait")
+        for value in (True, False, "1", 1.0, None, 7):
+            with self.subTest(exit_code=value):
+                wait.return_value = {"status": "completed", "exitCode": value}
+                self.assertEqual(call("wait", "run-1")[0], 3)
+
+    def test_a_closed_pipe_is_quiet_and_a_plain_error_is_exit_3(self):
+        class Closed:
+            encoding = "utf-8"
+
+            def write(self, text):
+                raise BrokenPipeError(32, "Broken pipe")
+
+            def flush(self):
+                raise BrokenPipeError(32, "Broken pipe")
+
+        self.patch("strata.control.status", return_value={"runId": "run-1", "status": "completed", "exitCode": 1,
+                                                          "tests": {}, "findings": {}})
+        err = io.StringIO()
+        with contextlib.redirect_stdout(Closed()), contextlib.redirect_stderr(err):
+            code = cli.main(["status", "run-1"])
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        self.patch("strata.control.wait", return_value={"status": "completed", "exitCode": 1, "tests": {}, "findings": {}})
+        with contextlib.redirect_stdout(Closed()), contextlib.redirect_stderr(err):
+            code = cli.main(["wait", "run-1", "--json"])
+        self.assertEqual((code, err.getvalue()), (1, ""))  # the command's own code
+        self.patch("strata.control.status", side_effect=AttributeError("boom"))
+        code, out, text = call("status", "run-1")
+        self.assertEqual((code, out), (3, ""))
+        self.assertIn("AttributeError", text)
+        self.assertNotIn("Traceback", text)
 
 
 if __name__ == "__main__":

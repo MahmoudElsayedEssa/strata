@@ -4,6 +4,7 @@ import dataclasses
 import importlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -25,6 +26,10 @@ _DEVICE_ERRORS = (adb.AdbNotFound, adb.NoDevice, adb.SeveralDevices, adb.DeviceT
 
 class _Parser(argparse.ArgumentParser):
     """A usage error is a refusal (exit 2) like any other, so `--json` can print it as JSON."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs["allow_abbrev"] = False  # `--a` must never be read as `--allow-production-backend` (subparsers inherit this)
+        super().__init__(*args, **kwargs)
 
     def error(self, message):
         raise Refused("%s (see `%s --help`)" % (message, self.prog))
@@ -203,8 +208,23 @@ def run_profile_build(args):
 
 # -- output ---------------------------------------------------------------------------------------
 
+def _close_stdout():
+    """The reader of our output went away (`| head`): send what is left to nowhere, quietly."""
+    try:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        pass  # no real file behind it (a test, an embedded caller)
+
+
+def _say(text=""):
+    try:
+        print(text)
+    except BrokenPipeError:
+        _close_stdout()
+
+
 def _print_json(data):
-    print(json.dumps(data, indent=2, ensure_ascii=False))
+    _say(json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def _answer(args, data, lines):
@@ -213,16 +233,16 @@ def _answer(args, data, lines):
         _print_json({"schema": profiles.SCHEMA, **data})
     else:
         for line in lines:
-            print(line)
+            _say(line)
     return 0
 
 
 def _error(command, as_json, message, code, status="refused"):
     """One error: an object `{"error", "exitCode"}` under --json (one `run-ended` line for `run`, FR-C4), else a line on stderr."""
     if as_json and command in RUN_COMMANDS:
-        print(json.dumps({"type": "run-ended", "status": status, "exitCode": code, "reason": message}, ensure_ascii=False))
+        _say(json.dumps({"type": "run-ended", "status": status, "exitCode": code, "reason": message}, ensure_ascii=False))
     elif as_json:
-        print(json.dumps({"error": message, "exitCode": code}, ensure_ascii=False))
+        _say(json.dumps({"error": message, "exitCode": code}, ensure_ascii=False))
     else:
         print(f"strata: {message}", file=sys.stderr)
     return code
@@ -271,7 +291,10 @@ def _flags(args):
 
 
 def run_run(args):
-    if args.from_request:  # the hidden argument a detached child runs with
+    if args.from_request:  # the hidden argument a detached child runs with: it reads every option from the request
+        given = {key: value for key, value in vars(args).items() if key != "from_request"}
+        if given != {key: value for key, value in vars(parser().parse_args(["run"])).items() if key != "from_request"}:
+            raise Refused("--from-request is for the detached child only; it takes no other option of `run`.")
         return launch.child(args.from_request).exit_code
     options = runner.Options(
         profile=args.profile, screens=tuple(args.screen or ()), recipes=tuple(args.recipe or ()), plan=args.plan,
@@ -318,8 +341,9 @@ def run_wait(args):
         lines.append(f"Still running after {timeout:g} s; ask again with `strata wait {args.run}`.")
     _answer(args, data, lines)
     code = data.get("exitCode")
-    if data.get("waited") == "timeout" or data.get("status") == "running" or code not in (0, 1, 2, 3, 4):
-        return 3
+    if data.get("waited") == "timeout" or data.get("status") == "running" or type(code) is not int \
+            or code not in (0, 1, 2, 3, 4):
+        return 3  # `True` is not an exit code, whatever a hand-edited file says
     return code
 
 
@@ -329,51 +353,92 @@ def run_stop(args):
     return _answer(args, data, [f"Stop requested for run {data['runId']}: {data['meaning']}.{more}"])
 
 
-def _shown_command(command, runs):
-    if runs == DEFAULT_RUNS:
-        return command
-    folder = os.path.abspath(runs)
-    return f"{command} --runs {subprocess.list2cmdline([folder]) if os.name == 'nt' else shlex.quote(folder)}"
+_FINDING_ID = re.compile(r"F-[0-9]{4,}|t[0-9]+")
+_RUN_ID = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")  # as `launch._RUN_ID`, and never a leading `-`
+_TEST_ID = re.compile(r"t[0-9]+")
+_CMD_META = set('&^%|<>"')  # what cmd.exe acts on inside double quotes (or in spite of them)
+
+
+def _replay_command(target, run_id, folder=None, os_name=os.name):
+    """`(command, note)`: always rebuilt from a checked target and run id, never from text a results file holds.
+
+    `folder` is the absolute runs folder when it is not the default. `command` is None, with the reason in `note`, when a
+    part cannot be trusted or the folder cannot be quoted."""
+    if not isinstance(target, str) or not _FINDING_ID.fullmatch(target):
+        return None, "the finding has no id Strata can replay"
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+        return None, "the run id in the results file is not one Strata can replay"
+    command = f"strata replay {target} --run {run_id} --until-first"
+    if folder is None:  # the runs folder is the default one
+        return command, None
+    if os_name == "nt":
+        if _CMD_META & set(folder):
+            return None, ("the runs folder %s holds characters a command line acts on; give it to `strata replay` "
+                          "yourself with --runs" % folder)
+        return f'{command} --runs "{folder}"', None
+    return f"{command} --runs {shlex.quote(folder)}", None
 
 
 def _evidence_path(folder, test, name):
-    """The absolute path of an evidence file, or None when the name could leave the test's folder."""
-    parts = str(name).replace("\\", "/").split("/")
-    if not isinstance(test, str) or not test or "/" in test or "\\" in test or test in (".", "..") \
-            or any(part in ("", ".", "..") or ":" in part for part in parts):
+    """The absolute path of an evidence file, or None when anything could leave `tests/<test>` of the run."""
+    if not isinstance(test, str) or not _TEST_ID.fullmatch(test) or not isinstance(name, str):
         return None
-    return str(Path(folder).resolve().joinpath(runfolder.TESTS, test, *parts))
+    parts = name.replace("\\", "/").split("/")
+    if any(part in ("", ".", "..") or ":" in part for part in parts):
+        return None
+    base = Path(folder).resolve().joinpath(runfolder.TESTS, test)
+    path = base.joinpath(*parts).resolve()
+    try:
+        path.relative_to(base.resolve())
+    except ValueError:
+        return None
+    return str(path)
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
 
 
 def _finding_row(found, folder, run_id, runs):
     row = copy.deepcopy(found)
-    first = row.get("first") if isinstance(row.get("first"), dict) else {}
+    first = _dict(row.get("first"))
     tests = row.get("tests") if isinstance(row.get("tests"), list) else []
     test = first.get("test") or (tests[0] if tests else None)
-    evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+    evidence = _dict(row.get("evidence"))
     for key, suffix in (("capture", ".png"), ("uiDump", ".ui.xml")):
         item = evidence.get(key)
         if isinstance(item, dict) and item.get("state") == "kept":
-            path = _evidence_path(folder, test, item.get("file") or f"evidence/{row.get('id')}{suffix}")
+            name = item.get("file") or f"evidence/{row.get('id')}{suffix}"
+            path = _evidence_path(folder, test, name)
             if path:
                 item["path"] = path
-    replay = row.get("replay") if isinstance(row.get("replay"), dict) else {}
-    command = replay.get("command")
-    if not isinstance(command, str):
-        command = finding_module.replay_command(row.get("id"), run_id, until_first=True)
-    row["replay"] = dict(replay, command=_shown_command(command, runs))
+    replay = _dict(row.get("replay"))
+    command, note = _replay_command(row.get("id"), run_id, None if runs == DEFAULT_RUNS else os.path.abspath(runs))
+    replay = {key: value for key, value in replay.items() if key != "commandNote"}
+    replay["command"] = command
+    if note:
+        replay["commandNote"] = note
+    row["replay"] = replay
     return row
 
 
+def _texts(value):
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
 def _finding_lines(row):
-    lines = [f"{row.get('id')}\t{row.get('kind')}\t{row.get('frame') or row.get('signature')}"
-             f"\tseen {row.get('count', 1)}x in {', '.join(map(str, row.get('tests') or []))}"]
-    lines += [f"    {line}" for line in (row.get("stack") or [])[:5]]
+    tests = ", ".join(map(str, _texts(row.get("tests"))))
+    count = row.get("count") if type(row.get("count")) is int else 1
+    lines = [f"{row.get('id')}\t{row.get('kind')}\t{row.get('frame') or row.get('signature')}\tseen {count}x"
+             + (f" in {tests}" if tests else "")]
+    lines += [f"    {line}" for line in _texts(row.get("stack"))[:5]]
     for key in ("capture", "uiDump"):
-        item = (row.get("evidence") or {}).get(key)
-        if isinstance(item, dict) and item.get("path"):
+        item = _dict(_dict(row.get("evidence")).get(key))
+        if isinstance(item.get("path"), str):
             lines.append(f"    {key}: {item['path']}")
-    lines.append(f"    replay: {row['replay']['command']}")
+    replay = row["replay"]
+    lines.append(f"    replay: {replay['command']}" if replay["command"]
+                 else f"    replay: not shown ({replay.get('commandNote')})")
     return lines
 
 
@@ -386,7 +451,7 @@ def run_findings(args):
     listed = data.get("findings") if isinstance(data.get("findings"), list) else []
     rows = [_finding_row(f, folder, run_id, args.runs) for f in listed
             if isinstance(f, dict) and (not args.kind or f.get("kind") == args.kind)]
-    lines = [line for row in rows for line in _finding_lines(row)] or ["No findings."]
+    lines = [] if args.json else [line for row in rows for line in _finding_lines(row)] or ["No findings."]
     return _answer(args, {"runId": run_id, "findings": rows}, lines)
 
 
@@ -397,7 +462,7 @@ def run_report(args):
         _print_json({"schema": profiles.SCHEMA, "runId": runfolder.run_id_of(folder.name), "file": str(path),
                      "shareable": args.shareable})
     else:
-        print(path)
+        _say(path)
     return 0
 
 
@@ -433,6 +498,12 @@ def run_restore(args):
         waiting = [entry.key for entry in journal.pending()]
         try:
             problems = journal.restore()
+        except KeyboardInterrupt as stopped:  # Ctrl-C partway: what is still listed is still on the device
+            keys = ", ".join(entry.key for entry in journal.pending())
+            if not keys:
+                raise
+            raise NotRestored(f"Stopped while changes were put back; entries not put back: {keys}. "
+                              "Run `strata restore` again.") from stopped
         except adb.DeviceTimeout as error:
             keys = ", ".join(entry.key for entry in journal.pending()) or "unknown"
             raise NotRestored(f"The device gave no answer while changes were put back ({error}); entries not put back: "
@@ -464,14 +535,14 @@ def run_schema(args):
     if args.json:
         _print_json({"schema": profiles.SCHEMA, "text": text})
     else:
-        print(text.rstrip("\n"))
+        _say(text.rstrip("\n"))
     return 0
 
 
 def run_ui(args):
     web = importlib.import_module("strata.web")  # only here: the other commands never load the server
     try:
-        web.serve(args.runs, profile=args.profile, port=args.port, open_browser=not args.no_browser)
+        web.serve(args.runs, profile=args.profile, port=args.port, open_browser=not args.no_browser, json=args.json)
     except KeyboardInterrupt:
         pass  # closing the page's server is not a failure
     return 0
@@ -501,7 +572,9 @@ def main(argv):
         if command == "profile":
             return run_profile_build(args)
         if command is None:
-            parser().print_help()
+            if as_json:
+                return _error(None, True, "No command given; see `strata --help`.", 2)
+            parser().print_usage(sys.stderr)
             return 2
         return COMMANDS[command](args)
     except Refused as refusal:
@@ -510,6 +583,9 @@ def main(argv):
         return _error(command, as_json, str(error), 2)
     except KeyboardInterrupt:
         return _error(command, as_json, _interrupted(command), 3, "interrupted")
+    except BrokenPipeError:  # the reader of our output went away: nothing to tell it, no traceback
+        _close_stdout()
+        return 3 if command in RUN_COMMANDS else 0
     except OSError as error:
         return _error(command, as_json, str(error), 2)
     except Exception as error:  # never a traceback, and never exit 1 (that means findings)
