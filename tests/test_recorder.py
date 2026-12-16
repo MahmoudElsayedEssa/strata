@@ -225,6 +225,110 @@ class RecorderTest(Case):
         self.assertEqual(len(details), 21)
         self.assertEqual(details[-1], "broken: 10 more errors of other kinds")
 
+    def test_a_key_first_seen_on_an_error_line_is_delivered_once_a_run_event_hits_it(self):
+        """(al) R1: a kind first seen on a Strata line is upgraded the first time it fails on a run event."""
+        got = []
+
+        def named(name, function):
+            function.__name__ = name
+            return function
+
+        def a(record):
+            if record["type"] == "strata-error":
+                got.append(record["detail"])
+            else:
+                raise ValueError("a")
+
+        calls = []
+
+        def c(record):
+            if record["type"] == "strata-error":
+                raise ValueError("c")
+            calls.append(record)
+            if len(calls) >= 2:
+                raise ValueError("c")
+
+        recorder = Recorder(self.log, [named("A", a), named("C", c)])
+        for n in range(3):
+            recorder.emit("burst", test="t1", burst=n + 1)
+        recorder.close()
+        mine = [d for d in got if d.startswith("C")]
+        self.assertEqual(mine, ["C: ValueError: c", "C: ValueError: c (1 more times)"])
+
+    def test_an_error_that_cannot_be_printed_is_reported_and_the_plan_goes_on(self):
+        """(al) R2: an exception whose text cannot be made is still one line in the run log."""
+        class Unprintable(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        def bad(record):
+            raise Unprintable()
+
+        def interrupter(record):
+            raise KeyboardInterrupt
+
+        recorder = Recorder(self.log, [bad])
+        recorder.emit("burst", test="t1", burst=1)
+        details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
+        self.assertEqual(details, ["bad: Unprintable: <unprintable>"])
+        with self.subTest("a later listener raising KeyboardInterrupt"):
+            recorder = Recorder(self.log, [bad, interrupter])
+            with self.assertRaises(KeyboardInterrupt):
+                recorder.emit("burst", test="t1", burst=2)
+            details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
+            self.assertIn("bad: Unprintable: <unprintable>", details)
+
+    def test_a_first_line_that_could_not_be_written_is_tried_again(self):
+        """(al) R6: a key is kept only when its first line was written."""
+        class FlakyLog:
+            def __init__(self, inner):
+                self.inner = inner
+                self.failed = False
+
+            def emit(self, type, **fields):
+                if type == "strata-error" and not self.failed:
+                    self.failed = True
+                    raise OSError("disk")
+                return self.inner.emit(type, **fields)
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        def broken(record):
+            raise ValueError("broke")
+
+        recorder = Recorder(FlakyLog(self.log), [broken])
+        recorder.emit("burst", test="t1", burst=1)
+        recorder.emit("burst", test="t1", burst=2)
+        recorder.close()
+        details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
+        self.assertEqual(details, ["broken: ValueError: broke"])
+
+    def test_the_overflow_line_comes_before_run_ended_and_reaches_the_others(self):
+        """(al) R7: the "other kinds" line is said before run-ended and sent to the healthy listeners."""
+        got, b_got = [], []
+        raised = []
+
+        def counting_b(record):
+            b_got.append(record.get("detail"))
+            if record["type"] == "burst":
+                raised.append(1)
+                raise ValueError(str(len(raised)))
+
+        def a(record):
+            got.append(record.get("detail"))
+
+        counting_b.__name__ = "B"
+        recorder = Recorder(self.log, [a, counting_b])
+        for n in range(25):
+            recorder.emit("burst", test="t1", burst=n)
+        recorder.emit("run-ended", status="completed", exitCode=0)
+        lines = self.lines()
+        index = [line["type"] for line in lines].index("run-ended")
+        self.assertEqual(lines[index - 1]["detail"], "B: 5 more errors of other kinds")
+        self.assertIn("B: 5 more errors of other kinds", got)
+        self.assertNotIn("B: 5 more errors of other kinds", b_got)
+
     def test_each_listener_gets_its_own_copy_of_the_record(self):
         """R1: a listener that changes its record changes nothing for the others, the caller or the file."""
         seen = []
