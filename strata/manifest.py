@@ -123,7 +123,7 @@ def read_manifest(path):
             data = json.load(handle)
     except FileNotFoundError:
         raise Refused("There is no manifest at %s, so this test cannot be replayed." % path)
-    except (OSError, ValueError) as problem:
+    except (OSError, ValueError, RecursionError) as problem:
         raise Refused("The manifest %s cannot be read: %s." % (path, problem))
     if not isinstance(data, dict) or data.get("schema") != SCHEMA:
         found = data.get("schema") if isinstance(data, dict) else None

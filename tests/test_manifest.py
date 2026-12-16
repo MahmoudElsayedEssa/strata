@@ -179,6 +179,14 @@ class ManifestTest(Case):
             read_manifest(self.path)
         self.assertIn("strata/2", str(foreign.exception))
 
+    def test_a_very_deep_manifest_is_refused(self):
+        self.folder.mkdir(parents=True)
+        self.path.write_text("[" * 200000, encoding="utf-8")
+        with self.assertRaises(Refused) as deep:
+            read_manifest(self.path)
+        self.assertIn("cannot be read", str(deep.exception))
+        self.assertIn("manifest.json", str(deep.exception))
+
     @unittest.skipUnless(os.name == "posix", "owner-only folders need POSIX permissions")
     def test_manifest_is_in_a_private_run_folder(self):
         self.make().write()

@@ -25,9 +25,14 @@ def replay_command(target, run_id, until_first=False):
     return "strata replay %s --run %s%s" % (target, run_id, " --until-first" if until_first else "")
 
 
+def _record(value):
+    """`value` when it is a dict, else `{}`: a hand-edited manifest may hold anything."""
+    return value if isinstance(value, dict) else {}
+
+
 def _lookup(manifest, section, key):
     """(value, known): known when the key is there and not null (a manifest writes null for unknown)."""
-    value = (manifest or {}).get(section)
+    value = _record(manifest).get(section)
     found = value.get(key) if isinstance(value, dict) else None
     if (section, key) in NULL_IS_A_VALUE:
         return found, isinstance(value, dict) and key in value
@@ -52,8 +57,8 @@ def replay_class(recorded, current, lists_changed=()):
             changes.append("%s.%s not compared" % (section, key))
         elif before != now:
             changes.append("%s.%s: %s -> %s" % (section, key, before, now))
-    screen_before = ((recorded or {}).get("start") or {}).get("screen") or {}
-    screen_now = ((current or {}).get("start") or {}).get("screen") or {}
+    screen_before = _record(_record(_record(recorded).get("start")).get("screen"))
+    screen_now = _record(_record(_record(current).get("start")).get("screen"))
     id_before, id_now = screen_before.get("id"), screen_now.get("id")
     if id_before is None or id_now is None:
         changes.append("start.screen.id not compared")
