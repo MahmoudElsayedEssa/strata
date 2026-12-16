@@ -85,6 +85,93 @@ class RunFolderTest(unittest.TestCase):
         self.assertEqual(runfolder.read_json(path), {"a": "ظهر", "n": 1})
         self.assertEqual([p.name for p in self.root.iterdir()], ["results.json"])
 
+    def test_a_locked_file_is_replaced_after_a_retry_on_windows(self):
+        """FR-K5"""
+        self.root.mkdir()
+        path = self.root / "results.json"
+        runfolder.write_json(path, {"a": "old"})
+        real = os.replace
+        calls = []
+
+        def replace(source, target):
+            calls.append(source)
+            if len(calls) <= 2:
+                raise PermissionError("in use by another process")
+            real(source, target)
+
+        sleeps = []
+        with mock.patch("strata.runfolder.os.replace", side_effect=replace):
+            runfolder.write_json(path, {"a": "new"}, os_name="nt", sleep=sleeps.append)
+        self.assertEqual(sleeps, [0.05, 0.05])
+        self.assertEqual(runfolder.read_json(path), {"a": "new"})
+        self.assertEqual([p.name for p in self.root.iterdir()], ["results.json"])
+
+    def test_a_file_that_stays_locked_raises_and_keeps_the_old_one(self):
+        """FR-K5"""
+        self.root.mkdir()
+        path = self.root / "results.json"
+        runfolder.write_json(path, {"a": "old"})
+        sleeps = []
+        with mock.patch("strata.runfolder.os.replace", side_effect=PermissionError("locked")) as replace:
+            with self.assertRaises(PermissionError):
+                runfolder.write_json(path, {"a": "new"}, os_name="nt", sleep=sleeps.append)
+        self.assertEqual(replace.call_count, 10)
+        self.assertEqual(len(sleeps), 9)
+        self.assertEqual(runfolder.read_json(path), {"a": "old"})
+        self.assertEqual([p.name for p in self.root.iterdir()], ["results.json"])
+
+    def test_posix_does_not_retry(self):
+        """FR-K5"""
+        self.root.mkdir()
+        path = self.root / "results.json"
+        runfolder.write_json(path, {"a": "old"})
+        sleeps = []
+        with mock.patch("strata.runfolder.os.replace", side_effect=PermissionError("denied")) as replace:
+            with self.assertRaises(PermissionError):
+                runfolder.write_json(path, {"a": "new"}, os_name="posix", sleep=sleeps.append)
+        self.assertEqual(replace.call_count, 1)
+        self.assertEqual(sleeps, [])
+        self.assertEqual([p.name for p in self.root.iterdir()], ["results.json"])
+
+    def test_non_finite_numbers_are_written_as_null(self):
+        """FR-K5"""
+        self.root.mkdir()
+        path = self.root / "r.json"
+        data = {"a": float("nan"), "b": [1, float("inf"), {"c": float("-inf"), "d": 2.5}], "e": {"f": [float("nan")]}}
+        runfolder.write_json(path, data)
+
+        def refuse(name):
+            raise AssertionError("not JSON: " + name)
+
+        loaded = json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
+        self.assertEqual(loaded, {"a": None, "b": [1, None, {"c": None, "d": 2.5}], "e": {"f": [None]}})
+
+    def test_a_symlinked_folder_is_not_a_run(self):
+        """FR-R1"""
+        if os.name == "nt":
+            self.skipTest("symlinks need a privilege on Windows")
+        self.root.mkdir()
+        real = self.root / "2026-12-16_10-00-00"
+        real.mkdir()
+        (self.root / "2026-12-16_11-00-00").symlink_to(real, target_is_directory=True)
+        self.assertEqual(runfolder._runs(self.root), ["2026-12-16_10-00-00"])
+
+    def test_non_ascii_digits_do_not_make_a_run_folder(self):
+        """FR-R1"""
+        self.root.mkdir()
+        name = "\u0662\u0660\u0662\u0666-12-16_10-00-00"
+        (self.root / name).mkdir()
+        self.assertEqual(runfolder._runs(self.root), [])
+        self.assertIsNone(runfolder.run_id_of(name))
+
+    def test_very_deep_json_is_refused_naming_the_file(self):
+        self.root.mkdir()
+        path = self.root / "deep.json"
+        path.write_text("[" * 100000, encoding="utf-8")
+        with self.assertRaises(Refused) as caught:
+            runfolder.read_json(path)
+        self.assertIn("deep.json", str(caught.exception))
+
     def test_json_that_cannot_be_encoded_leaves_the_old_file(self):
         self.root.mkdir()
         path = self.root / "r.json"

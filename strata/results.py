@@ -216,4 +216,3 @@ class ResultsWriter:
         """Ended tests in plan order, then any the plan did not name, in the order they ended."""
         names = [t["id"] for t in self.plan_tests]
         return [i for i in names if i in self._ended] + [i for i in self._ended if i not in names]
-
