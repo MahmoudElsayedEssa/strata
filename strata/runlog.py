@@ -23,7 +23,7 @@ class RunLog:
     def emit(self, type, **fields):
         """Append `{"t": seconds since the log began, "type": ..., **fields}` and force it to disk."""
         line = {"t": round(self.clock() - self.began, 3), "type": type}
-        line.update(fields)
+        line.update({key: value for key, value in fields.items() if key not in line})  # a field `t` cannot replace the time
         self._file.write(json.dumps(line, ensure_ascii=False) + "\n")
         self._file.flush()
         os.fsync(self._file.fileno())

@@ -108,6 +108,12 @@ def rig(testcase, **kwargs):
     return made
 
 
+def etisalat_app():
+    reader = FakeDevice(answers={"dumpsys package com.etisalat": fixture("dumpsys-package-com.etisalat.txt"),
+                                 LAUNCHER_QUERY.format("com.etisalat"): fixture("launcher-query-com.etisalat.txt")})
+    return read_app(reader, "com.etisalat")
+
+
 class Connected:
     """`connected()` answering a fixed list, then True."""
 
@@ -222,9 +228,7 @@ class LogoutTest(unittest.TestCase):
         return lambda session, test: {"state": "aborted", "reason": "logged out", "signal": "logged-out"}
 
     def app_from_device(self):
-        reader = FakeDevice(answers={"dumpsys package com.etisalat": fixture("dumpsys-package-com.etisalat.txt"),
-                                     LAUNCHER_QUERY.format("com.etisalat"): fixture("launcher-query-com.etisalat.txt")})
-        return read_app(reader, "com.etisalat")
+        return etisalat_app()
 
     def test_logged_out_with_a_snapshot_goes_on_and_raises_the_screen_timeout_again(self):
         app = self.app_from_device()
@@ -414,6 +418,9 @@ class KeepGoingTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in r.script.calls], ["t1"])
         self.assertEqual(r.states(run)["t2"], ("notrun", rules.NOT_ALLOWED))
         self.assertEqual(r.states(run)["t3"], ("notrun", rules.NOT_ALLOWED))
+        self.assertEqual((run["status"], run["exitCode"]), ("interrupted", 3))  # FR-R9
+        self.assertTrue(run["reason"])
+        self.assertEqual(r.events()[-1]["status"], "interrupted")
 
     def test_every_test_ends_in_exactly_one_state(self):
         r = rig(self, tests=make_tests(6))
@@ -438,7 +445,7 @@ class KeepGoingTest(unittest.TestCase):
         self.assertEqual(run["tests"][5]["recipe"], {"name": "mix", "noTap": False})
         self.assertEqual(run["tests"][5]["screen"]["id"], "s6")
 
-    def test_an_engine_failure_still_restores_and_ends_the_log(self):
+    def test_an_engine_failure_still_restores_ends_the_log_and_returns_the_summary(self):
         r = rig(self, tests=make_tests(3))
         calls = []
 
@@ -448,8 +455,11 @@ class KeepGoingTest(unittest.TestCase):
                 raise RuntimeError("engine broke")
             return 0
         r.session.stop = stop
-        with self.assertRaises(RuntimeError):
-            r.run()
+        run = r.run()
+        self.assertEqual((run["status"], run["exitCode"]), ("interrupted", 3))
+        self.assertIn("engine broke", run["reason"])
+        self.assertEqual(r.states(run), {"t1": ("passed", None), "t2": ("notrun", "not run: Strata failed"),
+                                         "t3": ("notrun", "not run: Strata failed")})
         events = r.events()
         self.assertEqual(events[-1]["type"], "run-ended")
         self.assertEqual(events[-1]["status"], "interrupted")
@@ -458,6 +468,24 @@ class KeepGoingTest(unittest.TestCase):
         ended = {e["test"] for e in events if e["type"] == "test-ended"}
         self.assertEqual(ended, {"t1", "t2", "t3"})  # the ones that never ran got their end too
 
+    def test_a_stop_at_once_outside_a_test_restores_ends_the_log_and_is_raised_again(self):
+        r = rig(self, tests=make_tests(3))
+        calls = []
+
+        def stop():
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return 0
+        r.session.stop = stop
+        with self.assertRaises(KeyboardInterrupt):
+            r.run()
+        events = r.events()
+        self.assertEqual((events[-1]["type"], events[-1]["status"]), ("run-ended", "stopped"))
+        self.assertEqual(r.journal.pending(), [])
+        self.assertEqual(r.device.settings["system screen_off_timeout"], "60000")
+        self.assertEqual({e["test"] for e in events if e["type"] == "test-ended"}, {"t1", "t2", "t3"})
+
     def test_run_started_names_the_run_and_the_test_count(self):
         r = rig(self)
         run = r.run(run_id="run-20261216-1000")
@@ -465,6 +493,182 @@ class KeepGoingTest(unittest.TestCase):
         self.assertEqual((first["type"], first["runId"], first["tests"]), ("run-started", "run-20261216-1000", 2))
         self.assertEqual(run["runId"], "run-20261216-1000")
         self.assertEqual(r.events()[-1], {**r.events()[-1], "type": "run-ended", "status": "completed", "exitCode": 0})
+
+
+class FailingLog:
+    """A run log whose disk fills up: `emit` raises OSError after `after` lines."""
+
+    def __init__(self, inner, after):
+        self.inner, self.after, self.count = inner, after, 0
+
+    def emit(self, kind, **fields):
+        self.count += 1
+        if self.count > self.after:
+            raise OSError("No space left on device")
+        self.inner.emit(kind, **fields)
+
+    def test_folder(self, test_id):
+        return self.inner.test_folder(test_id)
+
+    def close(self):
+        self.inner.close()
+
+
+class LogFailureTest(unittest.TestCase):
+    def change_font(self, session, test):
+        session.journal.change("system font_scale", read="settings get system font_scale",
+                               apply="settings put system font_scale 1.3", restore="settings put system font_scale {original}")
+
+    def test_a_full_disk_never_skips_the_restore(self):
+        for after in range(0, 14):
+            with self.subTest(lines_before_the_failure=after):
+                r = rig(self, tests=make_tests(3))
+                r.device.settings["system font_scale"] = "1.0"
+                r.session.runlog = FailingLog(r.runlog, after)
+                run = r.run({"t1": self.change_font, "t2": lambda s, t: {"state": "found", "reason": "crash"},
+                             "t3": lambda s, t: {"state": "aborted", "reason": "x", "signal": "stopped"}})
+                self.assertEqual(r.journal.pending(), [])
+                self.assertEqual(r.device.settings["system screen_off_timeout"], "60000")
+                self.assertEqual(r.device.settings["system font_scale"], "1.0")
+                self.assertTrue(run["restored"])
+                self.assertEqual([t["id"] for t in run["tests"]], ["t1", "t2", "t3"])
+                if r.session.runlog.count > after:  # the log did fail, and the run says so
+                    self.assertIn("run log", [p["key"] for p in run["problems"]])
+
+    def test_a_full_disk_does_not_hide_the_original_error(self):
+        r = rig(self, tests=make_tests(3))
+        r.session.runlog = FailingLog(r.runlog, 1)
+        calls = []
+
+        def stop():
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("engine broke")
+            return 0
+        r.session.stop = stop
+        run = r.run()
+        self.assertEqual(run["status"], "interrupted")
+        self.assertIn("engine broke", run["reason"])
+        self.assertEqual(r.journal.pending(), [])
+        self.assertEqual(r.device.settings["system screen_off_timeout"], "60000")
+
+    def test_a_full_disk_while_the_device_goes_away_still_restores(self):
+        r = rig(self, tests=make_tests(2))
+        r.session.runlog = FailingLog(r.runlog, 2)
+
+        def unplug(session, test):
+            session.connected = lambda: False
+        run = r.run({"t1": unplug})
+        self.assertEqual(run["status"], "interrupted")
+        self.assertEqual(r.journal.pending(), [])
+        self.assertEqual(r.device.settings["system screen_off_timeout"], "60000")
+
+
+class BootIdTest(unittest.TestCase):
+    def test_a_failed_boot_id_read_at_the_start_still_writes_the_log_and_runs(self):
+        r = rig(self)
+        asked = []
+
+        def once():
+            asked.append(1)
+            if len(asked) == 1:
+                raise OSError("adb hiccup")
+        r.device.on(engine.BOOT_ID, once)
+        run = r.run()
+        self.assertEqual(r.events()[0]["type"], "run-started")
+        self.assertEqual(r.events()[-1]["type"], "run-ended")
+        self.assertEqual(r.states(run), {"t1": ("passed", None), "t2": ("passed", None)})
+        self.assertEqual(run["status"], "completed")
+
+    def test_a_restart_that_finished_inside_the_test_is_seen_after_it(self):
+        r = rig(self, tests=make_tests(3))
+
+        def reboot_inside(session, test):
+            r.device.answers[engine.BOOT_ID] = "boot-2"  # connected() never said False
+        run = r.run({"t1": reboot_inside})
+        self.assertEqual(r.states(run)["t1"], ("aborted", "device restarted"))
+        self.assertEqual(r.states(run)["t2"], ("passed", None))
+        self.assertEqual(r.states(run)["t3"], ("passed", None))
+        last = [e for e in r.events() if e["type"] == "test-ended" and e["test"] == "t1"][-1]
+        self.assertEqual((last["state"], last["reason"]), ("aborted", "device restarted"))
+        self.assertEqual(r.device.log.count(engine.BOOT_ID), 4)  # start, and once after each test
+
+    def test_loading_a_snapshot_does_not_make_the_next_test_a_restart(self):
+        app = etisalat_app()
+        r = rig(self, tests=make_tests(3), app=app, profile={"snapshot": "clean"},
+                extra={"dumpsys package com.etisalat": fixture("dumpsys-package-com.etisalat.txt")})
+        r.device.on("dumpsys package com.etisalat", lambda: r.device.answers.update({engine.BOOT_ID: "boot-snapshot"}))
+        run = r.run({"t1": lambda s, t: {"state": "aborted", "reason": "logged out", "signal": "logged-out"}})
+        self.assertEqual(r.states(run)["t2"], ("passed", None))
+        self.assertEqual(r.states(run)["t3"], ("passed", None))
+
+
+class PlanTest(unittest.TestCase):
+    def test_duplicate_test_ids_are_refused_before_the_device_is_touched(self):
+        tests = make_tests(3)
+        tests[2]["id"] = "t1"
+        r = rig(self, tests=tests)
+        with self.assertRaises(Refused) as caught:
+            r.run()
+        self.assertIn("t1", str(caught.exception))
+        self.assertEqual(r.device.log, [])
+        self.assertEqual(r.script.calls, [])
+
+
+class RestoreProblemTest(unittest.TestCase):
+    def stuck_font(self, session, test):
+        session.journal.change("system font_scale", read="settings get system font_scale",
+                               apply="settings put system font_scale 1.3", restore="settings put system font_scale {original}")
+        session.device.refuse.add("system font_scale")
+
+    def test_a_restore_problem_after_a_test_is_kept_with_the_test_id_and_logged(self):
+        r = rig(self, tests=make_tests(3))
+        r.device.settings["system font_scale"] = "1.0"
+        run = r.run({"t1": self.stuck_font, "t2": lambda s, t: s.device.refuse.discard("system font_scale")})
+        mine = [p for p in run["problems"] if p.get("test") == "t1"]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual((mine[0]["key"], mine[0]["expected"], mine[0]["actual"]), ("system font_scale", "1.0", "1.3"))
+        errors = [e for e in r.events() if e["type"] == "strata-error" and e["test"] == "t1"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("system font_scale", errors[0]["detail"])
+        self.assertEqual(r.states(run)["t3"], ("passed", None))
+
+    def test_a_restore_that_never_worked_is_not_restored(self):
+        r = rig(self, tests=make_tests(2))
+        r.device.settings["system font_scale"] = "1.0"
+        run = r.run({"t1": self.stuck_font})
+        self.assertFalse(run["restored"])
+        self.assertEqual(run["exitCode"], 4)
+        self.assertTrue({"t1", "t2"} <= {p.get("test") for p in run["problems"]})
+
+    def test_a_final_restore_that_raises_is_not_restored_even_with_an_empty_journal(self):
+        r = rig(self, tests=make_tests(1))
+        asked = []
+
+        def second_time():
+            asked.append(1)
+            if len(asked) >= 2:
+                raise OSError("adb gone")
+        r.device.on(STOP_MONKEY, second_time)
+        run = r.run()
+        self.assertEqual(r.journal.pending(), [])
+        self.assertFalse(run["restored"])
+        self.assertEqual(run["exitCode"], 4)
+        self.assertTrue(run["problems"])
+
+
+class ResultShapeTest(unittest.TestCase):
+    def test_a_result_the_engine_replaced_after_the_screen_opened_does_not_claim_not_opened(self):
+        r = rig(self, tests=make_tests(3))
+
+        def boom(session, test):
+            raise ValueError("bad")
+        run = r.run({"t1": boom, "t2": lambda s, t: (_ for _ in ()).throw(KeyboardInterrupt)})
+        by = {t["id"]: t for t in run["tests"]}
+        self.assertIsNone(by["t1"]["screen"]["confirmed"])
+        self.assertIsNone(by["t2"]["screen"]["confirmed"])
+        self.assertEqual(by["t3"]["screen"]["confirmed"], "not-opened")
+        self.assertEqual(by["t3"]["state"], "notrun")
 
 
 class OutcomeTest(unittest.TestCase):

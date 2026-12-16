@@ -42,6 +42,16 @@ class RunLogTest(unittest.TestCase):
         lines = (self.folder / "events.ndjson").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(x)["type"] for x in lines], ["recovery", "test-ended"])
 
+    def test_a_field_named_t_or_type_cannot_overwrite_the_time_and_type(self):
+        log = RunLog(self.folder, self.clock)
+        self.addCleanup(log.close)
+        self.clock.now = 101.0
+        log.emit("recovery", t=999, detail="x")
+        line = json.loads((self.folder / "events.ndjson").read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual((line["t"], line["type"], line["detail"]), (1.0, "recovery", "x"))
+        with self.assertRaises(TypeError):  # `type` is the first argument, so it cannot also be a field
+            log.emit("recovery", type="evil")
+
     def test_a_second_log_on_the_same_folder_appends(self):
         first = RunLog(self.folder, self.clock)
         first.emit("run-started", runId="r", tests=1)

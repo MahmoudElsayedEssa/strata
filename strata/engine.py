@@ -84,12 +84,16 @@ def outcome(results, restored, stopped, interrupted):
     return status, code
 
 
-def blank_result(test, state, reason):
-    """A result in the shape 5g returns, for a test that did not run or did not finish."""
+def blank_result(test, state, reason, confirmed="not-opened"):
+    """A result in the shape 5g returns, for a test that did not run or did not finish.
+
+    `confirmed` is the screen check: "not-opened" for a test never started, None when the engine replaced
+    the result of a test that had begun (it does not know what the screen showed).
+    """
     recipe = test.get("recipe") or {}
     return {
         "id": test["id"], "n": test.get("n"),
-        "screen": {"id": (test.get("screen") or {}).get("id"), "confirmed": "not-opened"},
+        "screen": {"id": (test.get("screen") or {}).get("id"), "confirmed": confirmed},
         "recipe": {"name": recipe.get("name"), "noTap": recipe.get("noTap") is True},
         "seed": test.get("seed"), "events": {"planned": test.get("events"), "sent": 0},
         "state": state, "reason": reason, "findingIds": [], "findings": [], "metrics": None, "bursts": [],
@@ -106,6 +110,10 @@ def run_plan(session, tests, backend_class, acknowledged=False, skip_refused=Fal
     """Run the plan; always restore the device and end the log. `Refused` comes before any device call."""
     if run_test is None:
         from strata.bursts import run_test
+    ids = [t["id"] for t in tests]
+    repeated = sorted({i for i in ids if ids.count(i) > 1})
+    if repeated:
+        raise Refused("Two tests in the plan have the same id (%s); every test needs its own." % ", ".join(map(str, repeated)))
     to_run, refused = rules.allowed(_items(tests), backend_class, acknowledged, skip_refused)
     ready.refuse_if_locked(session.device)
     return _Run(session, tests, [item["test"] for item in to_run], [(item["test"], why) for item, why in refused],
@@ -122,31 +130,34 @@ class _Run:
         self.rest_reason = None
         self.last_test = None
         self.boot_id = ""
+        self.problems = []  # restore problems after single tests, each with its test id
+        self.log_problem = None
+        self.restore_raised = False
         self.began = session.clock()
 
     def go(self):
         session = self.session
-        self.boot_id = self._read_boot_id()
-        failure = None
+        interrupt = None
         try:
+            self.boot_id = self._read_boot() or ""
             ready.keep_screen_on(session.journal)
-            session.runlog.emit("run-started", runId=self.run_id, tests=len(self.tests))
+            self._emit("run-started", runId=self.run_id, tests=len(self.tests))
             for test, why in self.refused:
                 self._not_run(test, why)
             self._loop()
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as stop:
+            interrupt = stop
             self.stopped = True
             self.reason = self.reason or "stopped at once"
             self.rest_reason = NOT_RUN_STOPPED
         except Exception as error:
-            failure = error
             self.interrupted = True
             self.reason = self.reason or f"Strata failed: {type(error).__name__}: {error}"
             self.rest_reason = NOT_RUN_FAILED
         finally:
             summary = self._finish()
-        if failure is not None:
-            raise failure
+        if interrupt is not None:
+            raise interrupt
         return summary
 
     # -- the loop -------------------------------------------------------------------------------
@@ -197,17 +208,17 @@ class _Run:
         try:
             result = self.run_test(session, given)
         except KeyboardInterrupt:
-            self._restore()  # stops Monkey first
-            result = blank_result(test, "aborted", "stopped at once")
+            self._keep_problems(test["id"], self._restore())  # stops Monkey first
+            result = blank_result(test, "aborted", "stopped at once", confirmed=None)
             result["signal"] = "stopped"
-            session.runlog.emit("test-ended", test=test["id"], state=result["state"], reason=result["reason"])
+            self._emit("test-ended", test=test["id"], state=result["state"], reason=result["reason"])
             self.stopped = True
             self.reason = self.reason or "stopped at once"
         except Exception as error:
             detail = f"{type(error).__name__}: {error}"
-            result = blank_result(test, "error", f"Strata error: {detail}")
+            result = blank_result(test, "error", f"Strata error: {detail}", confirmed=None)
             self._strata_error(test["id"], detail)
-            session.runlog.emit("test-ended", test=test["id"], state=result["state"], reason=result["reason"])
+            self._emit("test-ended", test=test["id"], state=result["state"], reason=result["reason"])
         self.results[test["id"]] = result
         return result
 
@@ -223,7 +234,7 @@ class _Run:
             self._override(test, result, "device disconnected")
         elif state == "restarted":
             self._override(test, result, "device restarted")
-        self._restore()
+        self._keep_problems(test["id"], self._restore())
         signal = result.get("signal")
         if self.stopped:
             return self._end_rest(NOT_RUN_STOPPED, self.reason, stopped=True)
@@ -236,6 +247,7 @@ class _Run:
                 answer, why = "interrupted", f"Loading the snapshot failed: {type(error).__name__}: {error}"
             if answer != "continue":
                 return self._end_rest(why, why, interrupted=True)
+            self.boot_id = self._read_boot() or ""  # a snapshot has its own boot id; it is not a restart of the run
         elif signal == "backend":
             self._production_rest()
         if self.pending:
@@ -247,12 +259,21 @@ class _Run:
         if result.get("state") == "aborted" and result.get("reason") and result.get("signal"):
             return  # it stopped for its own reason first (logged out, locked, backend, stopped)
         result["state"], result["reason"] = "aborted", reason
-        self.session.runlog.emit("test-ended", test=test["id"], state="aborted", reason=reason)
+        self._emit("test-ended", test=test["id"], state="aborted", reason=reason)
 
     # -- the device -----------------------------------------------------------------------------
 
-    def _read_boot_id(self):
-        return (self.session.device.shell(BOOT_ID) or "").strip()
+    def _read_boot(self):
+        """The boot id, or None when it cannot be read (the device is busy or the answer is empty)."""
+        try:
+            return (self.session.device.shell(BOOT_ID) or "").strip() or None
+        except Exception:
+            return None
+
+    def _boot_changed(self, boot):
+        """True when `boot` is not the id this run knew; the id is then the new one. An unknown id is learned."""
+        known, self.boot_id = self.boot_id, boot
+        return bool(known) and known != boot
 
     def _connected(self):
         try:
@@ -261,9 +282,14 @@ class _Run:
             return False
 
     def _device_state(self):
-        """`ok`, `disconnected` (back with the same boot id), `restarted`, or `lost` (not back in time)."""
+        """`ok`, `disconnected` (back with the same boot id), `restarted`, or `lost` (not back in time).
+
+        A restart that ended inside the test never shows as a disconnect, so the boot id is read once after
+        every test (a test boundary, not polling): FR-K7.
+        """
         if self._connected():
-            return "ok"
+            boot = self._read_boot()
+            return "restarted" if boot and self._boot_changed(boot) else "ok"
         session = self.session
         started = session.clock()
         while True:
@@ -272,21 +298,26 @@ class _Run:
                 return "lost"
             session.sleep(min(POLL_S, left))
             if self._connected():
-                try:
-                    back = self._read_boot_id()
-                except Exception:
+                back = self._read_boot()
+                if back is None:
                     continue
-                if back and back == self.boot_id:
-                    return "disconnected"
-                self.boot_id = back
-                return "restarted"
+                return "restarted" if self._boot_changed(back) else "disconnected"
 
     def _restore(self):
         """Put every journal entry back (Monkey is stopped first); a failure is a problem, never a crash."""
+        self.restore_raised = False
         try:
             return [dataclasses.asdict(p) for p in self.session.journal.restore()]
         except Exception as error:
+            self.restore_raised = True
             return [{"key": "journal", "expected": "restored", "actual": f"restore failed: {type(error).__name__}: {error}"}]
+
+    def _keep_problems(self, test_id, problems):
+        """A restore after one test that left something behind: kept with the test, and written to the log."""
+        for problem in problems:
+            self.problems.append({**problem, "test": test_id})
+            self._strata_error(test_id, "Putting the device back left %s at %r, not %r." % (
+                problem["key"], problem["actual"], problem["expected"]))
 
     def _production_rest(self):
         """A production host was seen: what is left follows the production rules (FR-S2, FR-S3)."""
@@ -298,6 +329,9 @@ class _Run:
         self.pending = [item["test"] for item in keep]
         for item, why in dropped:
             self._not_run(item["test"], why)
+        if dropped and not keep:  # nothing left that may run on this backend: FR-R9
+            self.interrupted = True
+            self.reason = self.reason or "The backend is production and no test without taps is left."
 
     # -- ending ---------------------------------------------------------------------------------
 
@@ -310,12 +344,20 @@ class _Run:
         self.pending = []
         return False
 
+    def _emit(self, kind, **fields):
+        """Write one event; a log that cannot be written (full disk) is noted once and never stops the run."""
+        try:
+            self.session.runlog.emit(kind, **fields)
+        except Exception as error:
+            if self.log_problem is None:
+                self.log_problem = {"key": "run log", "expected": "written", "actual": f"{type(error).__name__}: {error}"}
+
     def _not_run(self, test, reason):
         self.results[test["id"]] = blank_result(test, "notrun", reason)
-        self.session.runlog.emit("test-ended", test=test["id"], state="notrun", reason=reason)
+        self._emit("test-ended", test=test["id"], state="notrun", reason=reason)
 
     def _strata_error(self, test_id, detail):
-        self.session.runlog.emit("strata-error", test=test_id, detail=detail)
+        self._emit("strata-error", test=test_id, detail=detail)
 
     def _guarded(self, action, test_id):
         try:
@@ -324,14 +366,19 @@ class _Run:
             self._strata_error(test_id, f"{type(error).__name__}: {error}")
 
     def _finish(self):
+        """Put the device back first, then write what is left to write; nothing here may raise."""
         session = self.session
+        final = self._restore()
+        try:
+            restored = not self.restore_raised and not session.journal.pending()
+        except Exception:
+            restored = False
         for test in self.pending:
             self._not_run(test, self.rest_reason or NOT_RUN_FAILED)
         self.pending = []
-        problems = self._restore()
-        restored = not session.journal.pending()
         results = [self.results[t["id"]] for t in self.tests if t["id"] in self.results]
         status, code = outcome(results, restored, self.stopped, self.interrupted)
-        session.runlog.emit("run-ended", status=status, exitCode=code)
+        self._emit("run-ended", status=status, exitCode=code)
+        problems = self.problems + final + ([self.log_problem] if self.log_problem else [])
         return {"runId": self.run_id, "status": status, "reason": self.reason, "exitCode": code,
                 "restored": restored, "tests": results, "problems": problems}
