@@ -148,6 +148,83 @@ class RecorderTest(Case):
         details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
         self.assertEqual(details, ["broken: BrokenPipeError: pipe", "broken: BrokenPipeError: other"])
 
+    def test_two_listeners_failing_on_everything_count_only_the_runs_events(self):
+        """(ac): failures on Strata's own error and count lines are never counted."""
+        def named(name):
+            def listener(record):
+                raise ValueError("boom")
+            listener.__name__ = name
+            return listener
+
+        recorder = Recorder(self.log, [named("A"), named("B")])
+        for n in range(3):
+            recorder.emit("burst", test="t1", burst=n + 1)
+        recorder.emit("run-ended", status="completed", exitCode=0)
+        recorder.emit("burst", test="t1", burst=4)
+        recorder.close()
+        got = [(line["type"], line.get("detail")) for line in self.lines()]
+        self.assertEqual(got, [
+            ("burst", None), ("strata-error", "A: ValueError: boom"), ("strata-error", "B: ValueError: boom"),
+            ("burst", None), ("burst", None),
+            ("strata-error", "A: ValueError: boom (2 more times)"),
+            ("strata-error", "B: ValueError: boom (2 more times)"),
+            ("run-ended", None), ("burst", None),
+            ("strata-error", "A: ValueError: boom (2 more times)"),
+            ("strata-error", "B: ValueError: boom (2 more times)"),
+        ])
+
+    def test_a_key_first_seen_on_an_error_line_stays_in_the_log(self):
+        """(ac): a listener failing only on strata-error lines gets one line, run log only, and no count line."""
+        seen = []
+
+        def broken(record):
+            raise ValueError("broke")
+
+        def picky(record):
+            if record["type"] == "strata-error":
+                raise KeyError("picky broke")
+
+        recorder = Recorder(self.log, [broken, picky, lambda record: seen.append(record.get("detail"))])
+        for n in range(3):
+            recorder.emit("burst", test="t1", burst=n)
+        recorder.close()
+        details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
+        self.assertEqual(sum(1 for d in details if d.startswith("picky: ")), 1)
+        self.assertEqual(details[-1], "broken: ValueError: broke (2 more times)")
+        self.assertFalse(any(d and d.startswith("picky: ") for d in seen))
+
+    def test_a_ctrl_c_in_a_later_listener_keeps_the_earlier_error(self):
+        """(ac): the held failure is reported even when a later listener raises KeyboardInterrupt."""
+        def broken(record):
+            raise ValueError("broke")
+
+        def interrupter(record):
+            raise KeyboardInterrupt
+
+        recorder = Recorder(self.log, [broken, interrupter])
+        with self.assertRaises(KeyboardInterrupt):
+            recorder.emit("burst", test="t1", burst=1)
+        got = [(line["type"], line.get("detail")) for line in self.lines()]
+        self.assertEqual(got, [("burst", None), ("strata-error", "broken: ValueError: broke")])
+
+    def test_a_listener_with_ever_new_messages_is_capped(self):
+        """(ac): 20 distinct keys per listener; the rest is one count line."""
+        counter = iter(range(100))
+
+        def broken(record):
+            raise ValueError(str(next(counter)))
+
+        recorder = Recorder(self.log, [broken])
+        for n in range(30):
+            recorder.emit("burst", test="t1", burst=n)
+        details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
+        self.assertEqual(len(details), 20)
+        recorder.close()
+        recorder.close()
+        details = [line["detail"] for line in self.lines() if line["type"] == "strata-error"]
+        self.assertEqual(len(details), 21)
+        self.assertEqual(details[-1], "broken: 10 more errors of other kinds")
+
     def test_each_listener_gets_its_own_copy_of_the_record(self):
         """R1: a listener that changes its record changes nothing for the others, the caller or the file."""
         seen = []

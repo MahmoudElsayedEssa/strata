@@ -26,6 +26,9 @@ def _test_id(args):
     return None
 
 
+MAX_KEYS_PER_LISTENER = 20  # distinct (error type, message) first lines per listener; the rest is counted
+
+
 class Recorder:
     """The run log plus listeners; it has the run log's `emit`, `test_folder`, `folder` and `close`.
 
@@ -36,7 +39,10 @@ class Recorder:
     def __init__(self, runlog, listeners=()):
         self.runlog = runlog
         self.listeners = list(listeners)
-        self._errors = {}  # (listener name, error type, message) -> [listener, repeats not yet said]
+        # (listener name, error type, message) -> [listener, repeats not yet said, deliver count lines]
+        self._errors = {}
+        self._keys = {}  # listener name -> number of keys in _errors
+        self._overflow = {}  # listener name -> [listener, errors of other kinds not yet said]
 
     @property
     def folder(self):
@@ -52,53 +58,90 @@ class Recorder:
         """The run log first (its exceptions reach the caller); then each listener, in order.
 
         A listener's `Exception` is held until every listener had the event; then it becomes one `strata-error` in
-        the run log, also sent to every listener but the one that failed. The same error again is only counted and
-        said once before `run-ended` and at `close`. A listener failing on such a line is logged, never sent on, so
-        there is no nesting. `KeyboardInterrupt` passes.
+        the run log, also sent to every listener but the one that failed (changed by 7h-2). The same error again is
+        only counted and said once before `run-ended` and at `close`. Counts are failures on the run's own events:
+        a listener failing on a `strata-error` line (a first line or a count line) is never counted; a new kind is
+        written once to the run log only (no count line is ever sent to listeners for it). A listener has at most
+        `MAX_KEYS_PER_LISTENER` kinds; later new ones are counted in one line ("N more errors of other kinds").
+        `KeyboardInterrupt` passes, after the failures held so far are reported.
         """
         if type == "run-ended":
             self._say_counts()
         record = self.runlog.emit(type, **fields)
         failures = []
-        for listener in list(self.listeners):
-            try:
-                listener(dict(record))
-            except Exception as error:  # FR-K3: one listener failing never stops the others or the plan
-                failures.append((listener, error))
-        for listener, error in failures:
-            self._report(listener, error)
+        try:
+            for listener in list(self.listeners):
+                try:
+                    listener(dict(record))
+                except Exception as error:  # FR-K3: one listener failing never stops the others or the plan
+                    failures.append((listener, error))
+        finally:
+            self._report_all(failures)
         return record
 
-    def _report(self, failed, error, deliver=True):
+    def _report_all(self, failures):
+        written = []
+        for listener, error in failures:
+            line = self._report(listener, error)
+            if line is not None:
+                written.append((listener, line))
+        for listener, line in written:  # after all first lines are in the log, so no failure is counted twice
+            self._deliver(line, listener)
+
+    def _report(self, failed, error):
+        """Count a failure on a run event; the record of a new first line, else None."""
         name = _name(failed)
         key = (name, type_name(error), str(error))
         if key in self._errors:
             self._errors[key][1] += 1
-            return
-        self._errors[key] = [failed, 0]
-        self._write_error("%s: %s: %s" % key, failed, deliver)
+            return None
+        if self._keys.get(name, 0) >= MAX_KEYS_PER_LISTENER:
+            self._overflow.setdefault(name, [failed, 0])[1] += 1
+            return None
+        self._add_key(key, failed, True)
+        return self._write("%s: %s: %s" % key)
 
-    def _write_error(self, detail, failed, deliver):
+    def _add_key(self, key, failed, deliver):
+        self._errors[key] = [failed, 0, deliver]
+        self._keys[key[0]] = self._keys.get(key[0], 0) + 1
+
+    def _write(self, detail):
         try:
-            record = self.runlog.emit("strata-error", test=None, detail=detail)
+            return self.runlog.emit("strata-error", test=None, detail=detail)
         except Exception:  # the log itself is failing; the caller's next emit will say so
-            return
-        if not deliver:
-            return
+            return None
+
+    def _deliver(self, record, failed):
+        """Send a Strata line to every listener but `failed`. A failure here is never counted: a new kind is
+        written once to the run log only, a known one is left as it is."""
         for listener in list(self.listeners):
             if listener is failed:
                 continue
             try:
                 listener(dict(record))
             except Exception as error:
-                self._report(listener, error, deliver=False)
+                name = _name(listener)
+                key = (name, type_name(error), str(error))
+                if key in self._errors or self._keys.get(name, 0) >= MAX_KEYS_PER_LISTENER:
+                    continue
+                self._add_key(key, listener, False)
+                self._write("%s: %s: %s" % key)
 
     def _say_counts(self):
         for key, entry in list(self._errors.items()):
-            failed, repeats = entry
+            failed, repeats, deliver = entry
             if repeats > 0:
                 entry[1] = 0
-                self._write_error("%s: %s: %s (%d more times)" % (key + (repeats,)), failed, True)
+                line = self._write("%s: %s: %s (%d more times)" % (key + (repeats,)))
+                if line is not None and deliver:
+                    self._deliver(line, failed)
+        for name, entry in list(self._overflow.items()):
+            failed, count = entry
+            if count > 0:
+                entry[1] = 0
+                line = self._write("%s: %d more errors of other kinds" % (name, count))
+                if line is not None:
+                    self._deliver(line, failed)
 
     def close(self):
         self._say_counts()
