@@ -21,20 +21,24 @@ ended is reaped and not a zombie that `os.kill(pid, 0)` reads as alive (7z2 R3).
 """
 import dataclasses
 import hmac
+import html
 import json
 import os
 import re
 import secrets
 import stat
 import sys
+import tempfile
 import threading
 import urllib.parse
 import webbrowser
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 from strata import adb, cli, control, doctor, history, launch, lock, plan, prepare, recipes, report, rules
+from strata import replay as replays
 from strata import journal as journals
 from strata import profile as profiles
 from strata import runfolder, runner
@@ -53,6 +57,10 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
 }
+# What `report.render` writes needs one inline style block and nothing else (no script, image, data: or url()); evidence
+# is plain relative links. The report route alone gets this narrower policy; run data cannot run script or submit.
+REPORT_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; "
+                 "frame-ancestors 'none'; sandbox")
 JSON_TYPE = "application/json; charset=utf-8"
 PAGE_FILES = {
     "": ("index.html", "text/html; charset=utf-8"), "index.html": ("index.html", "text/html; charset=utf-8"),
@@ -60,7 +68,7 @@ PAGE_FILES = {
 }
 RUN_KEYS = ("screens", "recipes", "events", "seed", "maxMinutes", "noCaptures", "allowProductionBackend",
             "skipRefused", "consent")
-REPLAY_KEYS = ("run", "target", "untilFirst")
+REPLAY_KEYS = ("run", "target", "untilFirst", "consent")
 PLAN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 EVIDENCE = re.compile(r"tests/(t[0-9]+)/evidence/([A-Za-z0-9][A-Za-z0-9._-]*)")
 FROM = re.compile(r"[0-9]{1,9}")
@@ -82,6 +90,7 @@ _ROUTES = tuple((verb, re.compile(pattern), name) for verb, pattern, name in (
     ("POST", r"api/runs/(?P<run>[^/]+)/stop", "_run_stop"),
     ("GET", r"api/runs/(?P<run>[^/]+)/report", "_run_report"),
     ("GET", r"api/runs/(?P<run>[^/]+)/files/(?P<path>.+)", "_run_file"),
+    ("GET", r"api/runs/(?P<run>[^/]+)/(?P<path>tests/.+)", "_run_file"),  # the report's own relative links
     ("GET", r"api/findings", "_findings"),
     ("POST", r"api/restore", "_restore"),
     ("POST", r"api/replay", "_replay"),
@@ -138,7 +147,8 @@ def _one(query, key, default=None):
 
 def _read_file(path, limit=None):
     """The bytes of a plain file, or None: never through a link, never a device or a folder."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    # O_NONBLOCK: opening a named pipe for reading waits for a writer for ever; it is a thread lost, and not a file
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         descriptor = os.open(str(path), flags)
     except (OSError, ValueError):
@@ -248,6 +258,7 @@ class App:
             raise _Problem(404, "Not found.")
         if any(ord(c) < 32 or c in "\x7f\\" for c in rest):
             raise _Problem(404, "Not found.")
+        self._reap()  # before anything reads a pid or a lock: a child that ended and was not waited for reads alive
         origin = headers.get("origin")
         if (origin is not None and origin not in self.origins) or (method == "POST" and origin is None):
             raise _Problem(403, "This page may not ask for that.")
@@ -274,8 +285,6 @@ class App:
             if verb != method:
                 allowed.append(verb)
                 continue
-            if rest.startswith("api/runs") or rest == "api/replay":
-                self._reap()
             return getattr(self, name)(found, fields, body)
         if allowed:
             return _json(405, {"error": "That is not served with %s." % method}, Allow=", ".join(allowed))
@@ -436,22 +445,31 @@ class App:
                 return _json(200, {key: value for key, value in data.items() if key != "type"})
         raise Refused("Strata could not estimate the run.")
 
+    def _consent(self, env, options, tests, data):
+        """The first-run question on a real phone (FR-S14), answered by the page: None when nothing is needed or the
+        person's `consent: true` was recorded, else the 409 that lists the settings. Never `yes`, never a question."""
+        prepared = prepare.open_device(
+            runner._profile_ref(options), captures_off=options.no_captures, adb_path=env.adb_path, run=env.run,
+            make_device=env.make_device, env=env.environ, journal_folder=env.journal_folder)
+        keys = prepare.setting_keys(tests, [name for name, _ in prepared.skipped])
+        if not rules.consent_needed(prepared.serial, prepared.facts.emulator, env.consent_folder, keys):
+            return None
+        if data.get("consent") is not True:
+            return _json(409, {"consentNeeded": keys})
+        try:
+            rules.record_consent(prepared.serial, env.consent_folder, keys)  # the person's yes in the dialog
+        except OSError as error:
+            raise Refused("Strata could not record your answer: %s." % runner._text(error))
+        return None
+
     def _run_start(self, found, query, body):
         data = _object(body)
         options = self._options(data, detach=True)
         env, lines = self._captured()
         _, _, _, tests = runner.tests_for(options, env)
-        prepared = prepare.open_device(
-            runner._profile_ref(options), captures_off=options.no_captures, adb_path=env.adb_path, run=env.run,
-            make_device=env.make_device, env=env.environ, journal_folder=env.journal_folder)
-        keys = prepare.setting_keys(tests, [name for name, _ in prepared.skipped])
-        if rules.consent_needed(prepared.serial, prepared.facts.emulator, env.consent_folder, keys):
-            if data.get("consent") is not True:
-                return _json(409, {"consentNeeded": keys})
-            try:
-                rules.record_consent(prepared.serial, env.consent_folder, keys)  # the person's yes in the dialog
-            except OSError as error:
-                raise Refused("Strata could not record your answer: %s." % runner._text(error))
+        asked = self._consent(env, options, tests, data)
+        if asked is not None:
+            return asked
         outcome = launch.detach(options, env, tests=tests)
         if outcome.exit_code != 0:
             return _json(409, {"error": _reason(lines, "The run could not be started."), "exitCode": outcome.exit_code})
@@ -469,9 +487,17 @@ class App:
             raise _Problem(400, "target must be a finding id (F-0001) or a test id (t1).")
         if type(until_first) is not bool:
             raise _Problem(400, "untilFirst must be true or false.")
+        self._flag(data, "consent")
         options = runner.Options(profile=self.profile, runs=self.runs, json=True, detach=True,
                                  replay={"target": target, "run": run, "untilFirst": until_first})
         env, lines = self._captured()
+        # the test a replay sends is built here too, to know which settings it changes; a refusal is the one
+        # `launch.replay` would give
+        _, catalogue = runner.profile_for(options)
+        test = replays.build_test(replays.load(self.runs, target, run), catalogue, until_first)
+        asked = self._consent(env, options, [test], data)
+        if asked is not None:
+            return asked
         outcome = launch.replay(options, env)
         if outcome.exit_code != 0:
             return _json(409, {"error": _reason(lines, "The replay could not be started."),
@@ -551,7 +577,8 @@ class App:
         results = self._results(folder)
         if results is None:
             raise _Problem(404, "This run has no results yet.")
-        return 200, {"Content-Type": "text/html; charset=utf-8"}, report.render(results, shareable == "1").encode("utf-8")
+        return (200, {"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": REPORT_POLICY},
+                report.render(results, shareable == "1").encode("utf-8"))
 
     def _run_file(self, found, query, body):
         """Only `tests/<tN>/evidence/<file>` of one run, `.png` or `.ui.xml`, with no link on the way."""
@@ -626,6 +653,8 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status, headers, payload):
+        if self.request_version == "HTTP/0.9":  # a line with no version: still answer with a status line and headers
+            self.request_version = "HTTP/1.0"
         try:
             self.send_response(status)
             for key, value in headers.items():
@@ -637,6 +666,15 @@ class _Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             pass  # the page went away
         self.close_connection = True
+
+    def send_error(self, code, message=None, explain=None):
+        """The standard library's own error pages (a bad request line, a line that is too long, a method it does not
+        know) are HTML without the security headers and echo the request: answer as the API does, with a fixed text."""
+        try:
+            phrase = HTTPStatus(code).phrase
+        except ValueError:
+            phrase = "Error"
+        self._send(*self.box.app.reply(code, {"error": phrase + ".", "exitCode": 2}))
 
     def _serve(self):
         app = self.box.app
@@ -669,6 +707,28 @@ def _write_now(text):
     sys.stdout.flush()
 
 
+def _redirect_file(address):
+    """The page the browser is opened on: an owner-only file (`mkstemp`: mode 0600, a random name) that forwards to the
+    address, so the token is never in the browser's command line (a process list shows that to every user of this
+    computer). None when it cannot be written: nothing is opened, and the address is printed all the same."""
+    page = ('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s"><title>Strata</title>'
+            '<p><a href="%s">Open Strata</a></p>' % (html.escape(address), html.escape(address)))
+    try:
+        descriptor, name = tempfile.mkstemp(prefix="strata-ui-", suffix=".html")
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(page)
+    except OSError:
+        try:
+            os.remove(name)
+        except OSError:
+            pass
+        return None
+    return name
+
+
 def _handler(box):
     return type("Handler", (_Handler,), {"box": box})
 
@@ -683,6 +743,7 @@ def serve(runs, profile=None, port=0, open_browser=True, server_class=ThreadingH
     if type(port) is not int or not 0 <= port <= 65535:
         raise Refused("The port must be a whole number from 0 to 65535.")
     box = SimpleNamespace(app=None)
+    redirect = None
     try:
         server = server_class((HOST, port), _handler(box))
     except OSError as error:
@@ -700,10 +761,17 @@ def serve(runs, profile=None, port=0, open_browser=True, server_class=ThreadingH
             write("Strata is running at %s\nOpen it in a browser on this computer. Press Ctrl-C to stop the page; "
                   "a run started from it keeps going.\n" % address)
         if open_browser:
-            try:
-                opener(address)
-            except Exception:
-                pass  # the address is printed: the person can open it
+            redirect = _redirect_file(address)
+            if redirect is not None:
+                try:
+                    opener(Path(redirect).resolve().as_uri())
+                except Exception:
+                    pass  # the address is printed: the person can open it
         server.serve_forever()
     finally:
         server.server_close()
+        if redirect is not None:
+            try:
+                os.remove(redirect)
+            except OSError:
+                pass

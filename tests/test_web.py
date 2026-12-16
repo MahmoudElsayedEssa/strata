@@ -2,12 +2,17 @@
 
 Every request goes through `App.handle`, which is pure; the one test that listens on a socket is the first one."""
 import contextlib
+import html
 import io
 import json
 import os
+import re
 import shlex
+import shutil
+import stat
 import threading
 import unittest
+import urllib.parse
 import urllib.request
 from collections import namedtuple
 from pathlib import Path
@@ -20,7 +25,7 @@ from strata import profile as profile_module, runner
 from tests.test_history import finding as history_finding
 from tests.test_history import results as history_results
 from tests.test_history import test_entry
-from tests.test_launch import FakePopen, LaunchCase
+from tests.test_launch import FIXTURE, FakePopen, LaunchCase
 from tests.test_prepare import FakeRun
 from tests.test_runner import EMULATOR_SERIAL, PRODUCTION
 
@@ -38,6 +43,20 @@ SECURITY = {
 
 def data_of(reply):
     return json.loads(reply.body.decode("utf-8"))
+
+
+class Server:
+    """A server class that binds nothing: `serve` calls `serve_forever` and `server_close` on it."""
+
+    def __init__(self, address, handler):
+        self.server_address = ("127.0.0.1", 5150)
+
+    def serve_forever(self, *args):
+        pass
+
+    def server_close(self):
+        pass
+
 
 
 class WebCase(LaunchCase):
@@ -163,8 +182,8 @@ class ListenTest(WebCase):
         self.assertEqual(calls["address"], ("127.0.0.1", 0))
         self.assertEqual((calls["served"], calls["closed"]), (True, True))
         self.assertEqual(len(opened), 1)
-        self.assertTrue(opened[0].startswith("http://127.0.0.1:5150/") and opened[0].endswith("/"))
-        self.assertIn(opened[0], "".join(printed))
+        self.assertTrue(opened[0].startswith("file:"))  # a private redirect file, never the token (D-B)
+        self.assertRegex("".join(printed), r"http://127\.0\.0\.1:5150/\S+/\n")
         opened.clear()
         web.serve(str(self.runs), port=0, open_browser=False, server_class=Server, opener=opened.append,
                   out=printed.append, static=self.static)
@@ -213,6 +232,55 @@ class ListenTest(WebCase):
         with contextlib.redirect_stdout(spy):
             web.serve(str(self.runs), port=0, open_browser=False, json=True, server_class=Server, static=self.static)
         self.assertTrue(Spy.flushed and "address" in Spy.flushed[0])
+
+    def served_with_a_browser(self, opener):
+        printed = []
+        web.serve(str(self.runs), port=0, open_browser=True, server_class=Server, opener=opener, out=printed.append,
+                  static=self.static)
+        return "".join(printed)
+
+    def test_the_browser_is_given_a_private_file_not_the_token(self):
+        seen = {}
+
+        def opener(url):
+            path = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
+            seen.update(url=url, path=path, text=path.read_text(encoding="utf-8"),
+                        mode=stat.S_IMODE(path.stat().st_mode))
+
+        printed = self.served_with_a_browser(opener)
+        address = re.search(r"http://127\.0\.0\.1:5150/\S+/", printed).group(0)
+        token = address.split("/")[3]
+        self.assertTrue(seen["url"].startswith("file:"))
+        self.assertNotIn(token, seen["url"])
+        self.assertEqual(seen["text"].count(html.escape(address)), 2)  # the refresh and the link
+        self.assertIn('http-equiv="refresh"', seen["text"])
+        self.assertTrue(seen["path"].name.startswith("strata-ui-") and seen["path"].name.endswith(".html"))
+        if os.name != "nt":
+            self.assertEqual(seen["mode"], 0o600)
+        self.assertFalse(seen["path"].exists())  # removed when the server is closed
+
+    def test_no_redirect_file_is_left_when_the_opener_fails(self):
+        seen = {}
+
+        def opener(url):
+            seen["path"] = Path(urllib.request.url2pathname(urllib.parse.urlparse(url).path))
+            raise RuntimeError("no browser")
+
+        printed = self.served_with_a_browser(opener)
+        self.assertIn("http://127.0.0.1:5150/", printed)
+        self.assertFalse(seen["path"].exists())
+
+    def test_no_redirect_file_is_written_without_open_browser(self):
+        with mock.patch.object(web.tempfile, "mkstemp", side_effect=AssertionError("a file was made")):
+            web.serve(str(self.runs), port=0, open_browser=False, server_class=Server, out=[].append,
+                      static=self.static)
+
+    def test_a_redirect_file_that_cannot_be_written_opens_nothing_and_the_address_is_printed(self):
+        opened = []
+        with mock.patch.object(web.tempfile, "mkstemp", side_effect=OSError("no space")):
+            printed = self.served_with_a_browser(opened.append)
+        self.assertEqual(opened, [])
+        self.assertIn("http://127.0.0.1:5150/", printed)
 
     def test_a_port_that_cannot_be_used_is_a_refusal(self):
         class Busy:
@@ -528,6 +596,7 @@ class RunsTest(WebCase):
         self.assertFalse(self.consent.exists())
 
     def test_a_replay_is_started_detached_and_asks_for_nothing_more(self):
+        shutil.copytree(FIXTURE, self.runs)  # the server builds the replayed test to know what it changes
         outcome = SimpleNamespace(exit_code=0, run_id="run-20261211-100000", folder=self.runs / "x")
         with mock.patch.object(launch, "replay", return_value=outcome) as replay:
             reply = self.post("api/replay", {"run": RUN_ID, "target": "F-0001", "untilFirst": True})
@@ -550,6 +619,32 @@ class RunsTest(WebCase):
             reply = self.post("api/replay", {"run": RUN_ID, "target": "t1", "untilFirst": False})
         self.assertEqual(reply.status, 409)
         self.assertEqual(data_of(reply)["exitCode"], 2)
+
+    def test_a_replay_on_a_real_phone_asks_for_consent_through_the_page_too(self):
+        shutil.copytree(FIXTURE, self.runs)
+        self.recent("https://stg.etisalat.eg/a")
+        self.fake_run = FakeRun()  # a real phone
+        app = self.make_app()
+        body = {"run": RUN_ID, "target": "F-0001", "untilFirst": False}
+        reply = self.post("api/replay", body, app=app)
+        self.assertEqual(reply.status, 409)
+        data = data_of(reply)
+        self.assertEqual(list(data), ["consentNeeded"])
+        self.assertTrue(data["consentNeeded"])
+        self.assertEqual(self.popen.calls, [])
+        self.assertFalse(self.consent.exists())
+        for wrong in ("yes", 1, None, "true"):
+            with self.subTest(wrong):
+                self.assertEqual(self.post("api/replay", dict(body, consent=wrong), app=app).status, 400)
+        self.assertEqual(self.post("api/replay", dict(body, yes=True), app=app).status, 400)
+        self.assertEqual(self.post("api/replay", dict(body, consent=False), app=app).status, 409)
+        reply = self.post("api/replay", dict(body, consent=True), app=app)
+        self.assertEqual(reply.status, 200, reply.body)
+        self.assertEqual(len(self.popen.calls), 1)
+        recorded = [json.loads(p.read_text(encoding="utf-8")) for p in self.consent.iterdir()]
+        self.assertEqual([r["settings"] for r in recorded], [sorted(data["consentNeeded"])])
+        self.assertIs(self.popen.requests[0]["options"]["yes"], False)
+        self.assertEqual(self.post("api/replay", body, app=app).status, 200)  # remembered
 
     def test_the_estimate_is_a_dry_run_that_changes_nothing(self):
         self.recent("https://stg.etisalat.eg/a")
@@ -729,6 +824,118 @@ class RunFilesTest(WebCase):
         (evidence / "F-0001.ui.xml").write_text("<hierarchy/>", encoding="utf-8")
         (folder / "tests" / "t1" / "manifest.json").write_text("{}", encoding="utf-8")
         return folder
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no named pipes here")
+    def test_a_pipe_named_like_evidence_never_blocks_a_thread(self):
+        folder = self.evidence_run()
+        fifo = folder / "tests" / "t1" / "evidence" / "F-0006.png"
+        os.mkfifo(str(fifo))
+        answers = []
+        worker = threading.Thread(
+            target=lambda: answers.append(self.get("api/runs/%s/files/tests/t1/evidence/F-0006.png" % RUN_ID)),
+            daemon=True)
+        worker.start()
+        worker.join(5)
+        if worker.is_alive():  # let the stuck thread go, then fail
+            try:
+                os.close(os.open(str(fifo), os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+            worker.join(5)
+            self.fail("a pipe named like an evidence file blocked the request")
+        self.assertEqual(answers[0].status, 404)
+
+    def report_run(self):
+        folder = self.evidence_run()
+        results = self.finished_results()
+        results["findings"][0]["evidence"] = {
+            "capture": {"state": "kept", "file": "evidence/F-0001.png", "offsetS": 1, "screen": "Home"},
+            "uiDump": {"state": "kept", "file": "evidence/F-0001.ui.xml"}, "log": ["E/x boom"], "logOmitted": 0}
+        runfolder.write_json(folder / runfolder.RESULTS, results)
+        return folder
+
+    def test_the_report_is_served_under_its_own_narrow_policy(self):
+        self.report_run()
+        policy = ("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; "
+                  "frame-ancestors 'none'; sandbox")
+        self.assertEqual(web.REPORT_POLICY, policy)
+        for rest in ("api/runs/%s/report" % RUN_ID, "api/runs/%s/report?shareable=1" % RUN_ID):
+            with self.subTest(rest):
+                reply = self.get(rest)
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(reply.headers["Content-Security-Policy"], policy)
+                for key in ("Cache-Control", "X-Content-Type-Options", "Referrer-Policy"):
+                    self.assertEqual(reply.headers[key], SECURITY[key])
+        for name, reply in (("the run", self.get("api/runs/%s" % RUN_ID)),
+                            ("an evidence file", self.get("api/runs/%s/tests/t1/evidence/F-0001.png" % RUN_ID)),
+                            ("a report that is not there", self.get("api/runs/nosuch/report")),
+                            ("a refused report", self.get("api/runs/%s/report?shareable=2" % RUN_ID))):
+            with self.subTest(name):
+                self.assertEqual(reply.headers["Content-Security-Policy"], SECURITY["Content-Security-Policy"])
+
+    def test_the_report_needs_nothing_its_policy_forbids(self):
+        self.report_run()
+        for shareable in ("0", "1"):
+            with self.subTest(shareable):
+                text = self.get("api/runs/%s/report?shareable=%s" % (RUN_ID, shareable)).body.decode("utf-8").lower()
+                self.assertIn("f-0001", text)
+                for forbidden in ("<script", "<img", "<iframe", "data:", "url("):
+                    self.assertNotIn(forbidden, text)
+                self.assertIsNone(re.search(r"<[^>]* on[a-z]+=", text))
+
+    def test_evidence_links_in_the_served_report_open_the_file(self):
+        self.report_run()
+        base = "/%s/api/runs/%s/report" % (self.token, RUN_ID)
+        text = self.get("api/runs/%s/report" % RUN_ID).body.decode("utf-8")
+        links = [html.unescape(h) for h in re.findall(r'href="(tests/[^"]+)"', text)]
+        self.assertTrue(links)
+        kinds = set()
+        for link in links:
+            with self.subTest(link):
+                joined = urllib.parse.urljoin(base, link)
+                reply = self.get(joined[len("/%s/" % self.token):])
+                self.assertEqual(reply.status, 200)
+                kinds.add(reply.headers["Content-Type"].split(";")[0])
+        self.assertEqual(kinds, {"image/png", "text/plain"})
+        for rest in ("tests/t1/../../x", "tests/t1/%2e%2e/%2e%2e/x", "tests/t1/manifest.json",
+                     "tests/t1/evidence/../manifest.json"):
+            with self.subTest(rest):
+                self.assertEqual(self.get("api/runs/%s/%s" % (RUN_ID, rest)).status, 404)
+
+    def test_every_request_reaps_before_it_reads_a_lock(self):
+        """A child that ended and was not waited for reads alive: restore would be refused as busy (R2)."""
+        from strata.lock import DeviceLock
+
+        class Child:
+            reaped, polls = False, 0
+
+            def poll(self):
+                self.polls += 1
+                self.reaped = True
+                return 0
+
+        child = Child()
+        app = self.make_app(popen=lambda *a, **k: child, alive=lambda pid: not child.reaped)
+        app.env.popen(["x"])
+        DeviceLock(EMULATOR_SERIAL, "run-x", self.locks, alive=lambda pid: True).acquire()
+        reply = self.post("api/restore", {}, app=app)
+        self.assertEqual(reply.status, 200, reply.body)  # the dead run's lock was taken over
+        self.assertEqual(child.polls, 1)
+        self.assertEqual(app.children, [])
+        for rest in ("api/recipes", "api/device", "app.js", "api/plans", ""):
+            with self.subTest(rest):
+                again = Child()
+                other = self.make_app(popen=lambda *a, **k: again)
+                other.env.popen(["x"])
+                with mock.patch.object(doctor, "check", return_value={"ok": True}):
+                    self.get(rest, app=other)
+                self.assertEqual(again.polls, 1)
+        wrong = Child()
+        other = self.make_app(popen=lambda *a, **k: wrong)
+        other.env.popen(["x"])
+        self.get("api/recipes", app=other, prefix="/wrong/")
+        self.get("api/recipes", app=other, Host="evil.example")
+        self.assertEqual(wrong.polls, 0)  # nothing is done for a request that fails the token or Host check
 
     def test_evidence_is_served_with_its_type(self):
         self.evidence_run()
@@ -978,6 +1185,30 @@ class AdapterTest(WebCase):
         self.assertEqual(status, 500)
         self.assertNotIn(self.token.encode(), body)
         self.assertNotIn(self.token, head)
+
+    def test_a_request_with_no_version_still_gets_a_status_line_and_the_headers(self):
+        status, head, body = self.exchange(b"GET /%s/api/recipes\r\n\r\n" % self.token.encode())
+        self.assertEqual(status, 403)  # no Host header in a 0.9 line
+        for key, value in SECURITY.items():
+            self.assertIn("%s: %s" % (key, value), head)
+
+    def test_the_standard_library_error_pages_are_json_with_the_security_headers(self):
+        long_line = b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n"
+        for name, request in (("bad request line", b"GARBAGE\r\n\r\n"), ("too long", long_line),
+                              ("unknown method", b"TRACE /x HTTP/1.1\r\nHost: x\r\n\r\n"),
+                              ("bad version", b"GET /x HTTP/9.9\r\n\r\n"),
+                              ("an echo bait", b"<script>alert(1)</script> / / /\r\n\r\n")):
+            with self.subTest(name):
+                status, head, body = self.exchange(request)
+                self.assertGreaterEqual(status, 400)
+                for key, value in SECURITY.items():
+                    self.assertIn("%s: %s" % (key, value), head)
+                self.assertIn("application/json", head)
+                data = json.loads(body)
+                self.assertEqual(sorted(data), ["error", "exitCode"])
+                self.assertNotIn("script", head + body.decode("utf-8"))
+                self.assertNotIn("GARBAGE", head + body.decode("utf-8"))
+                self.assertNotIn("<html", body.decode("utf-8").lower())
 
     def test_other_methods_are_405_on_the_socket(self):
         for method in ("HEAD", "PUT", "DELETE", "OPTIONS", "PATCH"):
