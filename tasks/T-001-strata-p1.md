@@ -909,6 +909,483 @@ Own run: `python3 -m unittest tests.test_bursts tests.test_engine -v`.
 
 Builder brief: as for steps 3d to 6 above, with step <5x>, "Shared names for step 5" read in full, and the own run command of the step.
 
+### Step 7 (faces: event stream and detached runs, command line with JSON, reports and history, web page): split into 7a to 7t
+
+Planner (Opus 5.5), 2026-12-16. Base `T-001`; gate `sh scripts/agent/gate.sh T-001` (the verifier runs it). No migrations in this project, so no version is reserved. Python 3.9, standard library, `unittest`; every new test is seen failing for the right reason before its code exists. `FakeDevice` only (no real device), no real sleeps (clock and sleep are passed in), threads only through an injected `spawn` that tests run inline, no network except one loopback test in 7r, no write outside temp folders. No step edits `strata/adb.py` or `tests/fakes.py`. Planned against step 5g as merged into `T-001` at 938cf18 (`bursts.run_test`; `_hook` calls `test_started(test, folder)`, `boundary(test_id, n)`, `test_ended(result)`, a missing hook is a no-op; the replay dict also carries `folder`, the recorded test folder). 7i and 7n are the only steps that edit `strata/bursts.py`. No existing test pins a count; existing tests that pin changing behaviour are named in their step.
+
+**Options and choice.** (1) Put the run in `cli.py`: one large file, testable only through argparse, and the web page would repeat it. (2) A server that owns the runs: contradicts ADR 0003 (a server crash would kill runs). (3) **Chosen:** small modules per concern (plan, prepare, observer, recorder, results, history, report, control, runner, launch) that the command line and the web page both call; a run is its own process that writes files (ADR 0003); a `Recorder` around `RunLog` sends every event to the manifest, `results.json` and the console, so one event stream feeds every face (spec section 6). For the observer to learn the app's pids and the opened screen, 5g's `boundary(test_id, n)` is not enough: (a) its own `ps` per boundary costs a device call (NFR-3); (b) a new `boundary` signature breaks 5g's tests; (c) **chosen:** new optional hooks (`opened`, `burst_started`, `measured`, `burst_cut`), no-ops when missing, so 5g's tests stay as they are. The web page is built from the approved T-002 prototype (`design/prototype/`, T-002 Status done, owner "Looks good"), so it needs no new design decision; its language question is listed under Open and blocks nothing.
+
+**Order (waves; steps in one wave share no file).**
+- Wave 1, all parallel: **7a**, **7b**, **7c**, **7d**, **7f**, **7g**, **7h**.
+- Wave 2, parallel: **7e** (after 7d: `runfolder.write_json`), **7i** (after 7b), **7j** (after 7d), **7k** (after 7d), **7l** (after 7g).
+- Wave 3, parallel: **7m** (after 7a, 7c, 7d, 7e, 7f, 7g, 7h, 7i, 7j), **7n** (after 7i), **7o** (after 7j, 7k; calls `runner.run` by its Shared name, tests patch it).
+- Wave 4, parallel: **7p** (after 7m, 7o, 7l), **7q** (after 7m: names the final flags), **7r** (after 7m, 7o, 7l, 7e).
+- Wave 5: **7s** (after 7r). Wave 6: **7t** (after 7s; same files).
+
+| Step | Creates | Edits |
+|---|---|---|
+| 7a | — | `strata/engine.py`, `strata/redact.py`, `strata/http.py`, `tests/test_engine.py`, `tests/test_redact.py`, `tests/test_http.py` |
+| 7b | — | `strata/measure.py`, `strata/stress_display.py`, `strata/logstream.py`, `strata/detectors.py`, `strata/evidence.py`, `tests/test_measure.py`, `tests/test_stress_display.py`, `tests/test_logstream.py`, `tests/test_detectors.py`, `tests/test_evidence.py` |
+| 7c | `strata/recipes.py`, `strata/plan.py`, `recipes/{sweep,taps,fast,restore,offline,rotate,largescreen,bigtext,chaos}.json`, `tests/test_recipes.py`, `tests/test_plan.py`, `tests/fixtures/plans/` | — |
+| 7d | `strata/runfolder.py`, `strata/results.py`, `tests/test_runfolder.py`, `tests/test_results.py` | — |
+| 7e | `strata/history.py`, `tests/test_history.py` | — |
+| 7f | `strata/report.py`, `tests/test_report.py` | — |
+| 7g | `strata/prepare.py`, `tests/test_prepare.py`, `tests/fixtures/device/written/prepare/` | `strata/errors.py` |
+| 7h | `strata/recorder.py`, `strata/console.py`, `strata/manifests.py`, `tests/test_recorder.py`, `tests/test_console.py`, `tests/test_manifests.py` | `strata/runlog.py`, `strata/manifest.py`, `tests/test_runlog.py`, `tests/test_manifest.py` |
+| 7i | `strata/observe.py`, `tests/test_observe.py`, `tests/fixtures/device/written/observe/` | `strata/bursts.py`, `tests/test_bursts.py` |
+| 7j | `strata/control.py`, `tests/test_control.py` | — |
+| 7k | `strata/replay.py`, `tests/test_replay.py`, `tests/fixtures/replay/` | — |
+| 7l | `strata/doctor.py`, `tests/test_doctor.py`, `tests/fixtures/device/written/doctor/` | — |
+| 7m | `strata/runner.py`, `tests/test_runner.py` | — |
+| 7n | — | `strata/observe.py`, `strata/bursts.py`, `tests/test_observe.py`, `tests/test_bursts.py` |
+| 7o | `strata/launch.py`, `tests/test_launch.py` | — |
+| 7p | — | `strata/cli.py`, `tests/test_cli.py` |
+| 7q | `skills/strata/SKILL.md`, `tests/test_skill.py` | — |
+| 7r | `strata/web.py`, `tests/test_web.py` | — |
+| 7s | `strata/web/index.html`, `strata/web/app.js`, `strata/web/app.css`, `tests/test_web_page.py` | — |
+| 7t | — | `strata/web/index.html`, `strata/web/app.js`, `strata/web/app.css`, `tests/test_web_page.py` |
+
+Every step also adds one Log line to this file (Log only). `docs/schema.md`, `docs/spec.md` and `STATE.md` are the lead's (list at the end of this section).
+
+**Shared names for step 7 (fixed; a change goes here first).**
+- Run folder (FR-R1): `<runs>/<YYYY-MM-DD_HH-MM-SS>/`, `<runs>` = `strata-runs` in the current folder unless `--runs`; run id `run-YYYYMMDD-HHMMSS` (one per folder; a second run in the same second gets `-2` on both). Files: `events.ndjson`, `results.json`, `report.html`, `report-shareable.html`, `request.json` (the run's options), `run.pid` (`{"pid"}`, written by the process that runs), `stop` (one line per stop request; level = lines, at most 2), `strata.log` (stdout and stderr of a detached run), `tests/<tN>/{manifest.json, bursts/, evidence/}`. History: `<runs>/index.json`. Plans: `profiles/<profile>/plans/<name>.json` or any path. Built-in recipes: `recipes/<name>.json` at the repo root (same root as `profiles/`).
+- Device-side state outside the run folder: journal `~/.strata/journal/` (unchanged), locks `prepare.LOCKS = ~/.strata/locks`, consent `prepare.CONSENT = ~/.strata/consent`.
+- Exit codes (FR-R8): `errors.Refused.exit_code` 2; new `errors.NotRestored(Refused)` with `exit_code = 4`; `adb.AdbNotFound`, `NoDevice`, `SeveralDevices` become `Refused` in `prepare` (message kept). Under `--json` an error prints exactly one object `{"error": <message>, "exitCode": <n>}` on stdout; for `run` it is one event line `{"type": "run-ended", "status": "refused", "exitCode": n, "reason": ...}`.
+- Plan file (7c): `{"schema": "strata/1", "name", "seed"?, "maxMinutes"? (plan limit), "tests": [{"screen": <id>, "recipe": <name> | <recipe dict>, "events"?, "seed"?, "maxMinutes"?}]}`. Test dict as in step 5's Shared names; every test leaves the loader with an `int` seed >= 0 (given, plan seed, or drawn with `random.SystemRandom` and kept), and `plan.check_tests(tests)` refuses (exit 2) an empty list, a repeated id, a test without an int seed, screen dict or recipe dict, or `events` < 1. The runner calls `check_tests` for every source (grid, plan file, replay).
+- Recipe (7c): step 5's recipe keys plus `description`; `recipes.MAX_BURST = 500` (5b Handoff: Windows command-line limit); `recipes.digest(recipe)` = first 16 hex characters of SHA-256 over the checked recipe without `description` (`sort_keys`, compact separators, `ensure_ascii=False`); `capturesEveryBurst` maps to `captures.notes_before_run`'s `needs_captures`.
+- `results.json` additions (7d; the lead copies them into schema.md): `problems[]` (`{key, expected, actual, test?}`, the engine summary's), `tests[].recipe.digest`, `tests[].capture` (the aborted test's capture dict or absent), `tests[].notes` (when 5g set them), `bursts[].cut` (7n: why Strata stopped the burst, or absent). `tests[]` holds `findingIds`, not the hook dicts. `app.buildType` is `"debug"` (Strata runs only debuggable builds) and `app.flavor` null. `backend.evidence[].calls` counts the lines naming that host at the cold start.
+- New optional hooks (7i adds the calls in `bursts.py`; a missing hook is a no-op): `opened(test_id, opened)` after every `screens.open_screen` that returns (start, reopen, recovery; `opened` is the `screens.Opened`), `burst_started(test_id, n)` right before `monkey.run`, `measured(test_id, n, pids)` right after `_measure` and before `boundary`, and (7n) `burst_cut(test_id, n) -> str | None` right after `monkey.run`.
+- `recorder.Recorder(runlog, listeners=())` with `emit`, `test_folder`, `folder`, `close`, `add(listener)`; a listener is `callable(record)` where `record` is the dict `RunLog.emit` wrote (7h makes `emit` return it). `recorder.Hooks(*parts)` fans every hook out to each part that has it; `boundary` lists are joined in part order.
+- `observe.Observer(device, journal, profile, app, policy, runlog, backend, run_id, spawn=None, clock=time.monotonic, sleep=time.sleep)`: hooks `test_started`, `opened`, `burst_started`, `measured`, `boundary`, `test_ended`; listener `on_event(record)`; `findings` (a `findings.Findings`); `end_run() -> list` of finding dicts added after the last test (7i: returns []; 7n: the leak wait). A dict returned from `boundary` is `{"kind", "id", "signature"}` (a finding) or `{"kind": "backend", "class": "production", "host"}`.
+- `manifests.ManifestWriter(app, backend, facts, environment, profile)`: hooks `test_started`, `opened`, `test_ended`; listener `__call__(record)`. `manifest.Manifest.set_start(**fields)` (7h) updates `start` keys and writes.
+- `prepare` (7g): `adb_command(adb_path, args, run=subprocess.run, timeout=30) -> str`, `start_server`, `devices(adb_path, run)`, `connected(adb_path, serial, run) -> bool`, `ENV_COMMAND`, `read_environment(device) -> dict`, `Prepared` (`adb_path, serial, device, journal, facts, profile, catalogue, app, policy, skipped, environment, started_at`), `open_device(profile_ref, serial=None, package=None, captures_off=False, adb_path=None, run=subprocess.run, make_device=None, env=os.environ, journal_folder=None) -> Prepared` (reads only), `take_device(prepared, run_id, lock_folder=LOCKS, alive=None) -> DeviceLock` (lock, then leftovers), `setting_keys(tests, skipped_names)`, `ask_consent(prepared, tests, yes, interactive, json_mode, ask=None, folder=CONSENT)`, `cold_start(prepared, clock, sleep, spawn, wait_s=COLD_START_S) -> ColdStart(backend, calls, decided_at)`, `passive_backend(prepared) -> ColdStart`.
+- `control` (7j): `detach(folder, popen=subprocess.Popen, os_name=os.name, executable=sys.executable) -> pid`, `status(root, ref, alive=lock.pid_alive) -> dict`, `wait(root, ref, timeout, clock, sleep, poll=1.0, alive=lock.pid_alive) -> dict`, `stop(root, ref) -> dict`, `StopSource(folder)` (`__call__() -> 0|1|2`, `interrupted()`, `install(signal_module) -> restore callable`).
+- `runner` (7m): `Options` (`profile, device, package, screens, recipes, plan, events, seed, max_minutes, dry_run, detach, json, yes, allow_production_backend, skip_refused, no_captures, runs, from_request, replay`), `Env` (injectables, below), `Outcome(exit_code, run_id, folder)`, `run(options, env=None, tests=None) -> Outcome` (`tests` given: the plan loader is skipped, `check_tests` is not), `options_to_request(options) -> dict`, `options_from_request(dict) -> Options`.
+- `launch` (7o): `detach(options, env) -> Outcome` (prints the run id), `child(folder, env) -> Outcome`, `replay(options, env) -> Outcome`. `web.serve(runs, profile=None, port=0, open_browser=True, server_class=ThreadingHTTPServer, opener=webbrowser.open) -> None` (7r).
+- `run --from-request <folder>` is the hidden argument a detached child runs with.
+
+#### Step 7a: leftovers in the engine, redaction and HTTP (Handoff (o), 6c-2 path note, (q); about 9 tests)
+
+Engine (Handoff (o)): (1) `run_plan` with an empty `tests` list raises `Refused("The plan has no tests; ...")` before any device call (FR-R8: a bad plan is exit 2). (2) `ready.refuse_if_locked` raising any other `Exception` or a `KeyboardInterrupt` becomes `Refused` naming it (exit 2), nothing else sent. (3) Tests refused by `skip_refused` get their `notrun` result and `test-ended` right after `run-started`, before the boot-id read and `keep_screen_on`. (4) In the Strata-error branch of `_run_one` (~223-228) `self.results[test id]` is set before any emit. (5) In `_finish`, a `KeyboardInterrupt` during the trailing `_not_run`/`run-ended` emits is swallowed and the summary is built from `self.results`. Redaction: `redact.redact()` masks device paths: after `/data/user/<n>/<package>/`, `/data/data/<package>/`, `/data/user_de/<n>/<package>/`, `/storage/emulated/<n>/` and `/sdcard/` the rest of the path becomes `<path>`; `/system/...` and `/data/app/...` stay (no personal data; native frames need them). HTTP (q): delete the dead `_SEPARATED_NUMBER` rule; docstrings name `v1.20.300` among the names that become `{id}` and "personal names in path segments" as a gap.
+
+`tests/test_engine.py`
+- `test_an_empty_plan_is_refused_before_the_device_is_touched` (FR-R8) — `Refused`, `device.log` empty.
+- `test_a_lock_read_that_fails_is_a_refusal` (FR-D9, FR-R8) — subTests `DeviceTimeout` and `KeyboardInterrupt` from the lock read: `Refused`; the log holds only the lock read.
+- `test_refused_tests_are_ended_right_after_run_started` (FR-S3, FR-K6) — events: `run-started`, `test-ended` t2 `notrun` "not run: not allowed on this backend", then the `BOOT_ID` read. **Update first** `test_skip_refused_marks_tap_tests_not_run` if it pins the old order.
+- `test_a_strata_error_result_survives_a_failing_log` (FR-K3) — `FailingLog` fails at the `strata-error` emit: the summary has t1 `error`.
+- `test_a_third_stop_while_the_log_is_closed_still_returns_the_summary` (FR-K4) — `emit("run-ended")` raises `KeyboardInterrupt`: summary returned, every test once, in plan order.
+
+`tests/test_redact.py` (FR-S7)
+- `test_device_paths_under_the_app_folder_are_masked` — subTests for the five roots; the root and the package stay, `user_201234.json` and folder names are gone.
+- `test_system_and_install_paths_are_left_alone` — `/system/lib64/libc.so`, `/data/app/~~x==/com.x-1/lib/arm64/libfoo.so` unchanged.
+- `test_a_path_in_an_evidence_line_is_masked` — `evidence_line` of an app line with `/data/user/0/<pkg>/cache/a.json`.
+
+`tests/test_http.py` (FR-DT7): `test_a_version_like_segment_becomes_an_id` — `/v1.20.300/items` gives `GET /{id}/items`. Every existing http test stays green after the rule is deleted (that is the proof it was dead).
+
+Own run: `python3 -m unittest tests.test_engine tests.test_redact tests.test_http -v`.
+
+#### Step 7b: leftovers in measure, display stressors, log stream, detectors and evidence (Handoff (m), (n), (p); about 8 tests)
+
+`measure._take_cpu`: ticks held at `(pid, None)` are carried into the life opened by a later readable start time (not counted twice). `stress_display`: `[0-9]{1,6}` instead of `\d{1,6}`. `logstream`: docstring lines 8-9 say a stuck reader is not abandoned or restarted and a reader that ends is restarted; `_restart` stops the old stream with `self._spawn(old.stop)`. `detectors`: `LogScanner` with `pids=None` counts a heap dump as the app's; a comment by `_DAYS_BEFORE` says February is counted as 29 days (the log has no year); no blank line at the end of the file. `evidence`: withheld, no-capture and failed-screencap shots are stamped `time or <device clock read> or self._last_time`; `_CLOCK` uses `[0-9]`; a clock answer without fraction digits or with a literal `%N` is read as the end of that second (`.999`) and noted once per `Evidence` ("device clock has whole seconds only").
+
+- `tests/test_measure.py`: `test_a_start_time_read_again_after_an_unreadable_one_is_not_counted_twice` (FR-M2) — 5/100, 5/150, unreadable/30, 9/45 gives 0.95 s, `atLeast` true.
+- `tests/test_stress_display.py`: `test_non_ascii_digits_are_refused_as_replayed_values` (FR-F3) — Arabic-Indic `٩٠` for rotation and density: `failed`, no device command.
+- `tests/test_logstream.py`: `test_the_old_stream_is_stopped_off_the_callers_thread` — a recording `spawn` receives the old stream's `stop`; the caller never calls it directly.
+- `tests/test_detectors.py`: `test_heap_dump_counts_without_pids` (FR-M7).
+- `tests/test_evidence.py` (FR-E1, FR-S12): `test_a_withheld_shot_is_stamped_with_the_device_clock` (second boundary on a listed screen after a kept picture, a crash line in flight is not given the later shot); `test_a_clock_without_fractions_is_the_end_of_that_second_and_noted_once` (subTests `12-16 10:00:00` and `12-16 10:00:00.%N`); `test_a_clock_with_non_ascii_digits_is_not_read`.
+
+Own run: `python3 -m unittest tests.test_measure tests.test_stress_display tests.test_logstream tests.test_detectors tests.test_evidence -v`.
+
+#### Step 7c: recipes and plans (FR-C2, C3, C8, I5, I7, R8, U6, NFR-6; about 18 tests)
+
+API `strata/recipes.py`: `RECIPES` (repo `recipes/`), `BUILT_IN = ("taps", "fast", "restore", "offline", "rotate", "largescreen", "bigtext", "chaos", "sweep")`, `MIX_KEYS`, `MAX_BURST = 500`; `load_recipe(name_or_path, folder=RECIPES) -> dict` (a name `[a-z0-9_-]+` is `<folder>/<name>.json`, anything else a path); `check_recipe(data, where) -> dict` with defaults filled (`events` 1000, `burst` 100, `throttleMs` 250, `markerEvery` 10, `stressorOrder` `random`, `mix` {}, `stressors` {}); refusals (`Refused`, naming the file and key, closest key suggested): unknown key, `noTap` not a bool, `events` outside 1..1000000, `burst` outside 1..500, `throttleMs` outside 0..10000, a `mix` key outside `MIX_KEYS` or a negative weight, a stressor name not in `{**stress_display.STRESSORS, **stress_app.STRESSORS}` (`language`, `slow_network` are P2), a chance outside 0..1, `stressorOrder` not `random`/`each`, `stay` not `stay`/`roam`, `maxMinutes` not a positive number, `capturesEveryBurst` not a bool, a `noTap: true` recipe with a non-zero weight other than `scroll`/`back`; `list_recipes(folder=RECIPES) -> {"recipes": [...], "problems": [{file, error}]}` sorted by name; `digest(recipe)`.
+Built-in files: from `design/prototype/fixtures/recipes.json`, stressor names renamed (`processdeath` -> `process_death`, `largescreen` -> `large_screen`, `darkmode` -> `dark_mode`, `font` -> `font_size`, `network` -> `offline`, `permission` -> `permission_revoke`; `language` dropped, FR-ST8 is P2); `sweep` has `noTap: true`, `stressorOrder: "each"`, mix `scroll`/`back` only. `locale` is not shipped (FR-C8 "if FR-ST8 holds"; item 16 proved it false).
+
+API `strata/plan.py`: `grid(catalogue, screen_ids, recipe_names, events=None, seed=None, rng=None, recipe_folder=RECIPES) -> [test]` (one test per (screen, recipe), screen-major order, ids `t1`..`tN`, `n` 1..N; `--seed S` gives every test S, else each test draws its own; an unknown screen is refused naming it and up to 3 close ids from `profile.search`; an unknown recipe names the built-ins); `load_plan(name_or_path, profile, catalogue, rng=None, recipe_folder=RECIPES) -> ({"name", "maxMinutes"}, tests)` (a name is `profiles/<profile>/plans/<name>.json`; seed: test, else plan, else drawn; a recipe is a name or an inline dict, both through `check_recipe`); `check_tests(tests)`; `save_plan(path, name, tests, max_minutes=None)` (a recipe whose digest equals the built-in or file of that name is saved by name, else inline; atomic write); `OPEN_S = 6.0`, `BOUNDARY_S = 2.5`; `estimate(tests) -> {"seconds", "parts": [{test, events, paceS, bursts, boundaryS, openS, seconds}], "formula": "events × pace + bursts × boundary + open", "note": "an estimate"}`; `dry_run(tests, backend_class, acknowledged, skipped) -> {"tests", "refused": [{test, recipe, reason}], "skipped": [{stressor, reason}] (only stressors some test can use), "estimate", "captureNotes"}` (refusals from `rules.allowed(..., skip_refused=True)`).
+
+`tests/test_recipes.py`
+- `test_every_built_in_recipe_loads_and_says_whether_it_is_no_tap` (FR-C8).
+- `test_sweep_is_the_only_built_in_no_tap_recipe_and_has_no_tap_weight` (FR-I7, FR-S3).
+- `test_built_in_stressor_names_are_ones_strata_can_apply` (FR-C8, FR-ST0).
+- `test_defaults_are_filled` (schema recipes).
+- `test_unknown_key_is_refused_with_the_closest_name` (FR-R8).
+- `test_bad_values_are_refused` (FR-R8) — subTests: `burst` 0 and 501, chance 1.5, `events` -1, stressor `language`, `stressorOrder` `sometimes`, `noTap` `"yes"`.
+- `test_a_no_tap_recipe_with_tap_weights_is_refused` (FR-I7).
+- `test_digest_changes_with_content_not_with_description` (FR-R5).
+- `test_recipe_by_name_and_by_path`.
+
+`tests/test_plan.py`
+- `test_grid_makes_one_test_per_screen_and_recipe` (FR-C2).
+- `test_a_given_seed_is_used_and_a_missing_one_is_drawn_and_kept` (NFR-6) — fake rng.
+- `test_unknown_screen_or_recipe_is_refused_naming_it` (FR-R8).
+- `test_plan_file_overrides_events_and_recipe_per_test` (FR-C8).
+- `test_bad_plans_are_refused` (FR-R8) — subTests: no tests, seed `"7"`, seed `true`, seed -1, events 0, unknown key, other schema, missing file, bad JSON.
+- `test_check_tests_refuses_a_test_without_a_seed` (FR-R8).
+- `test_a_saved_plan_loads_back_to_the_same_tests` (FR-U6).
+- `test_estimate_shows_its_sum` (FR-C3) — 1000 events at 250 ms, 10 bursts: 250 + 25 + 6 = 281 s.
+- `test_dry_run_lists_refused_recipes_skipped_stressors_and_capture_notes` (FR-C3, FR-S3, FR-D5, FR-S12 d).
+
+Own run: `python3 -m unittest tests.test_recipes tests.test_plan -v`.
+
+#### Step 7d: run folders and results.json (FR-R1, R6, R8, R9, K3, K5, S13; about 16 tests)
+
+API `strata/runfolder.py`: file-name constants of the Shared names; `new_run(root, now) -> (run_id, folder)` (private through `captures.make_private_folder(folder, root=root)`); `find_run(root, ref) -> Path` (`ref` a run id, a folder name or `latest`; `Refused` naming the runs folder); `write_json(path, data)` (temp file in the same folder, `os.replace`, mode 0600, UTF-8, `ensure_ascii=False`; on failure the old file stays and no temp file is left, the error is raised); `read_json(path)` (`Refused` naming the file); `read_events(folder, start=0) -> (events, next)` (a last line without its newline waits for the next call; an unreadable line is skipped and counted in `next`); `write_pid`, `read_pid`; `request_stop(folder) -> 1|2`; `stop_level(folder) -> 0|1|2`.
+API `strata/results.py`: `SCHEMA`; `device_block(facts)`, `app_block(app)`, `backend_block(backend, calls, decided_at)`; `test_entry(result, digest)`; `build(run_id, folder_name, context, tests, findings, summary, strata_errors, started_at, ended_at)` (`summary` = `run_plan`'s; `context` = `{device, app, backend, acknowledged, plan{name, tests}, skipped, notes}`); `refused(run_id, folder_name, context, reason, exit_code=2, started_at=None)` (status `refused`, `tests` [], `restored` true unless exit 4); `ResultsWriter(folder, run_id, folder_name, context, plan_tests, findings_source)`: a Recorder listener that rewrites `results.json` (status `running`, `exitCode` and `restored` null, `tests` = the tests whose `test-ended` came, latest state wins, `findings` = `findings_source()`) on `run-started`, `burst`, `finding`, `test-ended`, `strata-error`; collects `strata-error` records into `stratErrors[]` (`{test, detail, t}`); a write failure never raises (first one kept in `.error`).
+
+`tests/test_runfolder.py`
+- `test_run_folder_and_id_follow_the_clock` (FR-R1).
+- `test_a_second_run_in_the_same_second_gets_its_own_folder` (FR-R1).
+- `test_run_folders_are_private` (FR-S13; POSIX only).
+- `test_a_run_is_found_by_id_folder_or_latest`.
+- `test_an_unknown_run_is_refused_naming_the_runs_folder` (FR-R8).
+- `test_json_is_written_whole_or_not_at_all` (FR-K5) — `os.replace` patched to raise: the old file is intact, no temp file left.
+- `test_events_are_read_from_an_index_and_a_partial_last_line_waits` (FR-C6, FR-U7).
+- `test_stop_requests_count_up_to_two` (FR-K4).
+
+`tests/test_results.py`
+- `test_results_hold_every_schema_key` (FR-R6) — the keys of docs/schema.md `results.json` plus `problems`.
+- `test_device_app_and_backend_blocks` (FR-D4, FR-S2).
+- `test_test_entries_carry_finding_ids_and_the_recipe_digest_not_hook_dicts` (FR-F2, FR-R5).
+- `test_status_exit_code_and_restored_come_from_the_engine_summary` (FR-R8, FR-R9).
+- `test_a_refused_run_has_status_refused_and_its_exit_code` (FR-R9) — 2, and 4 with `restored` false.
+- `test_results_are_rewritten_while_the_run_goes_on` (FR-K5).
+- `test_strata_errors_are_listed_apart_from_findings` (FR-K3).
+- `test_a_results_write_failure_never_raises` (FR-K5).
+
+Own run: `python3 -m unittest tests.test_runfolder tests.test_results -v`.
+
+#### Step 7e: history across runs (FR-R5, U5; about 14 tests)
+
+API `strata/history.py`: `INDEX = "index.json"`; `finding_key(f) = f"{kind}|{signature}"`; `events_to_hit(results, finding)` (sum of `events` of the first test's bursts before `first.burst`, plus `first.event`, else that burst's `events`; None when unknown); `covers(test, screen_id, digest, needed)` (state `passed` or `found`, same screen id, same `recipe.digest`, `events.sent >= needed`); `load(root)`; `update(root, results) -> {finding id: history}` (index missing: new; unreadable: moved aside to `index.unreadable-<runId>.json`, new index, a note in the return under `"_note"`); the run entry (replaced when the run id is already there) is schema `runs[]` plus `covered[{screen, digest, sent}]`; registry `findings{<key>: {kind, signature, screen, digest, eventsToHit, runs[], firstRun, lastRun}}`; a finding of this run is `new` (`seenCount` 1) or `seen` (`seenCount`, `firstRun`); `trends{<screen>: [{device, buildType, digest, points[{runId, jankyPct, cpuPer1k, rssPeakMb}]}]}` from `passed`/`found` tests with metrics, oldest first; written with `runfolder.write_json`. `finding_states(index) -> [{key, kind, signature, screen, firstRun, lastRun, seenCount, state, quietRuns, quiet[{runId, build, device}], since}]`: seen in the newest run: `new`/`seen`; else covering runs after `lastRun`: `quiet` with their count and each run's build and device; none: `uncovered` with `since` = date of `lastRun`. A refused run is listed and covers nothing.
+
+`tests/test_history.py` (FR-R5 unless named)
+- `test_the_first_run_makes_the_index_and_marks_findings_new`.
+- `test_the_same_signature_in_a_later_run_is_seen_with_its_count_and_first_run`.
+- `test_a_run_with_the_same_screen_and_recipe_content_covers_a_finding`.
+- `test_the_same_recipe_name_with_other_content_does_not_cover` (spec 12.1 row 6).
+- `test_fewer_events_than_it_took_to_hit_do_not_cover`.
+- `test_an_aborted_or_not_run_test_does_not_cover`.
+- `test_quiet_lists_the_build_and_device_of_each_covering_run`.
+- `test_not_covered_since_names_the_date_of_the_last_sighting`.
+- `test_no_state_ever_says_fixed` — no output value or key contains "fixed".
+- `test_events_to_hit_counts_the_bursts_before_and_the_event_position` (FR-I2).
+- `test_trends_are_kept_per_device_and_build_type`.
+- `test_the_same_run_written_twice_is_one_entry`.
+- `test_an_unreadable_index_is_kept_aside_and_a_new_one_started`.
+- `test_a_refused_run_is_listed_and_covers_nothing` (FR-R9).
+
+Own run: `python3 -m unittest tests.test_history -v`.
+
+#### Step 7f: report.html (FR-R2, R3, R4, R7, S7, S12, S13, M5, M6, M7; about 16 tests)
+
+API `strata/report.py`: `render(results, shareable=False) -> str`; `write(folder, results=None, shareable=False) -> Path` (`results` None reads `results.json`, FR-R7; writes `report.html` or `report-shareable.html`, mode 0600). One static file: CSS inline (colours from `design/prototype/tokens.css`, light theme), no `<script>`, no external URL, every value through `html.escape`. Sections in order: header (status as a word and a mark, reason, device, app version, build type, backend class with each evidence host, kind and calls, acknowledgement, plan, duration, tests by end state, unconfirmed screens, findings by kind; a "device not restored" banner listing `problems`), findings (grouped by kind, `new` before `seen`; kind, signature, frame, count, tests, first and last with test, burst and event, history words, stack, capture as a relative link `tests/<t>/evidence/<F>.png` when `kept` else the state and reason in words, log lines, UI dump link, replay command and class), tests table (FR-R4 columns, `≥` for `atLeast`, a missing figure shows "n/a" with its note, never 0, noise flag), stressors skipped with reasons and stressors without effect, Strata errors, notes (`redact.redaction_note()`, the capture notes, "Numbers compare only on the same device and build type; debug builds are slower than release." (FR-M6), each `latencyNote`). Shareable (FR-S13): no `<img`, no `data:`, no evidence link, no `log[]` line, no UI dump; keeps redacted stacks, signatures, statistics and replay commands, and says what it leaves out. A normal report holding a kept capture says it shows a logged-in account. No text calls evidence safe to share; none says "fixed". Tests read `design/prototype/fixtures/runs/*.json` in place (missing keys are allowed: the report is null-safe) plus small dicts.
+
+`tests/test_report.py`
+- `test_report_is_one_file_that_fetches_nothing` (FR-R2) — no `<script`, `<link`, `@import`, `http://`, `https://`.
+- `test_summary_shows_status_device_app_backend_plan_duration_and_counts` (FR-R3).
+- `test_unconfirmed_screens_are_counted` (FR-R3, FR-SC4).
+- `test_tests_table_has_every_column` (FR-R4).
+- `test_at_least_noise_and_missing_figures_are_marked_never_zero` (FR-M2, FR-M7).
+- `test_findings_come_first_with_stack_evidence_and_replay_command` (FR-R2, FR-F2).
+- `test_a_withheld_or_blocked_capture_shows_its_reason_not_an_image` (FR-S12, FR-E3).
+- `test_skipped_and_no_effect_stressors_and_strata_errors_are_listed` (FR-D5, FR-ST0, FR-K3).
+- `test_redaction_and_capture_notes_and_never_safe_to_share` (FR-S7, FR-S13).
+- `test_a_run_not_restored_lists_the_changes_left` (FR-S5).
+- `test_interrupted_and_refused_runs_render` (FR-R9) — fixtures `run-20261216-0942`, `-0939`.
+- `test_log_text_is_escaped` — `<script>` in a stack appears as `&lt;script&gt;`.
+- `test_the_shareable_copy_has_no_capture_ui_dump_or_raw_log_line` (FR-S13; Definition of Done item 6).
+- `test_a_report_with_captures_says_it_shows_a_logged_in_account` (FR-S13).
+- `test_the_report_is_rebuilt_from_results_json` (FR-R7).
+- `test_latency_not_available_is_said` (FR-M5).
+
+Own run: `python3 -m unittest tests.test_report -v`.
+
+#### Step 7g: preparing a device for a run (FR-D1 to D7, S1, S2, S5, S14, C5, NFR-5; about 17 tests)
+
+API in Shared names. Details: `start_server` runs `adb start-server` before anything reads the device (Handoff (l)); `open_device` order: profile and catalogue, `adb.find_adb`, `start_server`, `devices` + `adb.choose_device`, the device (`make_device(adb_path, serial)`, default `Adb`), `device.read_facts`, `device.choose_package` (profile `packages`), `device.read_app` (FR-S1), `Journal(device, serial, journal_folder)` (no restore here), `CapturePolicy(profile no_capture_screens, captures_off)`, `capabilities.skipped(capabilities.STRESSORS, facts)`, `read_environment`; it sends no command that changes the device. `ENV_COMMAND` is one shell call: `settings get system font_scale`, `cmd uimode night`, `getprop persist.sys.locale`, `settings get secure navigation_mode`, `dumpsys window | grep -m1 mCurrentRotation`, `date '+%Y-%m-%dT%H:%M:%S'`, parts split by `echo ---strata---`; `read_environment` gives `rotation` (0/90/180/270), `fontScale`, `darkMode` (`yes`/`no`/`auto`), `language`, `navigation` (`3-button` 0, `2-button` 1, `gestures` 2), `deviceTime`; anything unreadable, or a `DeviceTimeout`, is None. `take_device`: `DeviceLock(serial, run_id, lock_folder).acquire()` first, then `journal.restore()` (stops Monkey first); problems release the lock and raise `NotRestored` naming the keys and `strata restore`. `SETTING_WORDS = {"rotation": "auto-rotate and rotation", "large_screen": "screen size and density", "dark_mode": "dark mode", "font_size": "font scale", "dont_keep_activities": "don't keep activities", "offline": "Wi-Fi and mobile data", "permission_revoke": "app permissions"}`; `setting_keys` = `screen timeout` plus the words of every stressor with a chance > 0 in some test and not skipped, sorted. `COLD_START_S = 15.0`. `cold_start`: `am force-stop <pkg>`; device time by `evidence.DATE_COMMAND` (unreadable: class `unknown`, note "device clock unreadable", no stream: fail closed); `Keeper(pkg, profile)`; `LogStream(device, time, spawn, sleep, clock)`; `device.shell(app.launch_command)`; `keeper.see_pids(measure.app_pids(device, pkg))`; until `wait_s` has passed: each line goes to `keeper.store_lines` (it learns pids; the result is dropped) and is kept when `redact.keep_line(line, keeper.pids, pkg)` and `backend.call_host(line, profile)`; a production host ends the wait at once; `sleep(1.0)` between reads; `stream.stop()`; `backend.classify(kept, profile)`; `calls` counts kept lines per host; a `DeviceTimeout` gives `unknown` with the error in the note. `passive_backend`: `logcat -d -t 2000` through `device.shell`, the lines of `measure.app_pids` only, `classify`, note "from recent log lines; a run decides at its cold start"; it launches nothing.
+
+`tests/test_prepare.py`
+- `test_the_adb_server_is_started_before_the_device_is_read` (Handoff (l)) — the fake `run` sees `start-server` first.
+- `test_missing_adb_no_device_and_several_devices_are_refusals` (FR-D1, FR-D2, FR-R8).
+- `test_opening_the_device_changes_nothing_on_it` (FR-S4) — no `settings put`, `am `, `wm `, `svc `, `pm ` in `device.log`.
+- `test_a_build_that_is_not_debuggable_is_refused` (FR-S1).
+- `test_the_environment_is_read_in_one_call` (FR-F6, NFR-3) — written fixture; an unreadable part is None.
+- `test_connected_only_for_this_serial_in_state_device` (FR-D6) — subTests: ready, offline, unauthorized, absent, adb timeout.
+- `test_the_lock_is_taken_before_leftovers_are_restored` (FR-D7, FR-S5) — a live holder: `Refused` naming its run id; the journal file is untouched.
+- `test_leftover_changes_are_put_back_before_the_run` (FR-S5) — `STOP_MONKEY` first.
+- `test_leftovers_that_stay_refuse_with_exit_4_and_free_the_lock` (FR-S5, FR-R8).
+- `test_setting_keys_name_only_the_stressors_the_plan_can_use` (FR-S14).
+- `test_the_consent_question_is_never_asked_under_json_or_without_a_terminal` (FR-C5, FR-S14) — exit 2, message names `--yes`.
+- `test_cold_start_decides_test_from_the_apps_own_lines` (FR-S2) — another app's line to a production host is ignored.
+- `test_cold_start_stops_waiting_at_a_production_host` (FR-S2) — elapsed below `wait_s`.
+- `test_cold_start_with_no_calls_is_unknown` (FR-S2).
+- `test_cold_start_device_timeout_is_unknown_not_a_crash` (FR-S2, NFR-5).
+- `test_cold_start_force_stops_then_starts_the_log_then_launches` (FR-S2) — `device.log` order.
+- `test_passive_backend_reads_recent_lines_without_launching` (FR-C3, FR-D8).
+
+Own run: `python3 -m unittest tests.test_prepare -v`.
+
+#### Step 7h: one event stream to many listeners, console lines, manifest writer (FR-K5, R10, C4, F6; about 17 tests)
+
+`runlog.RunLog.emit` returns the record it wrote. `recorder.Recorder.emit`: the run log first (its exceptions reach the caller as before), then each listener in order; a listener's `Exception` is caught and costs one `strata-error` per listener (`test` None, `detail` "<listener>: <error>"), written straight to the run log, never to listeners; `KeyboardInterrupt` passes. `recorder.Hooks`: each part's exception is held, the other parts still run, then the first is raised again (5g records it). `console.Console(json_mode=False)`: `feed(record) -> [str]`, `flush() -> [str]`; human lines (FR-R10): `run-started` "Run <runId>: N tests"; `test-started` "<test> <screen> · <recipe>"; a `burst` is held until the next record and printed as one line "<test> b<n>  <events> events  rss <MB> MB" (rss None: "rss n/a"), joined with "  <label>: <effect>" when that next record is the `stressor` of the same test and burst; `finding` flushes a held burst and prints "FINDING <id> <kind> <signature> (<test> b<n>)" at once; `recovery` "  recovery: <detail>"; `test-ended` "<test> <state>" plus ": <reason>"; `strata-error` "Strata error (<test>): <detail>"; `run-ended` "Run <status>, exit code <n>". JSON mode: each record as exactly one `json.dumps(record, ensure_ascii=False)` line, nothing held, nothing else (FR-C4). `console.Printer(console, write)` is the listener. `manifests.ManifestWriter`: `test_started(test, folder)` makes `Manifest(folder, app=manifest_app(app), backend={"class", "evidence"}, device=manifest_device(facts, environment), start={"cold": <first test of the run>, "snapshot": <loaded snapshot or None>, "loggedIn": None, "screen": {"id", "confirmed": None}}, recipe=test["recipe"], seed=test["seed"])` and writes it; `opened` (first per test) sets `start.screen.confirmed` and `loggedIn = not ready.on_login_screen(activity, profile)` through `Manifest.set_start`; listener: `burst` -> `add_burst`, `stressor` -> `add_stressor` (order counted per test), `recovery` -> `add_recovery`, `test-ended` -> `end` (the last one wins); hook `test_ended(result)`: a `logged-out` signal with a profile `snapshot` on an emulator makes later tests' `start.snapshot` that name (Handoff (p)); a failed write raises `OSError(manifest.error)` once per test (the Recorder turns it into one `strata-error`). `manifest_app` gives `package, versionName, versionCode, buildType "debug", installTime (last_update_time)`; `manifest_device` gives `model, android, widthPx, heightPx, density` (overrides win) and the environment's `rotation, fontScale, darkMode, language, navigation`.
+
+- `tests/test_recorder.py`: `test_every_event_reaches_the_file_then_each_listener_in_order` (FR-K5, spec 6); `test_a_failing_listener_costs_one_strata_error_and_the_others_still_run` (FR-K3); `test_hooks_fan_out_and_boundary_lists_are_joined`; `test_a_failing_hook_part_does_not_skip_the_others_and_is_raised_after`.
+- `tests/test_console.py` (FR-R10, FR-C4): `test_one_line_per_burst_with_events_memory_and_the_stressor_effect`; `test_a_finding_is_printed_at_once`; `test_json_mode_prints_each_event_as_one_json_line_and_nothing_else`; `test_missing_memory_is_not_available_not_zero`; `test_arabic_text_is_kept` (NFR-4).
+- `tests/test_manifests.py` (FR-F6): `test_the_manifest_is_written_when_the_test_starts_and_after_every_burst` (FR-K5); `test_stressors_get_their_order_and_values` (NFR-6); `test_the_opened_screen_and_login_state_are_recorded`; `test_the_last_test_ended_is_the_end_state` (FR-K6); `test_snapshot_is_null_until_one_was_loaded_after_a_logout`; `test_a_manifest_write_failure_becomes_one_strata_error` (FR-K5).
+- `tests/test_runlog.py`: `test_emit_returns_the_record_it_wrote`. `tests/test_manifest.py`: `test_set_start_changes_the_start_and_writes`.
+
+Own run: `python3 -m unittest tests.test_recorder tests.test_console tests.test_manifests tests.test_runlog tests.test_manifest -v`.
+
+#### Step 7i: the observer: log, detectors, HTTP, backend watch, findings, evidence (FR-DT1 to DT8, E1 to E3, F1, F2, I2, M5, S2, S7, S12; about 19 tests)
+
+`strata/bursts.py` (after 5g merges): add the calls `opened`, `burst_started`, `measured` (Shared names); nothing else changes. `Observer` per test: `test_started(test, folder)`: device time (`evidence.DATE_COMMAND`; unreadable: a `strata-error` "log not read for this test: device clock unreadable" and no stream for that test), `Keeper(pkg, profile)`, `LogScanner(pkg, profile app_frame_prefixes, pids=keeper)`, `HttpTracker(patterns)` (`DEFAULT_HTTP_PATTERNS` updated with the profile's `http_patterns`), `Evidence(device, policy, folder, keeper=keeper, ui_dump=lambda: screens._read_dump(device, journal))`, `LogStream(device, time, spawn, sleep, clock)`. `measured`: `keeper.see_pids(pids)`, keeps the previous and current pids. `boundary(test_id, n)`: (1) `stream.lines()`; (2) per line: `evidence.add_log(line)`, `scanner.feed(line)`; when `redact.keep_line(line, keeper.pids, pkg)`: `tracker.feed(line)` and `watch.see(line)` (a `stop` gives one backend dict); a `STRATA` tag line `<test>b<burst>e<event>` sets the position; (3) `screens._front(device)` once; (4) `detectors.process_death(previous, current, front package == pkg, killed_by_stressor, crash_seen, last line time, activity)` (`killed_by_stressor`: the last `stressor` record of this test was `process_death` or `permission_revoke` with effect `applied`, learned in `on_event`); (5) each `Detection`: `f = findings.add(det, test_id, burst, event, after=<last stressor label>)`; when `findings.is_new(f["id"])`: `capture_for`, `ui_dump_after_finding`, a pending log window; a `finding` event (`test, burst, finding, kind, signature, frame`); the returned dict for every detection, a repeat too (so 5g recovers); (6) `evidence.boundary(activity, screen_id)` after the drain (6c-2 Handoff order); (7) pending log windows whose time is 5 s or more before the last line time get `set_evidence(id, capture=, log=, logOmitted=, uiDump=)`. `test_ended(result)`: drain, `scanner.flush()`, detections as above, every remaining log window filled; each `result["bursts"][*]["escaped"]` entry becomes `detectors.escaped(...)` and a finding; `result["findingIds"]` = this test's finding ids, in order, once; state `passed` becomes `found` when there are any; `result["metrics"]["http"] = tracker.stats()` when `metrics` is a dict; an `aborted` test gets `result["capture"] = evidence.capture_for("aborted", "aborted")`; `evidence.end_test()`; `stream.stop()`. `end_run()` returns [].
+
+- `tests/test_bursts.py`: `test_new_hooks_are_called_in_order_around_each_burst` (order `test_started`, `opened`, `burst_started` 1, `measured` 1 with the meter's pids, `boundary` 1, ...); `test_hooks_without_the_new_names_behave_as_before` (name it in the Log if it passes at once).
+- `tests/test_observe.py`: `test_a_crash_in_the_log_becomes_a_finding_with_its_position` (FR-DT1, FR-I2, FR-F2); `test_the_returned_dict_starts_a_recovery_also_for_a_repeat` (FR-K1); `test_a_repeat_counts_up_and_takes_no_new_evidence` (FR-F1); `test_the_log_is_drained_before_the_screenshot` (FR-E1; `device.log` order); `test_finding_evidence_has_the_screenshot_before_it_and_its_log_window_after_5_s` (FR-E1); `test_a_finding_on_a_no_capture_screen_has_its_capture_withheld` (FR-S12); `test_other_apps_lines_never_reach_the_tracker_or_the_backend_watch` (FR-S7, FR-DT7); `test_http_errors_and_loops_become_findings_and_figures` (FR-DT7, FR-M5); `test_a_production_host_mid_run_returns_a_backend_dict_once` (FR-S2); `test_process_death_without_a_crash_or_a_killing_stressor_is_a_finding` (FR-DT4); `test_a_process_killed_by_a_stressor_is_not_a_finding` (FR-DT4); `test_the_keeper_is_the_scanners_pids_and_learns_the_measured_pids` (Handoff (l); a StrictMode line of a measured pid is found); `test_input_escapes_become_findings_at_the_end_of_the_test` (FR-DT8); `test_test_ended_fills_finding_ids_and_marks_the_test_found` (FR-K6); `test_an_aborted_test_keeps_its_last_screenshot` (FR-SC5, FR-S12); `test_the_log_stream_starts_from_the_device_time_per_test_and_stops_at_the_end` (spec 5.6); `test_finding_events_are_written_as_they_are_seen` (FR-R10).
+
+Own run: `python3 -m unittest tests.test_observe tests.test_bursts -v`.
+
+#### Step 7j: detached runs, status, wait, stop (FR-C6, K4, R9, U7; about 13 tests)
+
+`detach`: argv `[executable, "-m", "strata", "run", "--from-request", <folder>]`, stdin `DEVNULL`, stdout and stderr appended to `<folder>/strata.log` (0600); POSIX `start_new_session=True`; Windows `creationflags = 0x00000008 | 0x00000200 | 0x08000000` (detached, new process group, no window), `close_fds=True`; returns the pid at once. `status`: from `results.json` when present (`runId, folder, status, reason, exitCode, restored, tests{state: n}, findings{kind: n}`), plus `current{test, burst}` from the last `test-started`/`burst` events without a later `test-ended`, `alive`, `stopRequested` (level); no `run-ended` event, a `run.pid` and that pid not alive: status `interrupted`, reason "The run process (pid N) ended without closing the run; run `strata restore` if the device was not put back.", `exitCode` 3, `restored` None (files unchanged); no `run.pid` and no results: `running`, reason "starting". `wait`: polls the run's files (never a device) every `poll` seconds until the status is not `running`; at `timeout` it returns the running status with `"waited": "timeout"`. `stop`: refuses a run that has ended (`Refused` "Run X has already ended (<status>)."), else `request_stop`; returns `{runId, level, meaning}` ("finish the current step, put the device back, write the report" / "stop at once; the device is still put back"). `StopSource`: `max(file level, interrupt level)`; `interrupted()`: the first call sets 1, the second raises `KeyboardInterrupt` (the engine's "at once"); `install` sets it for `SIGINT` (and `SIGBREAK` when the module has it) and returns a function that puts the old handlers back.
+
+`tests/test_control.py`
+- `test_detach_starts_its_own_process_and_returns_at_once` (FR-C6).
+- `test_detach_uses_a_new_session_on_posix_and_detached_flags_on_windows` (NFR-4).
+- `test_status_of_a_finished_run_comes_from_results_json` (FR-R9).
+- `test_status_of_a_running_run_names_the_current_test_and_burst` (FR-U7).
+- `test_a_run_whose_process_is_gone_is_reported_interrupted` (FR-R9).
+- `test_a_run_not_started_yet_is_running_starting`.
+- `test_wait_returns_when_the_run_ends` (FR-C6) — fake `sleep` writes `results.json` on its 3rd call.
+- `test_wait_timeout_returns_the_running_status` (FR-C6).
+- `test_wait_never_touches_a_device` (NFR-3) — no device is given; only the clock moves.
+- `test_the_first_stop_asks_to_finish_and_the_second_to_stop_at_once` (FR-K4).
+- `test_stop_of_an_ended_run_is_refused`.
+- `test_stop_source_reads_the_file_and_ctrl_c` (FR-K4).
+- `test_an_unknown_run_is_refused` (FR-R8).
+
+Own run: `python3 -m unittest tests.test_control -v`.
+
+#### Step 7k: replay (FR-F3, F6, C7; about 13 tests)
+
+API `strata/replay.py`: `TARGET = re.compile(r"^(F-[0-9]{4,}|t[0-9]+)$")`; `load(root, target, run_ref) -> Replay(run_folder, results, test_id, finding, manifest, test_folder)` (a finding goes to its `first.test`; `manifest.read_manifest`); `check_files(manifest, test_folder)`: every `bursts[].eventsFile` is relative, has no `..`, resolves (symlinks followed) inside the test folder and exists, else `Refused` naming it, before any file is read or sent (6c-2 Handoff); `build_test(replay, catalogue, until_first) -> test` (`id` `t1`, `n` 1, `screen` = today's catalogue entry for `start.screen.id` (missing: `Refused` naming it), `recipe` and `seed` from the manifest, `events` = sum of `events.count_events` of the files, `replay` = `{"bursts": [{n, eventsFile (absolute), seed}], "stressors": [{burst, name, values}] from manifest.stressor_order, "untilFirst", "folder"}`, `replayOf` = `{run, target}`); `current_manifest(app_block, backend, device_block, start)` (the dict `findings.replay_class` compares, same keys as `Manifest.to_dict()`); `classify(recorded, current) -> (class, differs)` (lists are sent unchanged in P1, so `lists_changed` is ()); `came_back(replay, new_results) -> bool` (a finding with the same kind and signature; for a test target, any finding); `record(replay, came_back, cls, differs)` writes the original run's finding `replay{class, differs, reproduced{times, of}}` (+1 to `of`, +1 to `times` when it came back) with `runfolder.write_json`; a test target writes nothing.
+
+`tests/test_replay.py` (fixture run folder `tests/fixtures/replay/`, copied to a temp folder in `setUp`)
+- `test_a_finding_target_replays_the_test_that_first_showed_it` (FR-F3).
+- `test_a_test_target_replays_that_test` (FR-F3).
+- `test_bad_targets_are_refused` (FR-R8) — subTests `F-12`, `t0x`, `../t1`, an unknown run.
+- `test_events_files_outside_the_test_folder_are_refused_before_they_are_read` (6c-2 Handoff) — subTests `../t1/bursts/b001.mks`, an absolute path, a symlink to outside (POSIX).
+- `test_the_replay_test_holds_the_recorded_files_and_stressors_unchanged` (FR-F3, NFR-6).
+- `test_until_first_is_carried` (FR-F3).
+- `test_a_screen_missing_from_todays_catalogue_is_refused`.
+- `test_a_manifest_of_another_schema_is_refused` (FR-R6).
+- `test_the_same_environment_is_same_input_env` (FR-F3).
+- `test_another_device_is_same_input_with_what_differs` (FR-F3).
+- `test_unknown_values_are_listed_as_not_compared` (FR-F3).
+- `test_a_finding_that_came_back_counts_in_the_original_run` (FR-F3).
+- `test_a_replay_that_did_not_find_it_counts_one_more_try` (FR-F3).
+
+Own run: `python3 -m unittest tests.test_replay -v`.
+
+#### Step 7l: doctor (FR-D8, D7, S2, S5, SC12, U1; about 13 tests)
+
+API `strata/doctor.py`: `check(profile_ref, serial=None, package=None, launch=False, adb_path=None, run=subprocess.run, make_device=None, which=shutil.which, clock=time.monotonic, sleep=time.sleep, spawn=None, journal_folder=None, lock_folder=prepare.LOCKS) -> {"checks": [...], "device", "app", "backend", "pending": [{key, original}], "ok"}`; a check is `{"id", "state": "ok"|"warning"|"failure", "title", "detail", "fix"}`; ids in order `adb`, `device`, `app`, `logged-in`, `logs`, `backend`, `pending`, `busy`, `storage`, `codesoul`; a failure leaves out the checks that need it and its `detail` names them. `logged-in`: `screens._front(device)`: the app in front on a login activity is a failure ("log in on the device"), the app in front elsewhere ok, the app not in front a warning ("open the app to check"). `logs`: `logcat -d -t 500` lines of `measure.app_pids`: some is ok, app not running a warning, running with none a failure ("debug logs are not visible on this device"). `backend`: `prepare.passive_backend`; with `launch` `prepare.cold_start` under the device lock (the only device action doctor takes). `pending`: `Journal.pending()`, listed, never restored. `busy`: a lock held by a live run is a warning naming its run id. `storage`: `df /data/local/tmp` (one call), under 100 MB free a warning. `codesoul`: missing from PATH is a warning, never a failure (FR-SC12). `ok` is false when any check failed (the CLI then exits 2).
+
+`tests/test_doctor.py`
+- `test_all_good_gives_ok_checks_in_order` (FR-D8, FR-U1).
+- `test_missing_adb_is_one_failure_with_how_to_fix` (FR-D1).
+- `test_several_devices_lists_them_and_stops_there` (FR-D2).
+- `test_an_app_not_installed_or_not_debuggable_is_a_failure` (FR-D3, FR-S1).
+- `test_logged_out_is_a_failure_and_app_not_in_front_a_warning` (FR-SC7).
+- `test_debug_logs_not_visible_is_a_failure` (FR-D8).
+- `test_the_backend_shows_each_piece_of_evidence` (FR-S2).
+- `test_launch_is_the_only_thing_that_starts_the_app_and_it_takes_the_lock` (FR-D7).
+- `test_pending_changes_are_listed_not_restored` (FR-S5).
+- `test_a_run_going_on_the_device_is_a_warning` (FR-D7).
+- `test_low_storage_is_a_warning` (FR-D8).
+- `test_codesoul_missing_is_a_warning_never_a_failure` (FR-SC12).
+- `test_doctor_never_changes_the_device` (FR-S4).
+
+Own run: `python3 -m unittest tests.test_doctor -v`.
+
+#### Step 7m: the run, end to end (FR-R1, R8, R9, K3 to K5, C2 to C5, D6, D7, S3, S5, S14; about 16 tests)
+
+`runner.Env` fields (all injectable, defaults real): `adb_path=None, run=subprocess.run, make_device=None, clock=time.monotonic, sleep=time.sleep, spawn=None, now=datetime.now, interactive=<stdin is a terminal>, ask=None, write=sys.stdout.write, popen=subprocess.Popen, run_test=None, signals=signal, lock_folder=prepare.LOCKS, consent_folder=prepare.CONSENT, journal_folder=None, rng=None, install_interrupts=True`. `run(options, env, tests=None)`, exact order:
+1. Profile, catalogue, tests (`tests` given, else `plan.load_plan` with `--plan`, else `plan.grid`), `plan.check_tests`. A `Refused` here prints the message (or the refused `run-ended` line under `--json`) and returns exit 2; nothing is written.
+2. `--dry-run`: `prepare.open_device`, `prepare.passive_backend`, `plan.dry_run`; one JSON object or text with the estimate's sum; exit 0; no folder, no lock, nothing changed.
+3. Folder: `options.from_request` (the existing folder) or `runfolder.new_run`; `request.json`; `run.pid`.
+4. `prepare.open_device`; `prepare.take_device`; `prepare.ask_consent` (`interactive` false under `from_request`); `prepare.cold_start`. A `Refused` (or `NotRestored`) in 4 or in `run_plan`: `results.refused(...)` with the reason and its exit code, a refused `run-ended` event when the log exists, `history.update`, `report.write`; that exit code.
+5. `RunLog` and `Recorder`; listeners in order `ResultsWriter`, `ManifestWriter`, `Observer.on_event`, `Printer`; hooks `recorder.Hooks(observer, manifest_writer)`; `Session(device, journal, profile, app, facts, policy, runlog=recorder, hooks, skipped=<skipped names>, clock, sleep, stop=control.StopSource(folder), connected=lambda: prepare.connected(adb_path, serial, run))`; in the foreground `StopSource.install(env.signals)`; `engine.run_plan(session, tests, backend.cls, acknowledged=options.allow_production_backend, skip_refused, max_minutes, run_id, run_test=env.run_test)`.
+6. `observer.end_run()`; `results.build` and write; `history.update`, its histories put into the findings, results written again; `report.write`. Each of these in its own `try`: a failure adds a `stratErrors` entry and a printed line and never changes the exit code.
+7. `finally`: lock released, interrupt handlers put back, recorder closed. Returns `Outcome(summary exitCode, run_id, folder)`.
+Context: `acknowledged` = "--allow-production-backend" when given and the class is not `test`; `notes` = `redact.redaction_note()`, `policy.report_note()`, `captures.notes_before_run` (with `capturesEveryBurst` as `needs_captures`), the backend note.
+
+`tests/test_runner.py` (`FakeDevice` through `make_device`, a fake adb `run`, temp runs, lock, consent and journal folders; a fake `run_test` unless named)
+- `test_a_bad_plan_exits_2_and_writes_nothing` (FR-R8).
+- `test_dry_run_prints_the_plan_estimate_and_refusals_and_changes_nothing` (FR-C3).
+- `test_one_test_end_to_end_on_a_fake_device` (FR-R1, R2, R5, DT1, F6, K5) — the real `bursts.run_test`; a crash in the fake log stream: `results.json` has the finding with `history.state` `new`, `report.html` holds its signature, `index.json` has the run, `tests/t1/manifest.json` and `bursts/b001.mks` exist, exit 1.
+- `test_a_tap_recipe_on_a_production_backend_is_refused_with_exit_2` (FR-S3; Definition of Done item 5) — `results.json` status `refused`.
+- `test_skip_refused_runs_the_rest_and_marks_the_others` (FR-S3).
+- `test_a_live_run_on_the_device_refuses_the_second` (FR-D7).
+- `test_leftover_changes_are_restored_before_the_cold_start` (FR-S5).
+- `test_json_mode_prints_only_event_lines` (FR-C4).
+- `test_a_real_phone_without_consent_under_json_exits_2_naming_yes` (FR-C5, FR-S14).
+- `test_a_stop_file_finishes_the_test_and_marks_the_rest_not_run` (FR-K4).
+- `test_ctrl_c_twice_still_restores_and_writes_the_report` (FR-K4).
+- `test_a_device_gone_still_writes_the_report_and_exits_3` (FR-D6, FR-R8).
+- `test_a_report_or_history_failure_is_a_strata_error_and_keeps_the_exit_code` (FR-K3).
+- `test_the_lock_is_released_whatever_happens` (FR-D7).
+- `test_results_json_exists_after_the_first_burst` (FR-K5).
+- `test_given_tests_skip_the_plan_loader_but_not_its_checks` (FR-R8).
+
+Own run: `python3 -m unittest tests.test_runner -v`.
+
+#### Step 7n: a blocked screen mid-burst, and the leak wait at the end (FR-S9, DT5; about 9 tests)
+
+`strata/bursts.py`: `cut = _hook("burst_cut", self.id, n)` right after `monkey.run`; a text sets `burst["cut"]`, and then a Monkey `error` is not a Strata error (the test goes on to the boundary, where 5e's check sends Back); `sent` += `events.position(script, injected)`. `Observer.burst_started(test_id, n)`: a watcher through `spawn` reads `stream.lines()` into a buffer while Monkey runs; an `ActivityTaskManager`/`ActivityManager` line `START ... cmp=<pkg>/<cls>` or `Displayed <pkg>/<cls>` naming an activity in the profile's `blocked_screens` sends `journal.STOP_MONKEY` once and keeps "blocked screen <cls> opened"; `burst_cut(test_id, n)` stops the watcher (its flag, then the join through `spawn`'s handle) and returns that text or None; `boundary` reads the buffer first, then the stream, so no line is lost or read twice. The watcher sends nothing else to the device (NFR-3). `test_ended` leaves the stream open when `scanner.analysis_running`; `end_run()`: while a `LeakWait(clock, LEAK_WAIT_S = 120)` says so, read that stream every 2 s (`sleep`); each leak becomes a finding with `approximate` true, attached to the test in which the heap dump started; at the limit a `strata-error` "leak analysis still running after 120 s"; then the stream stops; returns the finding dicts.
+
+- `tests/test_bursts.py`: `test_a_burst_cut_by_strata_is_not_a_strata_error` (FR-S9, FR-K3).
+- `tests/test_observe.py`: `test_a_blocked_screen_opening_mid_burst_stops_monkey` (FR-S9); `test_a_screen_not_on_the_list_does_not_stop_the_burst`; `test_lines_read_during_the_burst_reach_the_boundary_once` (FR-E1); `test_the_watcher_sends_nothing_but_the_stop` (NFR-3); `test_a_leak_analysis_running_at_the_end_is_waited_for` (FR-DT5); `test_the_leak_wait_ends_at_its_limit_with_a_strata_error` (FR-DT5); `test_no_wait_when_no_analysis_is_running` (FR-DT5); `test_a_route_inside_one_activity_is_not_seen` (documents the FR-S9 limit; name it in the Log if it passes at once).
+
+Own run: `python3 -m unittest tests.test_observe tests.test_bursts -v`.
+
+#### Step 7o: launching: detached runs, the child, replays (FR-C6, F3, C5, S14; about 12 tests)
+
+API `strata/launch.py`: `detach(options, env)`: `prepare.open_device` (reads only), refused when `lock` shows a live holder (read, not taken), `prepare.ask_consent` in the terminal (the child gets `yes` only when the parent had `--yes`; a person's yes is already recorded), `runfolder.new_run`, `request.json` = `runner.options_to_request(options)` with `from_request` set, `control.detach`, prints the run id (`--json`: one object `{runId, folder, pid}`), exit 0. `child(folder, env)`: `runner.options_from_request(read_json(request.json))`, `interactive` false, `runner.run`; a failure before `runner.run` writes a refused `results.json` with the reason. `replay(options, env)`: `replay.load`, `replay.check_files`, `prepare.open_device`, `replay.classify` against the current device (printed before the start: class and what differs), `replay.build_test`, `runner.run(options, env, tests=[test])`, `replay.came_back` on the new results, `replay.record`; `--detach` with a replay goes through `detach` with `replay` in the request.
+
+`tests/test_launch.py` (`runner.run` patched unless named)
+- `test_detach_prints_the_run_id_at_once` (FR-C6).
+- `test_detach_asks_for_consent_in_the_terminal_before_it_leaves` (FR-S14).
+- `test_detach_refuses_when_a_run_holds_the_device` (FR-D7).
+- `test_detach_json_prints_one_object` (FR-C4).
+- `test_the_request_file_round_trips_the_options` (FR-C6).
+- `test_the_child_runs_from_the_request_and_writes_its_pid` (FR-C6) — real `runner.run`, fake `run_test`.
+- `test_the_child_never_asks_a_question` (FR-C5).
+- `test_a_child_that_fails_before_the_run_writes_a_refused_results` (FR-R9).
+- `test_replay_runs_one_test_built_from_the_manifest` (FR-F3).
+- `test_replay_records_whether_the_finding_came_back` (FR-F3).
+- `test_replay_shows_its_class_before_it_starts` (FR-F3; ux J5).
+- `test_replay_with_a_file_outside_the_folder_is_refused_before_the_device` (6c-2 Handoff).
+
+Own run: `python3 -m unittest tests.test_launch -v`.
+
+#### Step 7p: the command line (FR-C1 to C8, R6 to R9, S5, D8; about 19 tests)
+
+`strata/cli.py`, existing `screens` and `profile build` kept. Commands and flags: `doctor [--profile --device --package --launch --json]` (exit 2 when not `ok`); `devices [--json]`; `recipes [--json]`; `run [--profile --device --package --screen (repeats) --recipe (repeats) --plan --events --seed --max-minutes --dry-run --detach --json --yes --allow-production-backend --skip-refused --no-captures --runs]` and the hidden `--from-request` (calls `launch.detach` with `--detach`, `launch.child` with `--from-request`, else `runner.run`); `status <run> [--runs --json]`; `wait <run> [--timeout S --runs --json]` (exit = the run's `exitCode` once ended; at the timeout exit 3 with `status` `running`, see Open); `stop <run> [--runs --json]`; `findings <run> [--kind K --runs --json]` (each finding with `stack`, evidence paths made absolute, `replay.command`; FR-C7); `replay <F-NNNN|tN> --run <run> [--until-first --device --package --json --yes --allow-production-backend --no-captures --detach --runs]`; `report <run> [--shareable --runs --json]` (prints the file path); `history [--findings --runs --json]`; `restore [--device --json]` (refused while a live run holds the device; `Journal.restore()`; exit 4 when something stays, FR-S5); `schema [--json]` (prints `docs/schema.md`; JSON `{"schema": "strata/1", "text"}`); `ui [--port --no-browser --runs --profile]` (imports `strata.web` inside the branch and calls `web.serve`). Errors per Shared names (`Refused` exit code; adb errors 2; one JSON object under `--json`, else `strata: <message>` on stderr).
+
+`tests/test_cli.py` (module functions patched; no device)
+- `test_every_command_in_fr_c1_exists` (FR-C1).
+- `test_every_command_takes_json` (FR-C4).
+- `test_run_builds_options_from_flags_and_repeats_screen_and_recipe` (FR-C2).
+- `test_run_exit_code_is_the_runs` (FR-R8) — subTests 0, 1, 3, 4.
+- `test_refusals_print_one_json_object_under_json` (FR-C4, FR-C5).
+- `test_adb_errors_exit_2` (FR-R8).
+- `test_status_and_wait_print_the_run_status` (FR-R9, FR-C6).
+- `test_wait_timeout_exits_3_with_status_running` (FR-C6).
+- `test_stop_prints_what_the_request_means` (FR-K4).
+- `test_findings_filter_by_kind_with_stack_evidence_and_replay` (FR-C7).
+- `test_replay_passes_target_run_and_until_first` (FR-F3).
+- `test_report_rebuilds_and_shareable_writes_the_copy` (FR-R7, FR-S13).
+- `test_history_lists_runs_and_finding_states` (FR-R5).
+- `test_restore_exits_4_when_something_stays` (FR-S5).
+- `test_restore_refuses_while_a_run_holds_the_device` (FR-D7).
+- `test_schema_prints_the_schema` (FR-R6).
+- `test_doctor_exits_2_on_a_failure_and_json_lists_the_checks` (FR-D8).
+- `test_recipes_and_devices_list` (FR-C8).
+- `test_ui_starts_the_web_server` (FR-C1) — `strata.web` replaced in `sys.modules`.
+The 8 existing tests stay unchanged and green.
+
+Own run: `python3 -m unittest tests.test_cli -v`.
+
+#### Step 7q: the agent skill file (FR-C9, C5, C6, C7, S13; about 5 tests)
+
+`skills/strata/SKILL.md` with front matter `name: strata` and `description`; when to use Strata; the commands with `--json`; the agent flow `run --detach --json`, `wait --timeout`, `findings --json`, `replay`; exit codes and run statuses (FR-R8, FR-R9); "never pass `--allow-production-backend`, or `--yes` on a real phone, without the product owner's yes" (FR-C5); evidence is never safe to share; copying it into an app repo's `.agents/skills/`.
+
+`tests/test_skill.py`: `test_the_skill_names_every_command` (FR-C9, FR-C1); `test_the_skill_warns_about_the_production_flag_and_yes_on_a_phone` (FR-C5); `test_the_skill_shows_detach_wait_and_findings_json` (FR-C6, FR-C7); `test_the_skill_has_its_name_and_description` (FR-C9); `test_the_skill_never_calls_evidence_safe_to_share` (FR-S13).
+
+Own run: `python3 -m unittest tests.test_skill -v`.
+
+#### Step 7r: the web server and its API (FR-S10, U1 to U7 server side; about 16 tests)
+
+API `strata/web.py`: `App(runs, profile_ref, token, port, env, static=Path(__file__).parent / "web")`; `handle(method, path, headers, body) -> (status, headers, body)` (pure; the `BaseHTTPRequestHandler` only adapts); `serve(...)` binds `127.0.0.1` only, token `secrets.token_urlsafe(24)`, address `http://127.0.0.1:<port>/<token>/`, opens the browser unless told not to, prints the address. Every request: path not under `/<token>/` gives 404; `Host` other than `127.0.0.1:<port>` or `localhost:<port>` gives 403; a `POST` whose `Origin` is missing or not that host gives 403, and one without `Content-Type: application/json` 415. Headers on every answer: `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. Routes under `/<token>/`: `GET ` and `index.html`, `app.js`, `app.css` (only these files); `GET api/device` (`doctor.check`), `POST api/device/launch` (doctor with `launch`); `GET api/screens?q=`; `GET api/recipes`; `GET api/plans`, `GET api/plans/<name>`, `POST api/plans` (name `[A-Za-z0-9_-]+`, `plan.save_plan`); `POST api/estimate` (the run request; `plan.dry_run` with `prepare.passive_backend`); `POST api/runs` (request keys `screens, recipes, events, seed, maxMinutes, noCaptures, allowProductionBackend, skipRefused, consent`; a real phone without recorded consent answers 409 `{consentNeeded: [keys]}`; with `consent: true` the person's yes in the dialog is recorded with `rules.record_consent`; then `launch.detach`, answer `{runId}`; a `Refused` answers 409 `{error, exitCode}`); `GET api/runs` (index runs plus folders still running); `GET api/runs/<id>` (`results.json` plus `control.status`); `GET api/runs/<id>/events?from=N` (`runfolder.read_events`); `POST api/runs/<id>/stop`; `GET api/runs/<id>/report[?shareable=1]` (`report.render`); `GET api/runs/<id>/files/<path>` (only files under that run's `tests/*/evidence/`, resolved inside, symlinks out refused; `.png` as `image/png`, `.ui.xml` as `text/plain`); `GET api/findings` (`history.finding_states`); `POST api/restore` (as `strata restore`); `POST api/replay` (`{run, target, untilFirst}`, detached).
+
+`tests/test_web.py`
+- `test_the_server_listens_on_127_0_0_1_only` (FR-S10) — the one loopback test: port 0, one GET with the token answers 200, then shut down.
+- `test_requests_without_the_token_get_404` (FR-S10).
+- `test_a_foreign_host_header_is_refused` (FR-S10).
+- `test_a_post_from_another_origin_or_without_one_is_refused` (FR-S10).
+- `test_a_post_that_is_not_json_is_refused` (FR-S10).
+- `test_only_the_page_files_are_served_as_static` (FR-S10).
+- `test_security_headers_are_set` (FR-S10).
+- `test_the_device_panel_is_the_doctor_result` (FR-U1).
+- `test_starting_a_run_detaches_with_the_command_line_options` (FR-U2, ADR 0003).
+- `test_a_refused_run_answers_409_with_the_reason` (FR-S3).
+- `test_a_real_phone_asks_for_consent_once_through_the_page` (FR-S14).
+- `test_events_are_given_from_an_index` (FR-U3, FR-U7).
+- `test_stop_twice` (FR-K4).
+- `test_evidence_outside_the_run_folder_is_refused` (FR-S13).
+- `test_plans_are_saved_and_loaded` (FR-U6).
+- `test_report_findings_and_history_are_served` (FR-U4, FR-U5).
+
+Own run: `python3 -m unittest tests.test_web -v`.
+
+#### Step 7s: the web page, part 1: top bar, Device, New run (FR-U1, U2, U6, S3, S14; ux J1, J2, J6; about 6 tests and manual checks)
+
+Port `design/prototype/{index.html, app.js, app.css, bundle.css, tokens.css}` into the three files of the table (the CSS joined into `app.css`); the fixtures are replaced by the 7r API (`fetch` of relative `api/...` addresses, so the token path is kept). Places: top bar (device chip, app chip, backend badge, live-run chip), **Device** (checks with fixes, backend evidence, "Open the app" = `api/device/launch`, pending-restore banner with "Restore now"), **New run** (screen search and tick, whole app, recipe cards with the refused ones greyed and their reason, custom stressor toggles with rates as an inline recipe, events, seed, time limit, capture mode, the plan list, the estimate with its sum, skipped stressors, "Show command" with the exact `strata run ...`, the acknowledgement checkbox that keeps Start disabled on a production or unknown backend, the first-run consent dialog, save and load plan); Live, Runs and Findings show "coming in the next step" until 7t. Rules: no inline script or `on...=` attribute (CSP), API data only through `textContent`/`createElement` (no `innerHTML`), states with a word and a shape, never colour alone.
+
+`tests/test_web_page.py`: `test_the_page_loads_nothing_from_another_host` (NFR-1, NFR-7); `test_every_api_call_is_a_relative_address` (FR-S10); `test_the_five_places_exist` (ux Navigation: ids `device`, `new-run`, `live`, `runs`, `findings`); `test_no_inline_script_or_event_attribute` (FR-S10, CSP); `test_no_inner_html_anywhere` (log text must never become markup); `test_the_show_command_uses_the_command_line_flags` (ux principle 6: every flag string the JS writes is one `strata run` accepts, read from `cli.parser()`).
+
+Manual checks (T7-9, T7-10 below). Own run: `python3 -m unittest tests.test_web_page -v`.
+
+#### Step 7t: the web page, part 2: Live, Runs (report), Findings (FR-U3, U4, U5, U7, K4; ux J3 to J5)
+
+Live (polls `api/runs/<id>` and `events?from=N` every second; header with status, test N of M, elapsed and estimate, Stop that asks once and stops at once on the second press; the current test's burst timeline with stressor and finding marks, memory and frames so far; the findings feed with the screenshot before each; the plan list with end states; the disconnect countdown and the logged-out notice); Runs (the list; a run opens as the report content: summary, findings first, tests table with an expandable row, notes, Replay with its class shown first, the shareable download, the command for `findings --json`); Findings (all findings with `new`/`seen`/`quiet`/`uncovered` in words and the trends per screen). Reopening the page shows a run in progress (FR-U7).
+
+`tests/test_web_page.py` adds: `test_live_reads_events_from_the_last_index` (FR-U3, FR-U7); `test_every_status_state_and_history_word_has_a_label` (FR-R9, FR-K6, FR-R5: `completed`, `stopped`, `interrupted`, `refused`, `passed`, `found`, `aborted`, `error`, `notrun`, `new`, `seen`, `quiet`, `uncovered`); `test_the_page_never_says_fixed_or_safe_to_share` (FR-R5, FR-S13). The 7s tests stay green.
+
+Own run: `python3 -m unittest tests.test_web_page -v`.
+
+#### Gate and Definition of Done (each of 7a to 7t)
+- Gate (verifier): `sh scripts/agent/gate.sh T-001`; receipt `build/agent-receipt.md` GREEN.
+- [ ] Every named test written first and seen failing for the right reason (a wrong result, not an import error once a stub exists); a test that passes at once is named in the Log.
+- [ ] The step's tests and all earlier tests green; tests named "update first" updated before the first own run.
+- [ ] Standard library only; Python 3.9 syntax; only the files in the step's row changed (plus one Log line); `strata/adb.py` and `tests/fakes.py` untouched.
+- [ ] Every device change goes through the journal; nothing is read from the device while Monkey runs except the 7n watcher's log lines; `wait`, `status` and the web page read files only.
+- [ ] No real sleeps, no thread without the injected `spawn`, no network but 7r's one loopback test, no write outside temp folders; made-up values only; no secret-shaped strings (built by concatenation).
+- [ ] 7s and 7t: the manual checks T7-9 and T7-10 done by the lead with screenshots before merge (UI rule in AGENTS.md).
+- [ ] Log line with who, model, test count.
+
+Builder brief: as for steps 3d to 6 above, with step <7x>, "Shared names for step 7" read in full (and step 5's for 7i, 7m, 7n), and the own run command of the step.
+
+#### Manual checks for T-003 that step 7 adds (device, Windows or a browser; not tests)
+- T7-1 Each of the five MyEtisalat variants: `strata doctor --launch` and a run's cold start give the right backend class with its hosts; `strata run --recipe taps` exits 2 on prod, ppt and huawei (Definition of Done item 5).
+- T7-2 The smoke plan on an emulator and on the Xiaomi with a crash injected mid-run (`am crash <pkg>` from another shell): the run goes to its last test, the report shows the crash with its screenshot before it and a replay command (Definition of Done item 3).
+- T7-3 `strata run --detach --json`, then from another terminal `status`, `wait --timeout 30`, `stop` once and twice, on macOS, Linux and Windows; closing the first terminal does not stop the run.
+- T7-4 Ctrl+C once, then twice, in a foreground run: `strata doctor` shows nothing pending; the report is written.
+- T7-5 Pull the cable mid-run and leave it out: status `interrupted`, exit 3 (4 if a change stayed), report written; plug it back within 60 s: the run goes on.
+- T7-6 `report.html` opens with the computer offline in Chrome, Safari and Firefox; `report-shareable.html` holds no image, UI dump or raw log line (`grep -c '<img\|data:' report-shareable.html` is 0) (Definition of Done item 6).
+- T7-7 After a run where every test passed, `find strata-runs -name '*.png' -o -name '*.ui.xml'` prints nothing (Definition of Done item 6).
+- T7-8 `strata ui`: reachable on 127.0.0.1 only (another computer on the network gets no answer), 404 without the token, a POST from another page refused; closing the browser does not stop a run and reopening shows it (FR-S10, FR-U7).
+- T7-9 Screenshots of every place in light and dark, at 1400 px and 420 px, and of each state in `docs/ux.md` "States every screen must handle" (production, unknown, interrupted, not restored, no device, several devices, busy, first run on a phone), compared with the prototype.
+- T7-10 Walk J1 to J6 of `docs/ux.md` on an emulator: start a run from the page, watch it, stop it, read the report, replay a finding, restore a device.
+- T7-11 NFR-3 (item 19): time spent at a boundary on the Xiaomi and an emulator API 26 from `events.ndjson` (`t` of `burst` against the next `stressor`/`burst`), under 2 s; the observer's boundary calls are `screencap`, `date`, the front read and the drain.
+- T7-12 A LeakCanary leak near the end of a run: the run waits for the analysis and the leak is listed as approximate (FR-DT5).
+- T7-13 First run on a real phone asks once; the second does not; `--json` without consent exits 2 naming `--yes` (FR-S14, FR-C5).
+- T7-14 Replay of a crash on the same emulator is `same-input-env`; on another device `same-input` with what differs; `reproduced` counts in the original run (FR-F3).
+- T7-15 `logcat -v threadtime -T '<MM-DD HH:MM:SS.mmm>'` is accepted on API 26 and 37 (the per-test stream start), and `date '+%Y-%m-%dT%H:%M:%S'` answers.
+- T7-16 FR-S9 (item 9): with a `blocked_screens` activity in the profile, the `START ... cmp=` line arrives fast enough that Monkey is stopped within about a second; how many events still landed.
+- T7-17 Windows: a burst of 500 events fits the command line (`MAX_BURST`); the detached child runs with no window; the stop file works.
+
+#### Open (for the product owner; nothing here blocks a step)
+- **O1 Web page languages.** AGENTS.md asks for screenshots "in every supported language". Pick for P1: English only, as the approved prototype is (7s/7t build that). Option: English and Arabic (right to left): one more step after 7t, about a third of the page's text and layout work, and a second set of screenshots.
+- **O2 Exit code of `strata wait` when its timeout passes and the run goes on.** Pick: 3 ("not complete", inside FR-R8) with `status: running` in the JSON. Option: a code of its own (for example 5): clearer for scripts, but it changes FR-R8.
+- **O3 (carried from 5f)** Exit 3 for a run-log write failure: FR-R8 does not list it; it stays a `problems` entry.
+- Still open from before: D1 (blocks 4d only), spec section 11 (taps on production and unknown backends; question 8 input), MyEtisalat data gaps (`login_activities`, `no_capture_screens`, `blocked_screens`; until filled FR-SC7 and FR-S9 never fire on MyEtisalat).
+
+#### For the lead (not a builder's)
+- docs/schema.md: run folder and run id format of the Shared names (seconds, `-2` suffix) and the files `request.json`, `run.pid`, `stop`, `strata.log`, `report-shareable.html`; the `results.json` additions of the Shared names; `index.json` `runs[].covered[]`, the `findings{}` registry and the `trends` shape of 7e; a "Plan files" section; `recipes/` at the repo root with the renamed stressor names. docs/spec.md FR-C8: built-in recipe file `largescreen` applies stressor `large_screen`; `locale` not shipped while FR-ST8 is P2.
+- Copy T7-1 to T7-17 into `tasks/T-003-*.md`.
+
 
 ## Constraints
 - AGENTS.md "What the business depends on": no app changes, never stop the plan, evidence kept small and redacted, measure at boundaries only, standard library only.
@@ -928,7 +1405,7 @@ Step 3 is merged into the task branch `T-001` (3a, 3b, 3c; gate GREEN, 113 tests
 - [ ] 4) Screens: profile builder (Codesoul when available, else source files), open, confirm by marker, flag-aware reasons, locked-screen and logged-out handling (FR-SC, FR-D9) — ready: after step 2
 - [ ] 5) Input (event lists through Monkey's script runner), stressors and the keep-going loop (FR-I, FR-ST, FR-K) — ready: after steps 3 and 4; split into 5a to 5g (section "Step 5"): 5a, 5b, 5c, 5d in parallel, then 5e and 5f in parallel, then 5g
 - [ ] 6) Detectors, measurements, evidence, findings, manifest and replay (FR-DT, FR-M, FR-E, FR-F) — ready: after step 2
-- [ ] 7) Faces: event stream and detached runs, command line with JSON, reports and history, then the web page (FR-R, FR-C, FR-U) — ready: after steps 5 and 6; the planner may split the web page into its own task
+- [ ] 7) Faces: event stream and detached runs, command line with JSON, reports and history, then the web page (FR-R, FR-C, FR-U) — ready: after steps 5 and 6; split into 7a to 7t (section "Step 7"): wave 1 7a, 7b, 7c, 7d, 7f, 7g, 7h; wave 2 7e, 7i, 7j, 7k, 7l; wave 3 7m, 7n, 7o; wave 4 7p, 7q, 7r; then 7s, then 7t (web page, from the approved T-002 prototype)
 
 ## Blockers
 - none (device check round 2 is T-003)
@@ -1001,6 +1478,7 @@ Step 3 is merged into the task branch `T-001` (3a, 3b, 3c; gate GREEN, 113 tests
 - 2026-12-16 Step 6d round 4 (builder, Sonnet 5.5, review R1 to R6 of 604aa10): `strata/http.py` and `tests/test_http.py` only (plus the round 4 Contract in this file). Tests first: the 2 new tests and 3 extended ones failed for the named reasons (13 failures: dotted tokens kept whole, ids with a short letter prefix kept, the Arabic-Indic card kept, the two new case-table rows; the readable-names guard with `getUserProfile.json` and `profile-picture.png` passed). Then: R1 `_LONG_SEGMENT` takes `.` and `~`, `_NAME_STEM` takes `.` as a separator; R3 `_SEPARATED_NUMBER` uses `\d`; R4 new rule right after the e-mail/phone rule: 6 or more digits anywhere in the decoded segment is `{id}`; R2 and R6 docstrings of `_is_id` and `endpoint` name the rule and the accepted gaps. R5 not adopted (as the Contract says). `python3 -m unittest tests.test_http`: 28 tests OK; `tests.test_detectors tests.test_redact tests.test_profile`: 92 OK. Gate not run (verifier).
 - 2026-12-16 Step 5g (builder, Sonnet 5.5, branch `T-001--s5g`, cut from T-001 @ bb3faf2): `strata/bursts.py` (`run_test(session, test)`) and `tests/test_bursts.py` (38 tests; `python3 -m unittest tests.test_bursts tests.test_engine`: 89 OK). Order slip, said plainly: I wrote `bursts.py` before the tests, so the tests were never seen failing on an empty module; instead I proved each key test can fail by mutating `bursts.py` (no rebaseline after undo, `sent += count` instead of `events.position`, no `script=` for `monkey.run`, file written after the send, launch time recorded before `start_test`, no area re-read after a display stressor, `DeviceTimeout` from a reopen not caught): each mutation failed one test, and one (`sent += count`) first passed because the crash test did not pin the burst sizes, so I added `[100, 100, 100, 100 - reached]` and it failed. The review should read the tests with that in mind. Review leftovers done: (a) a `DeviceTimeout` from `open_screen` during a reopen is one failed reopen (test); (b) `Boundary.rebaseline()` after each stressor `apply`, after its `undo`, and after the restore in a recovery (the restore moves guarded settings such as auto-rotate and the radios); (d) `sent += events.position(script, injected)`; (f) a `display` stressor re-reads the safe area (test), so does a recovery; (g) a non-empty undo note goes into the stressor record's `detail` and into a second `stressor` event whose detail is `undo: <note>` (the first stressor event is written when the stressor is applied, before its undo); (i) `change = monkey.put_script(...)`, `monkey.run(..., script=change)`, an empty read-back gives state `error` and no Monkey command (test); (k)(l) `Guard(device, sleep=session.sleep)`. (l) `Keeper`/`LogScanner` are not wired here: hooks do it in step 7. Choices the Contract left open: (1) the Contract lists `record_launch_ms` before `Meter.start_test`, but `start_test` resets the launch list, so the launch is recorded after it. (2) `stressors[].burst` and the `stressor` event's `burst` are the burst the stressor FOLLOWED (applied at its end, so it acts on the next burst); `events.stressor_for` is asked with `n + 1`; a replay applies a recorded stressor after burst `burst`; none is applied after the last burst. (3) `recoveries[]` holds only crash recoveries (what the 10-recovery limit counts); the 11th crash ends the test `aborted` without a recovery; every reopen (boundary, recovery, stressor) counts in `reopens`; a clean boundary (no reopen asked) breaks the row of failed reopens. (4) A time limit ends the loop with state `passed` or `found` and `reason` "time limit reached" (it is not an abort). (5) A guard escape is a finding of kind `input-escaped` (`burst`, `setting`, `before`, `after`, `putBack`) in the burst's and the test's `findings`, so the test is `found`; `burst.escaped` has the guard dicts. A hook finding dict is kept as it is; kinds `crash`, `native-crash`, `anr`, `process-death` start a recovery. (6) `burst.stoppedBy` is the crash or ANR dict plus `kind`. (7) `result["notes"]` (optional extra key, only when not empty) carries the safe-area note and the boundary and guard notes. (8) A `DeviceTimeout` outside a reopen ends the test `aborted` ("The device did not answer: ..."), any other `Exception` ends it `error` with a `strata-error` event; a failing hook is a `strata-error` event and the test goes on; a run-log write failure inside a test is ignored (the engine notes it at its own writes). (9) Pids for each boundary: the app's pids at the start, then `Meter.pids`; after a reopen or a killing stressor the union with a fresh `measure.app_pids`, so a lost process is noted by the Meter. (10) Monkey's timeout uses the Monkey event cost of the list (private `events._cost`, a drag is steps + 2 events and the throttle applies to each), not the number of lines. (11) Replay: `replay.bursts[].eventsFile` is read as given when absolute, else under `replay["folder"]` (the recorded test folder; default this test's folder); the bytes are copied to this test's `bursts/b<nnn>.mks` so the new run replays too; no area is read; a recorded stressor that is not in `session.stressors` or is skipped is recorded as `no-effect` and not applied. For step 7: `test["replay"]` also may carry `folder`; `untilFirst` counts a hook finding, an escape or a Monkey crash/ANR. Open: `events.make_burst` uses `markerEvery or 10`, so `markerEvery: 0` means 10 (leftover (j), `events.py` is not mine); the 5f `_finish` leftovers (o) are not 5g. Gate not run (verifier).
 - 2026-12-16 Step 5g round 2 (builder, Sonnet 5.5, review of 0f60cc1): tests first, seen failing (the two R1 tests hang in an endless loop, 7 other failures), then `python3 -m unittest tests.test_bursts tests.test_engine`: 95 OK (gate not run, verifier's). R1 a Monkey run that is not `finished` and has no crash or ANR is `_fail("Monkey did not finish: <tail>")`; a burst with listed events and `reached == 0` and no crash or ANR is `_fail("Monkey made no progress ...")`; a crash with `reached == 0` still recovers (the 10-recovery limit ends it). R2 `_halt()` (time limit, then stop request) runs before each stressor as well as at the top of the loop; tests assert no stressor after a stop or after the limit. R3 a `DeviceTimeout` outside a reopen is `_fail` (state `error` plus a `strata-error` event); tested with `am force-stop` and with `rm -f` of the event list (an open at the start still ends `aborted`, as before). R4 the 11th crash runs `am force-stop` before it ends the test `aborted` (test expects 11 force-stops, 11 opens, 10 recoveries). R5 new tests: Monkey's event count and timeout use the list's cost (`Device.monkey_timeouts`); a GUARD read between the PUT_BACK and the reopen in the crash test; the next boundary command reads the pids union after a killing stressor and after a reopening one. Each was mutated (rebaseline removed, union removed, `count` for `cost`) and failed. R6 a replay entry without an int `seed` records `None` in `bursts[].seed` and in the burst event. R10 a failing hook is also a note in `result["notes"]` (once per message; also a `test_ended` failure). Open for the lead: R7 `events._cost` and `events._script_lines` are private and used by `bursts.py` and the tests (make them public in `events.py`); R8 step 7 must refuse a test with no `seed` and a replay whose events file is missing (`run_test` raises a `KeyError` or reads the missing file as a Strata error).
+- 2026-12-16 Step 7 contract (planner, Opus 5.5): split into 7a to 7t (section "Step 7"), about 270 tests: 7a/7b review leftovers (Handoff (m) to (q), device paths in redaction), 7c recipes and plans, 7d run folders and results.json, 7e history, 7f report.html, 7g preparing a device (adb start-server, lock before leftovers, consent, cold-start backend class), 7h one event stream to listeners (manifest, results, console, `--json`), 7i observer (log stream per test, Keeper as pids, detectors, HTTP, backend watch, findings, evidence; new optional hooks in `bursts.py`), 7j detach/status/wait/stop, 7k replay, 7l doctor, 7m the run end to end, 7n blocked screen mid-burst and leak wait, 7o launching (detach, child, replay), 7p command line, 7q skill file, 7r web server and API, 7s/7t web page from the approved T-002 prototype. Waves: 7a-7d, 7f-7h; then 7e, 7i-7l; then 7m-7o; then 7p-7r; then 7s; then 7t. 5g round 2 R8 is covered (`plan.check_tests`, `replay.check_files`); R7 (`events._cost` public) is left for the lead. Open for the owner: O1 page languages, O2 `wait` timeout exit code, O3 run-log failure exit code (none blocks a step). No migration version needed.
 
 ## Handoff (READ FIRST if resuming)
 - Step 5g round 2 (builder): R1 to R6 and R10 done and tested (see the Log); waits for gate and review. Left for the lead: R7 make `events._cost` public (bursts and its tests use it and `events._script_lines`); R8 step 7 refuses a test without `seed` and a replay with a missing events file; R9 (schema: `escaped` is a list) is not mine.
