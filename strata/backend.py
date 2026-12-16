@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from strata import detectors
+from strata import detectors, redact
 
 TEST, PRODUCTION, UNKNOWN = "test", "production", "unknown"
 KINDS = ("production", "test", "neutral", "unlisted")
@@ -56,21 +56,43 @@ def _host_in(text: str, patterns: dict) -> Optional[str]:
     return None
 
 
-def call_host(line: str, profile: dict) -> Optional[str]:
+def call_host(line: str, profile: dict, any_tag: bool = False) -> Optional[str]:
     """The host a request or response line names, or None for any other line.
 
-    The patterns are tried on the whole line first, then on the message part of a threadtime
-    line: loaded profiles anchor them with `^` and expect the message. A line that matches
-    neither gives None, never a guess.
+    A threadtime line counts only when its tag is an HTTP client tag (`http_tags` of the profile, else
+    `redact.HTTP_TAGS`; a profile's list REPLACES the defaults, it does not add to them): another tag in
+    the app's process that logs `--> GET https://...` is not a call the app's HTTP client made, and
+    unknown is never treated as test. With `any_tag=True` the tag check is skipped: use it only to look
+    for evidence that points away from test (see `counted_host`). The patterns are then tried on the
+    whole line, then on its message part (loaded profiles anchor them with `^` and expect the message).
+    A bare message, not a threadtime line, is matched as it is. A line that matches nothing gives None.
+
+    The caller (the observer, step 7i, and 7m) must feed `classify` and `BackendWatch.see` only
+    the app's own lines: filter by pid first, as prepare.py does with `redact.keep_line`.
     """
     patterns = profile.get("http_patterns") or {}
     text = line.rstrip("\r\n")
+    parsed = detectors.parse_line(text)
+    if not any_tag and parsed is not None and not redact.is_http_tag(parsed.tag, profile.get("http_tags") or redact.HTTP_TAGS):
+        return None
     host = _host_in(text, patterns)
     if host is not None:
         return host
-    parsed = detectors.parse_line(text)
     if parsed is not None and parsed.msg != text:
         return _host_in(parsed.msg, patterns)
+    return None
+
+
+def counted_host(line: str, profile: dict) -> Optional[str]:
+    """The host of a line that counts as evidence. The tag filter only holds back evidence that points
+    toward test (test and neutral hosts): a production or unlisted host counts from ANY tag of the app's
+    lines, so a second client under another tag can still pull the class away from test."""
+    host = call_host(line, profile)
+    if host is not None:
+        return host
+    host = call_host(line, profile, any_tag=True)
+    if host is not None and host_kind(host, profile) in ("production", "unlisted"):
+        return host
     return None
 
 
@@ -79,7 +101,7 @@ def classify(lines, profile: Optional[dict]) -> Backend:
     hosts_by_kind = {kind: [] for kind in KINDS}
     evidence = []
     for line in lines:
-        host = call_host(line, profile)
+        host = counted_host(line, profile)
         if host is None:
             continue
         kind = host_kind(host, profile)
@@ -109,7 +131,7 @@ class BackendWatch:
     def see(self, line: str) -> Optional[str]:
         if self.cls != TEST:
             return None
-        host = call_host(line, self.profile)
+        host = counted_host(line, self.profile)
         if host is None:
             return None
         kind = host_kind(host, self.profile)
