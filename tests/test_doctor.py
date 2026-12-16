@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -289,6 +290,49 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual([c for c in busy.log if c.startswith(("am ", "stream "))], [])
             self.assertEqual(self.states(result)["backend"], "warning")
             self.assertIn("run-other", self.by_id(result)["backend"]["detail"])
+
+    def test_a_cold_start_that_fails_is_a_backend_warning(self):
+        device = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+        held = []
+
+        def fails(*args):
+            held.append(sorted(p.name for p in self.lock_folder.glob("*.lock")))
+            raise RuntimeError("boom")
+
+        with mock.patch.object(prepare, "cold_start", side_effect=fails):
+            result = self.check(device=device, launch=True, spawn=inline)
+        backend = self.by_id(result)["backend"]
+        self.assertEqual(backend["state"], "warning")
+        self.assertEqual(backend["title"], "Backend not read")
+        self.assertEqual(backend["detail"], "The app was started but its calls could not be read: RuntimeError: boom")
+        self.assertEqual(backend["fix"], "Run `strata doctor --launch` again; if it repeats, report it.")
+        self.assertEqual([entry["id"] for entry in result["checks"]], IDS)
+        self.assertEqual(held, [[SERIAL + ".lock"]])  # the lock was held while the cold start ran
+        self.assertEqual(list(self.lock_folder.glob("*.lock")), [])  # and let go after
+        self.assertEqual(result["backend"]["class"], "unknown")  # never a guess that says test
+        self.assertEqual(result["backend"]["source"], "a cold start that failed")
+        self.assertIn("cold start failed", result["backend"]["note"])
+        self.assertIsNone(result["backend"]["decidedAt"])
+        with self.subTest("a second failure on the way: no device call is made, check() still returns"):
+            with mock.patch.object(prepare, "cold_start", side_effect=OSError("adb is gone")), \
+                    mock.patch.object(prepare, "passive_backend", side_effect=OSError("too many open files")):
+                result = self.check(device=device, launch=True, spawn=inline)
+            self.assertEqual(self.states(result)["backend"], "warning")
+            self.assertEqual(self.by_id(result)["backend"]["title"], "Backend not read")
+            self.assertEqual(result["backend"]["class"], "unknown")
+        with self.subTest("the message is redacted and the home folder is shortened"):
+            home = os.path.expanduser("~")
+            error = OSError("cannot run %s/Library/Android/sdk/adb token=abc123def" % home)
+            with mock.patch.object(prepare, "cold_start", side_effect=error):
+                result = self.check(device=device, launch=True, spawn=inline)
+            detail = self.by_id(result)["backend"]["detail"]
+            self.assertIn("OSError: cannot run ~/Library/Android/sdk/adb", detail)
+            self.assertNotIn(home + "/", detail)
+            self.assertNotIn("abc123def", detail)
+        with self.subTest("an empty message shows only the type"):
+            with mock.patch.object(prepare, "cold_start", side_effect=RuntimeError()):
+                result = self.check(device=device, launch=True, spawn=inline)
+            self.assertTrue(self.by_id(result)["backend"]["detail"].endswith("could not be read: RuntimeError"))
 
     def test_launch_with_a_lock_folder_that_cannot_be_made_falls_back_to_the_guess(self):
         blocker = self.tmp / "not-a-folder"
