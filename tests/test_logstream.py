@@ -318,6 +318,34 @@ class LogStreamRestartTest(unittest.TestCase):
         self.assertTrue(any(getattr(target, "__self__", None) is old for target in spawned))
         self.assertTrue(old.stopped)
 
+    def test_a_restart_whose_reader_cannot_start_leaves_no_stream_running(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        device = ScriptedDevice([SlowReasonStream([a], ["gone"]), SlowReasonStream([], [None])])
+        calls = []
+
+        def spawn(target):
+            calls.append(target)
+            if len(calls) == 2:  # the reader of the restarted stream
+                raise RuntimeError("no more threads")
+            target()
+
+        time = Time()
+        stream = LogStream(device, START, spawn=spawn, clock=time.clock, sleep=time.sleep)
+        with self.assertRaises(RuntimeError):
+            stream.lines()
+        self.assertEqual(len(device.made), 2)
+        stream.stop()
+        self.assertTrue(device.made[0].stopped)  # the old logcat was not stopped by the restart: `stop()` does it
+        self.assertTrue(device.made[1].stopped)
+
+    def test_a_restart_that_worked_leaves_nothing_for_stop_to_stop_twice(self):
+        a = log("12-16 10:00:01.000", 100, "App", "one")
+        device = ScriptedDevice([SlowReasonStream([a], ["gone"]), SlowReasonStream([], [None])])
+        stream = make(device)
+        stream.lines()
+        self.assertEqual(stream._old_streams, [])
+        self.assertTrue(device.made[0].stopped)
+
     def test_gaps_after_the_same_line_are_one_gap(self):
         a = log("12-16 10:00:01.000", 100, "App", "one")
         device = FakeDevice(streams=[[a]], reasons=["adb exited with code 1: device offline"])

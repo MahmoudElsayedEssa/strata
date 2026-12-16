@@ -531,7 +531,7 @@ class UnwatchedTest(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)
         self.assertEqual(r.observer.burst_started("t1", 3), self.ABORT)  # stays dead: later reads return nothing
-        self.assertIn("adb gone", " ".join(e["detail"] for e in r.events("strata-error")))
+        self.assertIn("log stream stopped: OSError", " ".join(e["detail"] for e in r.events("strata-error")))
         result = r.end("aborted")
         self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
         r.device.stream = real
@@ -676,6 +676,89 @@ class UnwatchedTest(unittest.TestCase):
         r.end("aborted")
         r.start("t3")
         self.assertIsNone(r.observer.burst_started("t3", 1))
+
+    def test_one_bad_row_does_not_drop_the_rows_after_it(self):
+        real = detectors.LogScanner.feed
+        calls = []
+
+        def feed(scanner, row):
+            calls.append(row)
+            return [object()] if len(calls) == 1 else real(scanner, row)  # not a detection, first row only
+
+        r = Rig(self)
+        r.start()
+        rows = [line("10:00:01.000", "tick")] + fixture("http.txt")[4:]  # a production request line follows
+        with mock.patch.object(detectors.LogScanner, "feed", feed):
+            r.burst(1, rows, now="10:00:05.000")
+        details = [e["detail"] for e in r.events("strata-error")]
+        self.assertEqual(details.count("log rows: AttributeError"), 1)  # once per drain
+        self.assertEqual(r.observer.burst_started("t1", 2),
+                         {"abort": "backend changed: prod.example.com", "signal": "backend"})
+        result = r.end("aborted")
+        self.assertEqual(result["notes"].count("backend watch failed on a log line: AttributeError"), 1)
+
+    def test_a_dead_stream_whose_error_cannot_be_printed_still_fails_closed(self):
+        class Unprintable(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        r = Rig(self)
+        r.start()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+
+        def broken():
+            raise Unprintable()
+
+        r.observer._test.stream.lines = broken
+        r.observer.boundary("t1", 1)
+        self.assertTrue(r.observer._test.dead)
+        self.assertEqual(r.observer.burst_started("t1", 2), self.ABORT)
+        result = r.end("aborted")
+        self.assertIn("log stream stopped: Unprintable", result["notes"])
+        r.start("t2")  # the run is blind: refused once
+        self.assertEqual(r.observer.burst_started("t2", 1), self.ABORT)
+
+    def test_errors_in_notes_carry_no_raw_message(self):
+        with self.subTest("a stream that cannot start names no path"):
+            r = Rig(self)
+            r.start()
+            self.assertIsNone(r.observer.burst_started("t1", 1))
+
+            def broken():
+                raise OSError("/Users/ahmed/sdk/adb not found")
+
+            r.observer._test.stream.lines = broken
+            r.observer.boundary("t1", 1)
+            result = r.end("aborted")
+            shown = " ".join(result["notes"]) + " " + " ".join(e["detail"] for e in r.events("strata-error"))
+            self.assertNotIn("/Users/ahmed", shown)
+            self.assertIn("log stream stopped: OSError", result["notes"])
+        with self.subTest("a guarded step"):
+            r = Rig(self)
+            r.start()
+            with mock.patch.object(Observer, "_complete", side_effect=ValueError("token=abc123def")):
+                r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+            details = " ".join(e["detail"] for e in r.events("strata-error"))
+            self.assertIn("log window: ValueError: token=<redacted>", details)
+            self.assertNotIn("abc123def", details)
+        with self.subTest("a step of the row"):
+            r = Rig(self)
+            r.start()
+            with mock.patch.object(detectors.LogScanner, "feed", side_effect=ValueError("token=abc123def")):
+                r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+            details = " ".join(e["detail"] for e in r.events("strata-error"))
+            self.assertIn("log scanner: ValueError: token=<redacted>", details)
+            self.assertNotIn("abc123def", details)
+        with self.subTest("an error that cannot be printed"):
+            class Unprintable(Exception):
+                def __str__(self):
+                    raise RuntimeError("no text")
+
+            r = Rig(self)
+            r.start()
+            with mock.patch.object(Observer, "_complete", side_effect=Unprintable()):
+                r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+            self.assertIn("log window: Unprintable: <unprintable>", " ".join(e["detail"] for e in r.events("strata-error")))
 
     def test_a_watched_test_is_not_aborted(self):
         r = Rig(self)
@@ -944,6 +1027,46 @@ class WatcherTest(unittest.TestCase):
                 self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
                 self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % cls)
 
+    def test_a_read_that_fails_after_a_cut_stops_monkey_once_more(self):
+        r = self.rig()
+        watcher = self.watching(r, started(PIN))
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+
+        def broken():
+            raise OSError("adb gone")
+
+        r.observer._test.stream.lines = broken
+        watcher.step()
+        self.assertIsInstance(watcher.failed, OSError)
+        self.assertTrue(watcher.stopping)
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 2)  # a dead stream fails closed within the burst
+        watcher.step()  # stopped: never again
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 2)
+
+    def test_a_read_that_fails_after_the_burst_is_over_sends_no_stop(self):
+        r = self.rig()
+        watcher = self.watching(r, started(PIN))
+        watcher.stopping = True  # the observer ended the burst; Monkey of the next burst may exist
+
+        def broken():
+            raise OSError("adb gone")
+
+        r.observer._test.stream.lines = broken
+        watcher.step()
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+
+    def test_a_read_that_fails_without_a_cut_sends_no_stop(self):
+        r = self.rig()
+        watcher = self.watching(r, started("com.etisalat.view.SettingsActivity"))
+
+        def broken():
+            raise OSError("adb gone")
+
+        r.observer._test.stream.lines = broken
+        watcher.step()
+        self.assertIsInstance(watcher.failed, OSError)
+        self.assertNotIn(STOP_MONKEY, r.device.log)
+
     def test_a_screen_not_on_the_list_does_not_stop_the_burst(self):
         r = self.rig()
         self.watching(r, started("com.etisalat.view.SettingsActivity"), displayed("com.etisalat.view.SettingsActivity"))
@@ -1117,7 +1240,7 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(r.observer.burst_started("t1", 3), abort)
         stopped = [e for e in r.events("strata-error") if "log stream stopped" in e["detail"]]
         self.assertEqual(len(stopped), 1)
-        self.assertIn("adb gone", stopped[0]["detail"])
+        self.assertEqual(stopped[0]["detail"], "log stream stopped: OSError")
         result = r.end("aborted")
         self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
         r.device.stream = real
@@ -1193,7 +1316,7 @@ class WatcherTest(unittest.TestCase):
         r.observer.boundary("t1", 1)  # its buffer is locked by the stuck read: no waiting for it
         self.assertLess(time.monotonic() - began, 2.0)
         self.assertEqual(len(main_calls), first)  # a hung watcher holds the stream: the main thread does not read it
-        self.assertTrue(any("log watcher did not stop within 2 s" in e["detail"] for e in r.events("strata-error")))
+        self.assertTrue(any(e["detail"] == "log stream stopped: TimeoutError" for e in r.events("strata-error")))
         self.assertEqual(r.observer.burst_started("t1", 2), {"abort": UNWATCHED, "signal": None})
         result = r.end("aborted")
         self.assertTrue(any("log stream stopped" in note for note in result["notes"]))
@@ -1246,7 +1369,7 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(r.observer.burst_started("t1", 2), abort)
         stopped = [e for e in r.events("strata-error") if "log stream stopped" in e["detail"]]
         self.assertEqual(len(stopped), 1)
-        self.assertIn("adb gone", stopped[0]["detail"])
+        self.assertEqual(stopped[0]["detail"], "log stream stopped: OSError")
 
     def test_a_watcher_left_running_is_joined_before_the_boundary_reads_the_stream(self):
         r = self.rig()
@@ -1584,6 +1707,35 @@ class LeakWaitTest(unittest.TestCase):
         self.assertEqual(answers[0], stop)
         self.assertEqual([e["finding"] for e in r.events("finding")], [answers[1]["id"]])
         self.assertEqual(len(r.observer.findings.all()), 1)
+
+    def test_a_second_ctrl_c_inside_the_finding_event_sends_no_duplicate(self):
+        r = Rig(self)
+        stop = self.stop_pending(r)
+        self.supply(r, crash("10:00:03.000"))
+        real = r.observer._emit
+        calls = []
+
+        def emit(event, **fields):
+            real(event, **fields)
+            if event == "finding":
+                calls.append(1)
+                raise KeyboardInterrupt  # after the line was written
+
+        r.observer._emit = emit
+        answers = r.observer.end_run()
+        self.assertEqual([a["kind"] for a in answers], ["backend", "crash"])
+        self.assertEqual(answers[0], stop)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(r.events("finding")), 1)
+
+    def test_a_late_finish_that_fails_is_a_strata_error(self):
+        r = Rig(self)
+        self.stop_pending(r)
+        self.supply(r, crash("10:00:03.000"))
+        with mock.patch.object(r.observer.findings, "is_new", side_effect=[KeyboardInterrupt, RuntimeError("no")]):
+            r.observer.end_run()
+        details = [e["detail"] for e in r.events("strata-error")]
+        self.assertIn("leak finding finished late: RuntimeError", details)
 
     def test_the_wait_ends_when_a_stop_is_requested(self):
         r = Rig(self)

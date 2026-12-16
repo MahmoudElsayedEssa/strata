@@ -96,10 +96,11 @@ class _Watcher:
     The first read after the watcher is made is buffer only: the lines already in the stream (the Back press of the last
     boundary, a stressor, a relaunch, a late `Displayed` of the screen the last burst ended on) belong to no burst, and
     judging them would cut a burst that has no Monkey yet. The boundary still scans them. A blocked screen already in
-    front when a burst starts is left by the burst loop before `burst_started` (bursts `_leave_blocked`); the first
-    read is made by the observer before Monkey starts, so every line Monkey causes is judged.
+    front when a burst starts is left by the burst loop after `burst_started`, before Monkey (bursts `_leave_blocked`);
+    the first read is made by the observer in `burst_started`, before Monkey starts, so every line Monkey causes is judged.
     A read that raises stops the watcher and is kept in `failed`: the observer then treats the test as it treats a dead
-    log stream (unwatched, and the run blind after the test). `abandoned`: the observer gave up waiting for it.
+    log stream (unwatched, and the run blind after the test); when a cut is set and the burst is not over, it sends one
+    more `STOP_MONKEY` first, so a dead stream fails closed within the burst. `abandoned`: the observer gave up waiting.
     """
 
     def __init__(self, stream, device, package, blocked, sleep):
@@ -134,10 +135,16 @@ class _Watcher:
             try:
                 lines = list(self.stream.lines())
             except Exception as error:  # the lines it read are carried by the stream; the observer reads `failed`
+                again = self.cut is not None and not self.stopping  # a cut burst, still running: Monkey stops once more
                 self.failed = error
                 self.stopping = True
-                return
-            self.buffer.extend(lines)
+                lines = None
+            else:
+                self.buffer.extend(lines)
+        if lines is None:
+            if again:
+                self._stop_monkey(force=True)
+            return
         if not judge or self.stopping:
             return
         if self.cut is None:
@@ -174,8 +181,8 @@ class _Watcher:
         except Exception:
             return None
 
-    def _stop_monkey(self):
-        if self.stopping:  # the burst is over: Monkey is gone, and the next burst's Monkey must not be hit
+    def _stop_monkey(self, force=False):
+        if self.stopping and not force:  # the burst is over: Monkey is gone, and the next burst's Monkey must not be hit
             return
         try:
             self.device.shell(journal_module.STOP_MONKEY)
@@ -236,7 +243,8 @@ class Observer:
         self._unwatched = test.get("id")  # cleared only once the log of this test is really being read
         self._release_leak()  # the analysis of the test before is not waited for: this test reads its own log
         self._drop_test()  # first: a watcher that hangs there leaves the run blind for this test
-        blind, self._blind = self._blind, False  # a test after a blind end is refused (so it ends); the next is clean
+        # the flag is used up when the next test starts, so a test refused before its first `burst_started` still clears it
+        blind, self._blind = self._blind, False
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
         patterns = dict(redact.DEFAULT_HTTP_PATTERNS)
@@ -441,7 +449,7 @@ class Observer:
             except Exception as error:
                 if kind not in failed:
                     failed.add(kind)
-                    shown = type(error).__name__ if kind == "backend" else "%s: %s" % (type(error).__name__, error)
+                    shown = type(error).__name__ if kind == "backend" else "%s: %s" % (type(error).__name__, self._said(error))
                     self._emit("strata-error", test=t.id, detail="log %s: %s" % (kind, shown))  # backend: no message
                 if kind == "backend":  # a line the backend watch never saw: fail closed, the next burst does not tap
                     t.dead = True
@@ -463,43 +471,50 @@ class Observer:
             except Exception:
                 rows = buffered
         queued = []  # detections whose log window has not been taken yet
-        try:
-            for row in rows:
-                # the app's own lines only
-                own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))
-                if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
-                    self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
-                parsed = step("parse", lambda: detectors.parse_line(row))
-                if parsed is not None:
-                    # before add_log trims
-                    step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))
-                step("evidence", lambda: t.evidence.add_log(row))
-                if parsed is None:
-                    continue
-                t.last_time = parsed.time
-                if parsed.tag == "STRATA":
-                    step("marker", lambda: self._marker(t, parsed))
-                if step("crash", lambda: self._begins_a_crash(t, parsed)):
-                    t.crash_seen = True
-                mark = len(found)
-                found += step("scanner", lambda: t.scanner.feed(row)) or []
-                if own:
-                    found += step("http", lambda: t.tracker.feed(row)) or []
-                if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
-                    t.crash_seen = True
-                for detection in found[mark:]:
-                    key = (detection.kind, detection.signature)
-                    if key not in self._windowed:  # a repeat of a finding takes no window: the first one is kept
-                        self._windowed.add(key)
-                        queued.append(detection)
-                step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
-        except Exception as error:  # a row broke something outside the steps: the rest is lost, fail closed
-            t.dead = True
-            self._blind = self._blind or final
-            note = "backend watch failed on a log line: %s" % type(error).__name__
-            if note not in t.notes:
-                t.notes.append(note)
-            self._emit("strata-error", test=t.id, detail="log rows: %s" % type(error).__name__)
+
+        def read(row):
+            # the app's own lines only
+            own = step("backend", lambda: redact.keep_line(row, t.keeper.pids, self.package))
+            if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
+                self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
+            parsed = step("parse", lambda: detectors.parse_line(row))
+            if parsed is not None:
+                # before add_log trims
+                step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))
+            step("evidence", lambda: t.evidence.add_log(row))
+            if parsed is None:
+                return
+            t.last_time = parsed.time
+            if parsed.tag == "STRATA":
+                step("marker", lambda: self._marker(t, parsed))
+            if step("crash", lambda: self._begins_a_crash(t, parsed)):
+                t.crash_seen = True
+            mark = len(found)
+            found.extend(step("scanner", lambda: t.scanner.feed(row)) or [])
+            if own:
+                found.extend(step("http", lambda: t.tracker.feed(row)) or [])
+            if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
+                t.crash_seen = True
+            for detection in found[mark:]:
+                key = (detection.kind, detection.signature)
+                if key not in self._windowed:  # a repeat of a finding takes no window: the first one is kept
+                    self._windowed.add(key)
+                    queued.append(detection)
+            step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
+
+        broken = False
+        for row in rows:
+            try:  # one row that breaks something outside the steps costs that row only: the rows after it are read
+                read(row)
+            except Exception as error:
+                t.dead = True
+                self._blind = self._blind or final
+                note = "backend watch failed on a log line: %s" % type(error).__name__
+                if note not in t.notes:
+                    t.notes.append(note)
+                if not broken:
+                    broken = True
+                    self._emit("strata-error", test=t.id, detail="log rows: %s" % type(error).__name__)
 
     def _watch(self, t):
         """Start the watcher of this burst (FR-S9). Without it the burst is simply not watched for a blocked screen."""
@@ -518,7 +533,7 @@ class Observer:
         try:
             (self._spawn or logstream._in_a_daemon_thread)(watcher.run)
         except Exception as error:
-            self._emit("strata-error", test=t.id, detail="log watcher: %s: %s" % (type(error).__name__, error))
+            self._emit("strata-error", test=t.id, detail="log watcher: %s: %s" % (type(error).__name__, self._said(error)))
             return
         t.watcher = watcher
 
@@ -554,8 +569,7 @@ class Observer:
         t.dead = True
         self._blind = self._blind or final
         if first:
-            shown = "%s: %s" % (type(error).__name__, error) if isinstance(error, Exception) else type(error).__name__
-            note = "log stream stopped: " + shown
+            note = "log stream stopped: " + type(error).__name__  # the type only: a message can hold a path or a user name
             t.notes.append(note)
             self._emit("strata-error", test=t.id, detail=note)
 
@@ -739,7 +753,7 @@ class Observer:
             if wait.timed_out:
                 self._emit("strata-error", test=t.id, detail="leak analysis still running after %d s" % LEAK_WAIT_S)
         except Exception as error:  # the stream died: what was read still counts, the wait ends
-            self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, error))
+            self._emit("strata-error", test=t.id, detail="leak wait: %s: %s" % (type(error).__name__, self._said(error)))
         except KeyboardInterrupt as error:  # the Ctrl-C has done its job here: what was found so far still counts
             self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         try:
@@ -747,7 +761,7 @@ class Observer:
         except (Exception, KeyboardInterrupt) as error:
             self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
         for detection in found:
-            finding, said, new = None, False, None
+            finding, said, new, sent = None, False, None, False
             try:
                 if detection.kind == "leak":
                     detection = dataclasses.replace(detection, approximate=True)
@@ -756,28 +770,33 @@ class Observer:
                 answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
                 said = True
                 if new:
+                    sent = True  # before the call: a Ctrl-C inside it may come after the line was written
                     self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
                                signature=finding["signature"], frame=finding["frame"])
             except Exception as error:  # one detection that fails costs that detection
-                self._emit("strata-error", test=t.id, detail="leak finding: %s: %s" % (type(error).__name__, error))
+                self._emit("strata-error", test=t.id, detail="leak finding: %s: %s" % (type(error).__name__, self._said(error)))
             except KeyboardInterrupt as error:  # a finding that was added is still answered and said; the loop ends
                 if finding is not None:
-                    self._finish_late(t, finding, answers, said, new)
+                    self._finish_late(t, finding, answers, said, new, sent)
                 self._emit("strata-error", test=t.id, detail="leak wait stopped: %s" % type(error).__name__)
                 break
 
-    def _finish_late(self, t, finding, answers, said, new):
-        """After a Ctrl-C between `findings.add` and its event: give the finding its answer and its event."""
+    def _finish_late(self, t, finding, answers, said, new, sent=False):
+        """After a Ctrl-C between `findings.add` and its event: give the finding its answer and its event.
+        `sent`: the event's `_emit` was begun: a second Ctrl-C inside it must not send the event again."""
         try:
             if new is None:
                 new = self.findings.is_new(finding["id"])
             if not said:
                 answers.append({"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]})
-            if new:
+            if new and not sent:
                 self._emit("finding", test=t.id, burst=t.burst, finding=finding["id"], kind=finding["kind"],
                            signature=finding["signature"], frame=finding["frame"])
-        except (Exception, KeyboardInterrupt):
-            pass
+        except (Exception, KeyboardInterrupt) as error:  # the last word: said once, and never a second failure
+            try:
+                self._emit("strata-error", test=t.id, detail="leak finding finished late: %s" % type(error).__name__)
+            except (Exception, KeyboardInterrupt):
+                pass
 
     def _emit(self, event, **fields):
         try:
@@ -790,8 +809,15 @@ class Observer:
         try:
             return call()
         except Exception as error:
-            self._emit("strata-error", test=t.id, detail="%s: %s: %s" % (what, type(error).__name__, error))
+            self._emit("strata-error", test=t.id, detail="%s: %s: %s" % (what, type(error).__name__, self._said(error)))
             return None
+
+    def _said(self, error):
+        """The message of an error for a note or an event: redacted, and `<unprintable>` when it cannot be printed."""
+        try:
+            return redact.redact(str(error), self.profile.get("redact_patterns") or ())
+        except Exception:
+            return "<unprintable>"
 
     def _safely(self, call, fallback):
         try:
