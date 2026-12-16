@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import threading
 import time
-from pathlib import Path
 from typing import List, Optional
 
 from strata import adb, measure, prepare, ready, screens
@@ -187,6 +186,7 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
     """(check, backend dict). `hold_off` is (detail, fix) when something stops the launch before it is tried;
     `recheck()` gives the same once the lock is held (a run may have journaled a change since the first read)."""
     refusal, refusal_fix = "", ""
+    unread = None  # the error of a cold start that failed
     source = "recent log lines"
     if launch and hold_off:
         refusal, refusal_fix = hold_off
@@ -209,8 +209,12 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
                     refusal, refusal_fix = late
                     found = prepare.passive_backend(target)
                 else:
-                    found = prepare.cold_start(target, clock, sleep, spawn)
-                    source = "a cold start"
+                    try:
+                        found = prepare.cold_start(target, clock, sleep, spawn)
+                        source = "a cold start"
+                    except Exception as error:  # doctor reports; one failed read never escapes `check()`
+                        unread = error
+                        found = prepare.passive_backend(target)
             finally:
                 held.release()
     else:
@@ -224,6 +228,11 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
         detail += " Seen: %s." % "; ".join(lines)
     if refusal:
         detail = refusal + " " + detail
+    backend = {"class": cls, "evidence": evidence, "note": found.backend.note, "decidedAt": found.decided_at, "source": source}
+    if unread is not None:
+        return (_check("backend", "warning", "Backend not read",
+                       "The app was started but its calls could not be read: %s: %s" % (type(unread).__name__, unread),
+                       "Run `strata doctor --launch` again; if it repeats, report it."), backend)
     state = "ok" if cls == "test" and not refusal else "warning"
     if cls == "production":
         title, fix = "The backend is production", "Only no-tap recipes run on a production backend. Use a build that calls a test server."
@@ -235,7 +244,7 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
         if refusal:
             title, fix = "The backend is a test server (not confirmed)", refusal_fix
     return (_check("backend", state, title, detail, fix),
-            {"class": cls, "evidence": evidence, "note": found.backend.note, "decidedAt": found.decided_at, "source": source})
+            backend)
 
 
 # -- what is left on the device, who is using it, how much room there is --------------------------------

@@ -290,6 +290,18 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(self.states(result)["backend"], "warning")
             self.assertIn("run-other", self.by_id(result)["backend"]["detail"])
 
+    def test_a_cold_start_that_fails_is_a_backend_warning(self):
+        device = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+        with mock.patch.object(prepare, "cold_start", side_effect=RuntimeError("boom")):
+            result = self.check(device=device, launch=True, spawn=inline)
+        backend = self.by_id(result)["backend"]
+        self.assertEqual(backend["state"], "warning")
+        self.assertEqual(backend["title"], "Backend not read")
+        self.assertEqual(backend["detail"], "The app was started but its calls could not be read: RuntimeError: boom")
+        self.assertEqual(backend["fix"], "Run `strata doctor --launch` again; if it repeats, report it.")
+        self.assertEqual([entry["id"] for entry in result["checks"]], IDS)
+        self.assertEqual(list(self.lock_folder.glob("*")), [])  # the lock was let go
+
     def test_launch_with_a_lock_folder_that_cannot_be_made_falls_back_to_the_guess(self):
         blocker = self.tmp / "not-a-folder"
         blocker.write_text("a file where the lock folder should be", encoding="utf-8")
