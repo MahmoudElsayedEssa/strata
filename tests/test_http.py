@@ -227,6 +227,8 @@ class HttpTest(unittest.TestCase):
             ("/u/4111-1111-1111-1111", "4111", "GET /u/{id}"),
             ("/u/john.doe%2540x.com", "john", "GET /u/{id}"),
             ("/u/abcdefghijklmnopqrstuvwx", "abcdefgh", "GET /u/{id}"),
+            ("/t/ya29." + "a0AfH6SMBxQkz7Lr9TqWvYpN3eHjK2", "a0AfH6", "GET /t/{id}"),
+            ("/t/Ab3dEfGh1J" + "." + "kLmN0pQrS2t", "kLmN0", "GET /t/{id}"),
         ]
         for path, secret, expected in cases:
             with self.subTest(path=path):
@@ -295,7 +297,7 @@ class HttpTest(unittest.TestCase):
                  "getHomePageCardsV2 dailyTipsWS dailyTipsExtraGift quickAccess refreshSession getDigitalProduct "
                  "getAddresses getURLForUser XMLHttpRequest user-profile-settings get_user_details2 "
                  "notificationsettings checkoutpaymentmethods getHomePageCardsV12 OAuth2Callback q12x en-US "
-                 "v1.2.3 1.0").split()
+                 "v1.2.3 1.0 getUserProfile.json profile-picture.png").split()
         for name in names:
             with self.subTest(name=name):
                 self.assertEqual(endpoint("GET", "/a/" + name), "GET /a/" + name)
@@ -331,7 +333,8 @@ class HttpTest(unittest.TestCase):
 
     def test_separated_phone_card_and_id_numbers_become_id(self):
         for text in ("+971-50-123-4567", "%2B971501234567", "+971%2050%20123%204567", "4111-1111-1111-1111",
-                     "784-1990-1234567-1", "1990-01-15", "sid=AbCd1234"):
+                     "784-1990-1234567-1", "1990-01-15", "sid=AbCd1234",
+                     "\u0664\u0661\u0661\u0661-\u0661\u0661\u0661\u0661-\u0661\u0661\u0661\u0661-\u0661\u0661\u0661\u0661"):
             with self.subTest(text=text):
                 self.assertEqual(endpoint("GET", "/u/" + text), "GET /u/{id}")
         self.assertEqual(endpoint("GET", "/api/1.0/x"), "GET /api/1.0/x")
@@ -363,6 +366,31 @@ class HttpTest(unittest.TestCase):
                  response("12-16 10:00:02.000", 500, "/v1/a", tid=3)]
         found, _ = run(lines)
         self.assertEqual([d.signature for d in found], ["? /v1/a 500", "GET /v1/a 500"])
+
+    def test_tokens_with_dots_and_tildes_become_id(self):
+        for text in ("ya29." + "a0AfH6SMBxQkz7Lr9TqWvYpN3eHjK2", "Fe26." + "2abcDEFghiJKLmnoPQR",
+                     "sess." + "AbCdEfGhIjKlMnOpQr", "Ab3dEfGh1J" + "." + "kLmN0pQrS2t"):
+            with self.subTest(text=text):
+                self.assertEqual(endpoint("GET", "/t/" + text), "GET /t/{id}")
+        an = string.ascii_letters + string.digits
+        rng = random.Random(10)
+        for _ in range(200):
+            text = "".join(rng.choice(an) for _ in range(10)) + "." + "".join(rng.choice(an) for _ in range(11))
+            self.assertEqual(endpoint("GET", "/t/" + text), "GET /t/{id}", text)
+        rng = random.Random(29)
+        alpha = string.ascii_letters + string.digits + ".~_-"
+        for length in (16, 22, 32):
+            for _ in range(100):
+                text = "".join(rng.choice(alpha) for _ in range(length))
+                self.assertEqual(endpoint("GET", "/t/" + text), "GET /t/{id}", text)
+
+    def test_ids_with_a_short_letter_prefix_become_id(self):
+        for text in ("ORD-2024-000123", "INV2021034059", "user_12345678", "cust-00012345"):
+            with self.subTest(text=text):
+                self.assertEqual(endpoint("GET", "/orders/" + text), "GET /orders/{id}")
+        found, tracker = run(burst(9, 1.0, "/orders/ORD-2024-00010%d"))
+        self.assertEqual([d.kind for d in found], ["http-loop"])
+        self.assertEqual(list(tracker.stats()["endpoints"]), ["GET /orders/{id}"])
 
 
 if __name__ == "__main__":

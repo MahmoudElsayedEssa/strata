@@ -27,9 +27,9 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 _LONG_HEX = re.compile(r"^(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}$")
 _PHONE = re.compile(r"^\+[0-9]+$")
 _JWT = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
-_SEPARATED_NUMBER = re.compile(r"^\+?[0-9][0-9 .()/-]*[0-9]$")
-_LONG_SEGMENT = re.compile(r"^[A-Za-z0-9_+=/-]{16,}$")
-_NAME_STEM = re.compile(r"^[A-Za-z]+(?:[-_][A-Za-z]+)*$")
+_SEPARATED_NUMBER = re.compile(r"^\+?\d[\d .()/-]*\d$")
+_LONG_SEGMENT = re.compile(r"^[A-Za-z0-9_+=/.~-]{16,}$")
+_NAME_STEM = re.compile(r"^[A-Za-z]+(?:[-_.][A-Za-z]+)*$")
 _VERSION = re.compile(r"[Vv]?[0-9]{1,3}$")
 _WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _CONSONANTS = re.compile(r"[b-df-hj-np-tv-xz]{5,}", re.IGNORECASE)
@@ -66,7 +66,23 @@ def _looks_like_name(core):
 
 
 def _is_id(part):
-    """A path or query-name segment that is data: number, UUID, hex, e-mail, phone, card, JWT, secret or long token."""
+    """A path or query-name segment that is data, not a name. The rule, in order:
+
+    1. Decode the segment (percent-encoding, up to 3 rounds; `+` stays `+`).
+    2. Id: a number, a UUID, long hex, an e-mail (`@`, `%40`), a `+` phone number.
+    3. Id: 6 or more digits anywhere in the segment (ids, cards, dates, `ORD-2024-000123`).
+    4. Id: a JWT of 20 or more characters; a separated number (`+971-50-123-4567`).
+    5. Id: anything `redact.redact` changes (`Bearer ...`, `sid=...`, the phone forms it knows).
+    6. Long rule: 16 or more of `[A-Za-z0-9_+=/.~-]` (padding `=` ignored) is an id unless it
+       reads as words (`getHomePageCardsV2`, `user-profile-settings`, `getUserProfile.json`).
+
+    Accepted gaps, because a leak is the worse error but a rule cannot know every shape:
+    tokens under 16 characters stay; letters-only tokens are kept about 1 in 60 at 16
+    characters; lowercase-only tokens about 1 in 5 at 16 and 1 in 12 at 24 (long lowercase
+    words are names); a raw `/` splits a token (standard base64 with a raw `/` was kept 22 to
+    28% of the time); ids with 5 or fewer digits and a short prefix (`ORD-12345`) stay; an
+    e-mail encoded 5 or more times (`john.doe%2525252540x.com`) stays. Some real names become
+    `{id}` too (`getUserByIdAndType`): accepted false redaction."""
     text = _decoded(part)
     if not text:
         return False
@@ -74,9 +90,12 @@ def _is_id(part):
         return True
     if "@" in text or "%40" in text.lower() or _PHONE.match(text):
         return True
+    digits = sum(c.isdigit() for c in text)
+    if digits >= 6:
+        return True
     if _JWT.match(text) and len(text) >= 20:
         return True
-    if _SEPARATED_NUMBER.match(text) and sum(c.isdigit() for c in text) >= 6:
+    if _SEPARATED_NUMBER.match(text) and digits >= 6:
         return True
     if redact.redact(text) != text:
         return True
@@ -110,7 +129,14 @@ def _path_and_query(url):
 def endpoint(method, path):
     """`METHOD /path` with ids, e-mails, phone numbers and tokens as `{id}`, no matrix parameters, the query reduced to its names.
 
-    `path` may also be a whole address; the host is dropped."""
+    `path` may also be a whole address; the host is dropped. A segment is `{id}` by the rule
+    in `_is_id`: decoded up to 3 rounds; a number, UUID, hex, e-mail or phone; 6 or more
+    digits anywhere; a separated number; what `redact` catches; or 16 or more characters of
+    `[A-Za-z0-9_+=/.~-]` that do not read as words. Accepted gaps: tokens under 16 characters;
+    letters-only tokens kept about 1 in 60 at 16; lowercase-only about 1 in 5 at 16 and 1 in
+    12 at 24; a raw `/` splits a token (standard base64 with a raw `/` kept 22 to 28%); ids
+    with 5 or fewer digits and a short prefix (`ORD-12345`); an e-mail encoded 5 or more times;
+    and some real names become `{id}` (`getUserByIdAndType`)."""
     return "%s %s" % ((method or "?").upper(), _path_and_query(path))
 
 
