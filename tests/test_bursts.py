@@ -694,6 +694,80 @@ class EventsTest(unittest.TestCase):
         self.assertIn("edge zones not readable; fixed margins used", result["notes"])
 
 
+class NewHooksTest(unittest.TestCase):
+    def recording(self, **extra):
+        calls = []
+
+        def note(name):
+            return lambda *args: calls.append((name,) + tuple(args))
+
+        names = ("test_started", "opened", "burst_started", "measured", "boundary", "test_ended")
+        parts = {name: note(name) for name in names}
+        parts.update(extra)
+        return calls, types.SimpleNamespace(**parts)
+
+    def test_new_hooks_are_called_in_order_around_each_burst(self):
+        calls, hooks = self.recording()
+        r = rig(self, events_planned=200, hooks=hooks)
+        sep = measure.SEPARATOR
+        r.device.answers[measure.boundary_command(PACKAGE, [4321])] = f"\n{sep}\n\n{sep}\n  PID   RSS NAME\n 4321 150000 {PACKAGE}\n"
+        r.run()
+        self.assertEqual([c[0] for c in calls], ["test_started", "opened", "burst_started", "measured", "boundary",
+                                                 "burst_started", "measured", "boundary", "test_ended"])
+        self.assertEqual([c[1:] for c in calls if c[0] == "burst_started"], [("t1", 1), ("t1", 2)])
+        self.assertEqual([c[1:] for c in calls if c[0] == "measured"], [("t1", 1, [4321]), ("t1", 2, [4321])])
+        self.assertEqual([c[1:] for c in calls if c[0] == "boundary"], [("t1", 1), ("t1", 2)])
+        opened = [c for c in calls if c[0] == "opened"][0]
+        self.assertEqual((opened[1], opened[2].state, opened[2].activity), ("t1", "confirmed", MAIN))
+
+    def test_burst_started_comes_right_before_monkey_and_measured_right_after_the_reading(self):
+        r = rig(self, events_planned=100)
+        seen = {}
+        r.session.hooks = types.SimpleNamespace(
+            burst_started=lambda test_id, n: seen.update(started=len(r.device.log)),
+            measured=lambda test_id, n, pids: seen.update(measured=len(r.device.log)),
+            boundary=lambda test_id, n: seen.update(boundary=len(r.device.log)))
+        r.run()
+        heredoc = [i for i, line in enumerate(r.device.log) if line.startswith(HEREDOC)][0]
+        self.assertLessEqual(seen["started"], r.index(MONKEY))
+        self.assertGreater(seen["started"], heredoc)  # after the list is on the device, before Monkey runs it
+        self.assertEqual(len(boundary_commands(r.device)), 1)
+        self.assertLess(boundary_commands(r.device)[0], seen["measured"])
+        self.assertEqual(seen["measured"], seen["boundary"])  # `measured` is the last thing before `boundary`
+
+    def test_opened_is_called_again_for_a_reopen_after_a_recovery(self):
+        calls, hooks = self.recording(boundary=lambda test_id, n: [{"kind": "crash", "signature": "s"}] if n == 1 else [])
+        r = rig(self, events_planned=200, hooks=hooks)
+        r.run()
+        self.assertEqual([c[0] for c in calls].count("opened"), 2)
+        order = [c[0] for c in calls]
+        self.assertLess(order.index("measured"), order.index("opened", 2))  # the reopen follows burst 1
+
+    def test_hooks_without_the_new_names_behave_as_before(self):
+        hooks = types.SimpleNamespace(test_started=lambda test, folder: None, test_ended=lambda result: None,
+                                      boundary=lambda test_id, n: [])
+        r = rig(self, events_planned=200, hooks=hooks)
+        result = r.run()
+        self.assertEqual((result["state"], result["events"]["sent"], len(result["bursts"])), ("passed", 200, 2))
+        self.assertEqual([e["type"] for e in r.events()], ["test-started", "burst", "burst", "test-ended"])
+
+    def test_a_hook_that_raises_costs_that_hook_only(self):
+        def broken(*args):
+            raise RuntimeError("no")
+
+        r = rig(self, events_planned=100, hooks=types.SimpleNamespace(opened=broken, burst_started=broken, measured=broken))
+        result = r.run()
+        self.assertEqual((result["state"], result["events"]["sent"]), ("passed", 100))
+        self.assertTrue(any("hook measured" in note for note in result["notes"]))
+
+    def test_notes_a_hook_adds_to_the_result_are_kept(self):
+        hooks = types.SimpleNamespace(test_ended=lambda result: result.setdefault("notes", []).append("from the observer"))
+        r = rig(self, events_planned=100, hooks=hooks)
+        result = r.run()
+        self.assertIn("from the observer", result["notes"])
+        self.assertIn("edge zones not readable; fixed margins used", result["notes"])
+
+
 class EngineTest(unittest.TestCase):
     def test_the_engine_runs_this_module_by_default_and_restores_afterwards(self):
         r = rig(self, events_planned=200, recipe={"stressors": {"fake": 1.0}}, stressors={"fake": stressor()})
