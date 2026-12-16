@@ -39,9 +39,15 @@ class _Ended:
 
 
 class LogStream:
-    """`logcat -v threadtime` from a device time on, restarted from the last line when it dies."""
+    """`logcat -v threadtime` from a device time on, restarted from the last line when it dies.
 
-    def __init__(self, device, start_time, spawn=_in_a_daemon_thread, sleep=time.sleep, clock=time.monotonic):
+    `skip` is `(time, counts)` as `position()` of an earlier stream answers it: this stream then starts at `time`
+    (the caller passes it as `start_time`) and drops, once each, the lines of that time the earlier stream gave, as
+    after a restart. So the next test's log starts where the last one stopped and no line between them is lost.
+    """
+
+    def __init__(self, device, start_time, spawn=_in_a_daemon_thread, sleep=time.sleep, clock=time.monotonic,
+                 skip=None):
         self._device = device
         self._spawn = spawn
         self._sleep = sleep
@@ -56,6 +62,10 @@ class LogStream:
         self._given_at_last = Counter()
         self._skip_time = None
         self._skip = Counter()
+        if skip is not None:
+            # what the earlier stream gave counts as given by this one: its position stays true if no line comes
+            self._skip_time, self._skip = skip[0], Counter(skip[1])
+            self._last_time, self._given_at_last = skip[0], Counter(skip[1])
         self.gaps = []
         self._carry = []  # lines read before a restart failed: the next `lines()` gives them first
         self._old_streams = []  # replaced streams not yet stopped: `stop()` stops them too
@@ -114,6 +124,13 @@ class LogStream:
                 self._old_streams.remove(old)
             except Exception:
                 pass  # best effort: the new stream is running, the old reader's lines are stale anyway; `stop()` retries
+
+    def position(self):
+        """`(time, counts)` of the last line given (counts: how many of each line at that time), or None before any
+        line. A stream made with `skip=position` starts there and repeats nothing. The counts are a copy."""
+        if self._last_time is None:
+            return None
+        return self._last_time, Counter(self._given_at_last)
 
     def lines(self):
         """The lines that arrived since the last call. Never waits for the device.
@@ -226,6 +243,10 @@ class Keeper:
         self._previous_pids = self._boundary_pids | self._started_pids
         self._boundary_pids = {int(pid) for pid in pids}
         self._started_pids = set()
+
+    def learn_pids(self, parsed):
+        """Learn the app's process ids from one parsed line without storing it (a `Start proc` line of the app)."""
+        self._learn_pids(parsed)
 
     def store(self, line):
         stored = self.store_lines(line)

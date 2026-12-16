@@ -23,6 +23,13 @@ A test that ended unwatched leaves the run blind: the next test is refused once 
 test after it starts clean. The refused test does not read the lines the blind one lost, and the test after it starts
 its log at "now": a production line lost in the gap is not read again.
 
+A test that ended watched hands its log position on (7z22): the next test's stream starts where the last one stopped
+(`LogStream.position()`, `skip=`), so the lines logged between the last drain and the next `test_started` are read, and
+none is read twice. The lines before the new test's start (`_Test.gap_until`) go through the backend watch only (the
+process ids the last test knew count as the app's): a production line there stops the next test at its first
+`burst_started`, which reads what the stream has at that moment (the later lines wait for the boundary's drain). They
+are not evidence, findings or HTTP figures of the new test. A dead or failed log hands nothing on.
+
 A LeakCanary analysis that is still running when the last test ends (FR-DT5): `test_ended` keeps that test (and its
 log stream, unless the log is dead) as `self._leak`; `end_run()` waits for the analysis, at most `LEAK_WAIT_S`, reads the
 stream every `LEAK_STEP_S` and APPENDS what it finds to the pending backend dict (which stays first). A finding found
@@ -206,7 +213,9 @@ class _Test:
         self.screen_id = (test.get("screen") or {}).get("id")
         self.folder = folder
         self.keeper, self.scanner, self.tracker, self.evidence, self.stream = keeper, scanner, tracker, evidence, stream
-        self.start = start             # the device time the log is read from (None: the log is not read)
+        self.start = start             # the device time the test began (None: the log is not read)
+        self.gap_until = None          # set when the stream began earlier than `start`: rows before it are backend only
+        self.held = []                 # rows the first `burst_started` read that are at or after `start`: the next drain's
         self.notes = []
         self.burst = 0
         self.markers = []              # (seconds, burst, event) of the STRATA marker lines of the last 2 bursts
@@ -241,6 +250,8 @@ class Observer:
         self._unwatched = None         # the id of a test whose log is not read: it must not send input
         self._blind = False            # the last drain of a test could not watch: the next test is refused once
         self._leak = None              # the last test, kept for the leak wait of `end_run` (its stream is still open)
+        self._resume = None            # `(time, counts)`: where the last test's log stopped; the next test starts there
+        self._resume_pids = ()         # the process ids that test knew: they are the app's own in the gap
         self._windowed = set()         # (kind, signature) of the findings whose log window was taken: repeats take none
 
     # -- hooks ----------------------------------------------------------------------------------
@@ -251,6 +262,7 @@ class Observer:
         self._drop_test()  # first: a watcher that hangs there leaves the run blind for this test
         # the flag is used up when the next test starts, so a test refused before its first `burst_started` still clears it
         blind, self._blind = self._blind, False
+        resume, pids, self._resume, self._resume_pids = self._resume, self._resume_pids, None, ()  # used up by this test
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
         patterns = dict(redact.DEFAULT_HTTP_PATTERNS)
@@ -259,12 +271,19 @@ class Observer:
         evidence = Evidence(device, self.policy, folder, keeper=keeper,
                             ui_dump=lambda: screens._read_dump(device, self.journal))
         start = self._device_time()
+        resume = resume if start is not None else None  # without a clock there is no log to resume
         stream = None
         try:
             if start is not None:
                 options = {} if self._spawn is None else {"spawn": self._spawn}
-                stream = LogStream(device, start, sleep=self._sleep, clock=self._clock, **options)
+                if resume is not None:  # begin where the last test stopped; the lines it gave are not given again
+                    stream = LogStream(device, resume[0], sleep=self._sleep, clock=self._clock, skip=resume, **options)
+                else:
+                    stream = LogStream(device, start, sleep=self._sleep, clock=self._clock, **options)
             current = _Test(test, Path(folder), keeper, scanner, HttpTracker(patterns), evidence, stream, start)
+            if resume is not None:
+                current.gap_until = start
+                keeper.see_pids(pids)
         except Exception:
             if stream is not None:
                 stream.stop()
@@ -286,6 +305,9 @@ class Observer:
         current = self._of(test_id)
         if current is not None:
             current.burst = n
+            if current.gap_until is not None and current.stream is not None and not current.dead:
+                # the lines logged since the last test stopped are read now, before any input: a production line in them stops this test
+                self._guard(current, "log", lambda: self._drain(current, [], gap_only=True))
         if self._stop is not None:
             return {"abort": "backend changed: %s" % self._stop["host"], "signal": "backend"}
         if (self._unwatched is not None and self._unwatched == test_id) or (current is not None and current.dead):
@@ -439,8 +461,13 @@ class Observer:
 
     # -- the boundary ---------------------------------------------------------------------------
 
-    def _drain(self, t, found, final=False):
+    def _drain(self, t, found, final=False, gap_only=False):
         """Read the log stream: detections in line order are added to `found`; a backend stop is held in `self._stop`.
+
+        While `t.gap_until` is set (the stream began before the test did, 7z22) a row before it goes through the
+        backend watch only and sets `t.last_time`: no evidence, scanner, HTTP, marker, crash or window. The first row at
+        or after it ends the gap. With `gap_only` (the first `burst_started`) the reading stops at that row: it and the
+        rows after it wait in `t.held` for the next drain, which takes them first.
 
         Each step of each line has its own `try`: a failure costs that step for that line (one `strata-error` per step
         kind per drain), and the backend watch reads the line first, so a line that breaks a later step is still seen.
@@ -466,7 +493,8 @@ class Observer:
                 return None
 
         self._halt_watchers(t, join=True, final=final)  # a watcher that is still reading is waited for first
-        buffered = self._buffered(t, final)  # what the watchers read during the burst comes first
+        earlier, t.held = t.held, []  # rows an earlier gap read kept back are the oldest
+        buffered = earlier + self._buffered(t, final)  # what the watchers read during the burst comes next
         held = self._stream_held(t)  # a hung watcher is inside the stream: it is not thread-safe, read nothing from it
         try:
             rows = buffered + (list(t.stream.lines()) if t.stream is not None and not held else [])
@@ -484,6 +512,14 @@ class Observer:
             if own and step("backend", lambda: self.watch.see(row)) == "stop" and self._stop is None:
                 self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
             parsed = step("parse", lambda: detectors.parse_line(row))
+            if t.gap_until is not None:  # 7z22: the lines before this test began belong to the backend watch alone
+                if parsed is None:
+                    return
+                if self._before(t.gap_until, parsed):
+                    t.last_time = parsed.time
+                    step("backend", lambda: t.keeper.learn_pids(parsed))  # a process started in the gap is the app's
+                    return
+                t.gap_until = None
             if parsed is not None:
                 # before add_log trims
                 step("window", lambda: self._take_windows(t, queued, parsed.time, strict=True))
@@ -496,9 +532,17 @@ class Observer:
             if step("crash", lambda: self._begins_a_crash(t, parsed)):
                 t.crash_seen = True
             mark = len(found)
-            found.extend(step("scanner", lambda: t.scanner.feed(row)) or [])
+            unusable = []  # what a step gave that cannot be read as a list of detections
+
+            def collect(result):
+                try:  # a result that raises while it is read (a generator, a non-list) costs the entries after it
+                    found.extend(result or [])
+                except Exception as error:
+                    unusable.append(error)
+
+            collect(step("scanner", lambda: t.scanner.feed(row)))
             if own:
-                found.extend(step("http", lambda: t.tracker.feed(row)) or [])
+                collect(step("http", lambda: t.tracker.feed(row)))
             added = found[mark:]
             good = [detection for detection in added if isinstance(detection, detectors.Detection)]
             found[mark:] = good  # a bad entry never stays in `found`; the real detections of the row do
@@ -510,12 +554,17 @@ class Observer:
                     self._windowed.add(key)
                     queued.append(detection)
             step("window", lambda: self._take_windows(t, queued, parsed.time, strict=False))
-            if len(good) != len(added):  # after the row's real detections are kept: the test is still unwatched
+            if unusable:  # after the row's real detections are kept: the test is still unwatched
+                raise unusable[0]
+            if len(good) != len(added):
                 bad = next(entry for entry in added if not isinstance(entry, detectors.Detection))
                 raise TypeError("not a detection: %s" % type(bad).__name__)
 
         broken = False
-        for row in rows:
+        for index, row in enumerate(rows):
+            if gap_only and t.gap_until is not None and self._ends_the_gap(t, row):
+                t.held = rows[index:]  # the test's own lines: the boundary's drain reads them, not this one
+                break
             try:  # one row that breaks something outside the steps costs that row only: the rows after it are read
                 read(row)
             except Exception as error:
@@ -527,6 +576,18 @@ class Observer:
                 if not broken:
                     broken = True
                     self._emit("strata-error", test=t.id, detail="log rows: %s" % type(error).__name__)
+
+    @staticmethod
+    def _before(time, parsed):
+        """True when the parsed line is timed before the device time `time`."""
+        return detectors.elapsed(detectors.seconds(parsed.time), detectors.seconds(time)) > 0
+
+    def _ends_the_gap(self, t, row):
+        try:
+            parsed = detectors.parse_line(row)
+            return parsed is not None and not self._before(t.gap_until, parsed)
+        except Exception:
+            return False  # `read` meets the same row next and fails it in its own place
 
     def _watch(self, t):
         """Start the watcher of this burst (FR-S9). Without it the burst is simply not watched for a blocked screen."""
@@ -732,15 +793,30 @@ class Observer:
                 if keep:
                     self._leak = t
                 else:
+                    self._remember(t)
                     self._stop_stream(t)
 
     def _stop_stream(self, t):
         if t.stream is not None:
             t.stream.stop()
 
+    def _remember(self, t):
+        """Where the next test's log starts (7z22): where this test's stream stopped, with the process ids it knew. Nothing
+        when its log cannot be trusted (`dead`, `stream_failed`) or it was given no line at all: the next test then
+        starts at 'now', as before."""
+        position, pids = None, ()
+        if t.stream is not None and not t.dead and not t.stream_failed:
+            try:
+                position = t.stream.position()
+                pids = tuple(t.keeper.pids)
+            except Exception:
+                position = None
+        self._resume, self._resume_pids = position, pids
+
     def _release_leak(self):
         t, self._leak = self._leak, None
         if t is not None:
+            self._remember(t)
             self._stop_stream(t)
 
     def _asked_to_stop(self):
