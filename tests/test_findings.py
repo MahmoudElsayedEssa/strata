@@ -36,9 +36,10 @@ class FindingsTest(unittest.TestCase):
 
     def test_finding_has_every_schema_field(self):
         finding = add(Findings("run-1"), crash(), after="Process death")
-        self.assertEqual(set(finding), {"id", "kind", "signature", "frame", "stack", "count", "tests", "first",
+        self.assertEqual(set(finding), {"id", "kind", "signature", "frame", "stack", "count", "tests", "first", "last",
                                         "history", "evidence", "replay"})
         self.assertEqual(set(finding["first"]), {"test", "burst", "event", "after", "approximate", "time"})
+        self.assertEqual(set(finding["last"]), {"test", "burst", "event", "time"})
         self.assertEqual(set(finding["evidence"]), {"capture", "log"})
         self.assertEqual(set(finding["replay"]), {"command", "class", "differs", "reproduced"})
         self.assertEqual(set(finding["replay"]["reproduced"]), {"times", "of"})
@@ -56,6 +57,35 @@ class FindingsTest(unittest.TestCase):
         findings.set_evidence("F-0001", log=["a", "b"])
         self.assertEqual(finding["evidence"]["log"], ["a", "b"])
         self.assertEqual(finding["evidence"]["capture"], capture)
+
+    def test_a_repeat_updates_last_and_keeps_first(self):
+        findings = Findings("run-1")
+        first = add(findings, crash(time="12-16 10:00:05.000"), test="t1", burst=2, event=150)
+        self.assertEqual(first["last"], {"test": "t1", "burst": 2, "event": 150, "time": "12-16 10:00:05.000"})
+        add(findings, crash(time="12-16 10:20:00.000"), test="t2", burst=3, event=40)
+        self.assertEqual(first["last"], {"test": "t2", "burst": 3, "event": 40, "time": "12-16 10:20:00.000"})
+        self.assertEqual((first["first"]["test"], first["first"]["time"]), ("t1", "12-16 10:00:05.000"))
+
+    def test_add_tells_whether_a_finding_is_new_so_evidence_is_taken_once(self):
+        findings = Findings("run-1")
+        first = add(findings, crash())
+        self.assertTrue(findings.is_new(first["id"]))
+        again = add(findings, crash(), test="t2")
+        self.assertFalse(findings.is_new(again["id"]))
+        self.assertTrue(findings.is_new(add(findings, crash(signature="other"))["id"]))
+        with self.assertRaises(KeyError):
+            findings.is_new("F-0099")
+
+    def test_every_evidence_key_given_is_kept_and_an_unknown_id_is_a_clear_error(self):
+        findings = Findings("run-1")
+        dump = {"state": "kept", "reason": "", "file": "evidence/F-0001.ui.xml"}
+        finding = add(findings, crash(), evidence={"capture": None, "log": ["a"], "uiDump": dump})
+        self.assertEqual(finding["evidence"]["uiDump"], dump)
+        for call in (lambda: findings.set_evidence("F-0099", log=["x"]),
+                     lambda: findings.set_replay("F-0099", "same-input", [], 1, 2)):
+            with self.assertRaises(KeyError) as raised:
+                call()
+            self.assertIn("F-0099", str(raised.exception))
 
     def test_first_position_is_test_burst_event_and_a_leak_is_approximate(self):
         findings = Findings("run-1")
@@ -85,6 +115,20 @@ class FindingsTest(unittest.TestCase):
             self.assertNotIn(leaked, text)
         self.assertIn("at com.etisalat.Pay.run(Pay.kt:9)", finding["stack"])
         self.assertEqual(detection.stack, stack)  # the detection itself is not changed
+
+    def test_signature_and_frame_are_redacted_before_they_group_and_are_stored(self):
+        secret = "token=" + "abc123def456"
+        findings = Findings("run-1", redact_patterns=[r"QZ-\d+"])
+        first = add(findings, crash(kind="anr", signature="anr|com.etisalat.Pay " + secret + " /data/user/0/com.etisalat/files",
+                                    frame="com.etisalat.Pay.run Bearer " + "abcdefghijklmnop QZ-4411"))
+        text = first["signature"] + " " + first["frame"]
+        for leaked in ("abc123def456", "abcdefghijklmnop", "QZ-4411"):
+            self.assertNotIn(leaked, text)
+        # two raw signatures that differ only in the secret are one finding
+        other = add(findings, crash(kind="anr", signature="anr|com.etisalat.Pay token=zzzzzzzzzzzz /data/user/0/com.etisalat/files",
+                                    frame="x"))
+        self.assertIs(first, other)
+        self.assertEqual(first["count"], 2)
 
     def test_replay_command_names_the_finding_and_the_run(self):
         self.assertEqual(replay_command("F-0007", "run-20261216-1403", until_first=True),
@@ -117,8 +161,20 @@ class FindingsTest(unittest.TestCase):
         now = {key: dict(value) for key, value in recorded.items()}
         now["start"] = dict(recorded["start"], loggedIn=False)
         self.assertEqual(replay_class(recorded, now), ("same-input", ["start.loggedIn: True -> False"]))
-        # a field the other side does not know is no difference
-        self.assertEqual(replay_class(recorded, {"app": {"versionCode": 510}}), ("same-input-env", []))
+        # a field missing on either side was not compared: at most same-input, and it says which
+        cls, differs = replay_class(recorded, {"app": {"versionCode": 510}})
+        self.assertEqual(cls, "same-input")
+        self.assertIn("app.package not compared", differs)
+        self.assertIn("device.model not compared", differs)
+        self.assertIn("start.screen.id not compared", differs)
+        self.assertNotIn("app.versionCode not compared", differs)
+        now = {key: dict(value) for key, value in recorded.items()}
+        del now["device"]["fontScale"]
+        self.assertEqual(replay_class(recorded, now), ("same-input", ["device.fontScale not compared"]))
+        self.assertEqual(replay_class(now, recorded), ("same-input", ["device.fontScale not compared"]))
+        # best-effort stays best-effort and lists both kinds
+        cls, differs = replay_class(recorded, now, lists_changed=["rescaled"])
+        self.assertEqual((cls, differs), ("best-effort", ["rescaled", "device.fontScale not compared"]))
 
 
 if __name__ == "__main__":

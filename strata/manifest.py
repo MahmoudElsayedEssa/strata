@@ -24,6 +24,14 @@ def _pick(values, keys):
     return {key: copy.deepcopy(values.get(key)) for key in keys}
 
 
+def _json_safe(value):
+    """A copy of `value` that `json` can write: what it cannot write as it is becomes text."""
+    try:
+        return json.loads(json.dumps(value, default=str))
+    except (TypeError, ValueError):  # a loop, or a key that is not text
+        return str(value)
+
+
 def _start(start):
     start = start or {}
     return {"cold": start.get("cold"), "snapshot": start.get("snapshot"), "loggedIn": start.get("loggedIn"),
@@ -60,7 +68,7 @@ class Manifest:
 
     def add_stressor(self, order, burst, name, values, effect):
         self._data["stressors"].append({"order": order, "burst": burst, "name": name,
-                                        "values": copy.deepcopy(values), "effect": effect})
+                                        "values": _json_safe(values), "effect": effect})
         return self.write()
 
     def add_recovery(self, burst, detail):
@@ -84,7 +92,7 @@ class Manifest:
                 os.fsync(handle.fileno())
             os.replace(temporary, self.path)
             temporary = None
-        except OSError as problem:
+        except (OSError, TypeError, ValueError) as problem:
             self.error = "manifest not written to %s: %s" % (self.path, problem)
             return False
         finally:

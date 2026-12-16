@@ -5,6 +5,11 @@ the last two in memory; a screenshot reaches the disk only through `capture_for(
 test (FR-S12 a). A screen on the profile's no-capture list is never photographed (b), captures turned off take
 none at all (c), and a flat black screenshot (a `FLAG_SECURE` screen) is recorded as blocked, with no image.
 Times are device times as the log writes them (`MM-DD HH:MM:SS.mmm`).
+
+Order for the engine at a burst boundary: drain the log stream into `add_log` first, then call
+`boundary(..., time=<time of the last line read>)` (or the device clock). A screenshot is "before" a finding only
+when its time is earlier than the finding's, so a boundary stamped earlier than a log line already read could be
+offered for a finding that came after the picture. Take evidence only for a new finding (`Findings.is_new`).
 """
 import os
 import struct
@@ -15,6 +20,7 @@ from typing import Optional
 
 from .captures import WITHHELD, make_private_folder
 from .detectors import elapsed, parse_line, seconds
+from .screens import top_activity
 
 SCREENCAP = "screencap"
 HELD_SHOTS = 2
@@ -22,6 +28,7 @@ LOG_BEFORE_S = 30.0
 LOG_AFTER_S = 5.0
 LOG_KEEP_S = 120.0
 LOG_MAX_LINES = 20000
+LOG_WINDOW_MAX = 300  # lines in one finding's log window; the ones nearest the finding stay
 BLOCKED = "screenshot blocked"
 OFF_REASON = "captures were turned off for this run (--no-captures)"
 _PIXEL_FORMATS = (1, 2)  # RGBA_8888, RGBX_8888
@@ -98,13 +105,20 @@ class Evidence:
         self._ui_dump = ui_dump
         self._shots = deque(maxlen=HELD_SHOTS)
         self._log = deque()
+        self._last_time = None  # the time of the last log line held in `add_log`
 
     @property
     def held(self):
         return list(self._shots)
 
     def boundary(self, activity, screen_id=None, time=None):
-        """One raw screenshot at a burst boundary, unless the screen or the run forbids it."""
+        """One raw screenshot at a burst boundary, unless the screen or the run forbids it.
+
+        Call it after every log line already read went through `add_log`, with `time` the time of the last of
+        them or the device clock; without a time the last log line's time is used (None when no line was read).
+        """
+        if time is None:
+            time = self._last_time
         if self.policy.captures_off:
             shot = Shot(activity, screen_id, time, "off", OFF_REASON)
         elif not self.policy.may_take(activity, screen_id):
@@ -155,15 +169,31 @@ class Evidence:
             return _capture("withheld", "screenshot not written: %s" % problem, None, shot, time)
         return _capture("kept", "", relative, shot, time)
 
+    def _front_allowed(self):
+        """False when the activity in front now is on the no-capture list or cannot be read while a list exists."""
+        try:
+            activity = top_activity(self.device)
+        except Exception:  # best effort: an unreadable front is treated as unknown
+            activity = None
+        return self.policy.may_take(activity, None)
+
     def ui_dump_after_finding(self, name, activity, screen_id=None):
-        """The UI tree, taken only now that a finding exists and only where a capture is allowed (FR-E2, FR-S12)."""
+        """The UI tree, taken only now that a finding exists and only where a capture is allowed (FR-E2, FR-S12).
+
+        The front is read before the dump and again after it (the dump takes a second or more); a no-capture or
+        unknown screen at either read gives `withheld` and nothing is written.
+        """
         if self.policy.captures_off:
             return {"state": "off", "reason": OFF_REASON, "file": None}
         if self._ui_dump is None or not self.policy.may_take(activity, screen_id):
             reason = WITHHELD if self._ui_dump is not None else "no UI dump is wired"
             return {"state": "withheld", "reason": reason, "file": None}
         try:
+            if not self._front_allowed():
+                return {"state": "withheld", "reason": WITHHELD, "file": None}
             text = self._ui_dump()
+            if not self._front_allowed():
+                return {"state": "withheld", "reason": WITHHELD, "file": None}
             relative = "evidence/%s.ui.xml" % name
             make_private_folder(os.path.join(self.folder, "evidence"))
             _write_private(os.path.join(self.folder, relative), (text or "").encode("utf-8"))
@@ -172,24 +202,39 @@ class Evidence:
         return {"state": "kept", "reason": "", "file": relative}
 
     def add_log(self, line):
-        """Offer one raw log line; only what the keeper allows is held, redacted, for the log window."""
+        """Offer one raw log line; only what the keeper allows is held, redacted, for the log window.
+
+        Returns the text stored for the line (several lines joined by a newline) or "" when nothing was kept.
+        This is the only caller of `keeper.store` per line: a second one would break the keeper's HTTP state.
+        """
         if self.keeper is None:
-            return
+            return ""
         parsed = parse_line(line)
         stored = self.keeper.store(line) if parsed else None
         if not stored:
-            return
+            return ""
+        self._last_time = parsed.time
         at = seconds(parsed.time)
         for text in stored.split("\n"):
             self._log.append((at, text))
         while self._log and (len(self._log) > LOG_MAX_LINES or elapsed(self._log[0][0], at) > LOG_KEEP_S):
             self._log.popleft()
+        return stored
 
     def log_window(self, time):
-        """The stored lines from 30 s before `time` to 5 s after it (FR-E1)."""
+        """The stored lines from 30 s before `time` to 5 s after it (FR-E1).
+
+        At most `LOG_WINDOW_MAX` lines: when the window holds more, the ones nearest `time` stay, in order, and a
+        first line says how many were left out.
+        """
         center = seconds(time)
-        return [text for at, text in self._log
-                if -LOG_AFTER_S <= elapsed(at, center) <= LOG_BEFORE_S]
+        window = [(at, text) for at, text in self._log if -LOG_AFTER_S <= elapsed(at, center) <= LOG_BEFORE_S]
+        if len(window) <= LOG_WINDOW_MAX:
+            return [text for _, text in window]
+        nearest = sorted(range(len(window)), key=lambda i: abs(elapsed(window[i][0], center)))[:LOG_WINDOW_MAX]
+        note = "[%d of %d lines kept, the %d farthest from the finding left out]" % (
+            LOG_WINDOW_MAX, len(window), len(window) - LOG_WINDOW_MAX)
+        return [note] + [window[i][1] for i in sorted(nearest)]
 
     def end_test(self):
         """A test is over: nothing held in memory is kept (FR-S12 a)."""
