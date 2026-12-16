@@ -14,7 +14,7 @@ SYSTEM_TAGS = ("ActivityTaskManager", "ActivityManager", "AndroidRuntime")
 _LINE = re.compile(
     r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(?P<pid>\d+)\s+\d+\s+[VDIWEF]\s+(?P<tag>\S+?)\s*:\s?(?P<msg>.*)$")
 
-_COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookie[\"']?\s*[:=]\s*[\"']?).*$", re.I)
+_COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookie[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
 _REPLACED_WHOLE = [
     re.compile(r"Bearer\s+[\w\-.~+/=]{6,}", re.I),
     re.compile(r"eyJ[\w\-]{5,}\.[\w\-]{5,}\.[\w\-]*"),
@@ -25,10 +25,9 @@ _REPLACED_WHOLE = [
     re.compile(r"(?<!\d)(?:20)?1[0125]\d{8}(?!\d)"),
 ]
 _KEY_THEN_VALUE = re.compile(
-    r"(?P<key>\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|"
-    r"api[_-]?key|password|passwd|secret|authorization|"
-    r"(?:j|php|asp\.net_)?session[_-]?id|jsessionid|sid)"
-    r"[\"']?\s*[:=]\s*[\"']?(?:(?:Bearer|Basic|Token)\s+)?)[^\s\"'&,;}]+", re.I)
+    r"(?P<key>(?:\b\w*(?:token|api[_-]?key|password|passwd|secret|authorization|"
+    r"session[_-]?id|jsessionid)|\bsid)"
+    r"[\"']?[ \t]*[:=][ \t]*[\[(]?[\"']?(?:(?:Bearer|Basic|Token)[ \t]+)?)[^\s\"'&,;})\]]+", re.I)
 
 
 def redact(text, extra_patterns=()):
@@ -81,7 +80,7 @@ def reduce_http(line, patterns):
     if not found:
         return None
     groups = found.groupdict()
-    url = re.match(r"(?:\w+://)?(?:[^/@]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
+    url = re.match(r"(?:\w+://)?(?:[^/?#@]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
                    groups["url"])
     if not url:
         return None

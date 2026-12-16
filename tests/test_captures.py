@@ -2,6 +2,7 @@ import os
 import stat
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from strata import captures
@@ -24,7 +25,13 @@ class CapturesTest(unittest.TestCase):
         self.assertFalse(policy.may_take("com.example/.Other", "otp_screen"))
         self.assertTrue(policy.may_take("com.example/.HomeActivity", "home"))
         self.assertFalse(policy.may_take(None, None))
-        self.assertTrue(captures.CapturePolicy([], False).may_take(None, None))
+        self.assertFalse(policy.may_take(None, "home"))
+        self.assertFalse(policy.may_take("", None))
+        self.assertFalse(policy.may_take("", "home"))
+        self.assertFalse(policy.may_take("", "otp_screen"))
+        for empty in (None, ""):
+            self.assertTrue(captures.CapturePolicy([], False).may_take(empty, None))
+            self.assertTrue(captures.CapturePolicy([], False).may_take(empty, "home"))
         self.assertTrue(policy.may_take("com.example/.xCardActivity", None))
         self.assertEqual(policy.evidence_text("com.example/.pay.CardActivity", None), "capture withheld")
         self.assertEqual(captures.WITHHELD, "capture withheld")
@@ -57,6 +64,25 @@ class CapturesTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
             captures.make_private_folder(path)
             self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX modes only")
+    def test_two_runs_creating_the_same_parent_do_not_fail(self):
+        real_mkdir = os.mkdir
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "strata-runs"
+            path = parent / "run-1"
+            raced = []
+
+            def racing_mkdir(name, mode=0o777):
+                if not raced:
+                    raced.append(name)
+                    real_mkdir(str(parent), 0o755)
+                return real_mkdir(name, mode)
+
+            with mock.patch("strata.captures.os.mkdir", racing_mkdir):
+                captures.make_private_folder(path)
+            self.assertTrue(raced)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
 
     def test_run_folders_are_git_ignored(self):
         lines = (ROOT / ".gitignore").read_text().splitlines()

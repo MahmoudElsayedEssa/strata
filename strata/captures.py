@@ -38,7 +38,7 @@ class CapturePolicy:
         """(b) Never take a capture while a listed screen is in front."""
         if self.captures_off:
             return False
-        if self.no_capture_screens and activity is None and screen_id is None:
+        if self.no_capture_screens and not activity:
             return False
         return not any(_matches(e, activity, screen_id) for e in self.no_capture_screens)
 
@@ -74,11 +74,17 @@ def make_private_folder(path):
     while not os.path.isdir(folder):
         missing.append(folder)
         folder = os.path.dirname(folder)
+    created = []
     for made in reversed(missing):
-        os.mkdir(made, 0o700)
+        try:
+            os.mkdir(made, 0o700)
+        except FileExistsError:
+            if not os.path.isdir(made):
+                raise
+            continue
+        created.append(made)
     try:
-        os.chmod(path, 0o700)
-        for made in missing:
+        for made in created:
             os.chmod(made, 0o700)
     except OSError:
         pass

@@ -87,6 +87,12 @@ class RedactTest(unittest.TestCase):
             "jwt": ("id " + jwt + " end", jwt),
             "session": ("JSESSIONID=" + "sess0123456789", "sess0123456789"),
             "phone": ("user +20 " + "100 123 4567 called", "123 4567"),
+            "fcm": ("fcmToken=" + "fcmval12345", "fcmval12345"),
+            "session_token": ("sessionToken: " + "sesstok999", "sesstok999"),
+            "api_token": ("apiToken=" + "apival4567", "apival4567"),
+            "device": ("deviceToken=" + "devval7890", "devval7890"),
+            "new_password": ("newPassword=" + "pw0rdvalue", "pw0rdvalue"),
+            "csrf": ("csrftoken=" + "csrfval321", "csrfval321"),
             "phone_local": ("msisdn 0" + "1012345678 x", "1012345678"),
         }
         for name, (text, secret) in cases.items():
@@ -95,6 +101,19 @@ class RedactTest(unittest.TestCase):
             self.assertNotIn(secret, out, name)
         self.assertEqual(redact.redact("12-16 17:08:48.691 23414 23644 I Tag: plain"),
                          "12-16 17:08:48.691 23414 23644 I Tag: plain")
+
+    def test_ordinary_words_that_contain_a_key_word_are_left_alone(self):
+        for text in ("the tokenizer ran", "passwordless login ok", "inside=1 outside: 2",
+                     "tokenizer: fast", "secretary: Ann"):
+            self.assertEqual(redact.redact(text), text)
+
+    def test_secrets_are_redacted_on_every_line_of_a_block(self):
+        value = "blockval" + "123456"
+        for head in ("Cookie: s=", "Authorization: Bearer ", "token="):
+            out = redact.redact(f"first\n{head}{value}\nlast")
+            self.assertNotIn(value, out, head)
+            self.assertTrue(out.startswith("first\n") and out.endswith("\nlast"), out)
+        self.assertEqual(redact.redact("token:\nnext line"), "token:\nnext line")
 
     def test_profile_patterns_are_added_to_the_built_in_ones(self):
         text = "account ACC-" + "99887766 opened token=" + "abcdef123456"
@@ -117,7 +136,9 @@ class RedactTest(unittest.TestCase):
     def test_authorization_headers_are_redacted_with_their_scheme(self):
         value = "q1w2e3r4" + "t5y6"
         for text in ("Authorization: Bearer " + value, "Authorization: Basic " + value,
-                     "token: Bearer " + value, "authorization=Bearer " + value):
+                     "token: Bearer " + value, "authorization=Bearer " + value,
+                     "{Authorization=[Bearer " + value + "]}",
+                     '"Authorization": ["Basic ' + value + '"]'):
             out = redact.redact(text)
             self.assertNotIn(value, out, text)
             self.assertIn("<redacted>", out, text)
@@ -164,6 +185,11 @@ class RedactTest(unittest.TestCase):
             PATTERNS)
         self.assertEqual(got["host"], "h.example.com")
         self.assertEqual(got["path"], "/p")
+        got = redact.reduce_http(
+            line(23414, "okhttp.OkHttpClient", f"--> GET https://h.example.com?next=a@b#x@y http/1.1"),
+            PATTERNS)
+        self.assertEqual(got["host"], "h.example.com")
+        self.assertEqual(got["path"], "/?next")
 
 
 if __name__ == "__main__":
