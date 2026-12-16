@@ -12,7 +12,7 @@ import threading
 import time
 from typing import List, Optional
 
-from strata import adb, measure, prepare, ready, screens
+from strata import adb, measure, prepare, ready, redact, screens
 from strata import device as device_module
 from strata.adb import DeviceTimeout
 from strata.detectors import parse_line
@@ -182,6 +182,16 @@ def _logs(device, app, in_front) -> dict:
     return _check("logs", "ok", "Debug logs are visible", "%d of the last %d log lines are the app's own." % (len(seen), len(lines)))
 
 
+def _error_text(error) -> str:
+    """`<Type>: <message>` with secrets masked and the home folder shown as `~`; just `<Type>` for an empty message."""
+    message = str(error)
+    home = os.path.expanduser("~")
+    if len(home) > 1:
+        message = message.replace(home, "~")
+    message = redact.redact(message)
+    return "%s: %s" % (type(error).__name__, message) if message else type(error).__name__
+
+
 def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, recheck=None):
     """(check, backend dict). `hold_off` is (detail, fix) when something stops the launch before it is tried;
     `recheck()` gives the same once the lock is held (a run may have journaled a change since the first read)."""
@@ -214,7 +224,8 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
                         source = "a cold start"
                     except Exception as error:  # doctor reports; one failed read never escapes `check()`
                         unread = error
-                        found = prepare.passive_backend(target)
+                        found = prepare._unknown("the cold start failed")  # no second device call: it could fail too
+                        source = "a cold start that failed"
             finally:
                 held.release()
     else:
@@ -231,7 +242,7 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
     backend = {"class": cls, "evidence": evidence, "note": found.backend.note, "decidedAt": found.decided_at, "source": source}
     if unread is not None:
         return (_check("backend", "warning", "Backend not read",
-                       "The app was started but its calls could not be read: %s: %s" % (type(unread).__name__, unread),
+                       "The app was started but its calls could not be read: %s" % _error_text(unread),
                        "Run `strata doctor --launch` again; if it repeats, report it."), backend)
     state = "ok" if cls == "test" and not refusal else "warning"
     if cls == "production":
