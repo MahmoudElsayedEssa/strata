@@ -103,7 +103,7 @@ class CheckTest(RecipeCase):
             "chance huge int": {"stressors": {"rotation": 10 ** 400}},
             "maxMinutes over a week": {"maxMinutes": recipes.MAX_MINUTES + 1},
             "weight over the cap": {"mix": {"tap": recipes.MAX_WEIGHT + 1}},
-            "weights whose sum overflows": {"mix": {"tap": 1e308, "scroll": 1e308}},
+            "two weights far over the cap": {"mix": {"tap": 1e308, "scroll": 1e308}},
         }
         for label, data in bad.items():
             with self.subTest(label):
@@ -112,7 +112,8 @@ class CheckTest(RecipeCase):
     def test_the_limits_are_stated_and_allowed(self):
         self.assertIn("10080", self.refused({"maxMinutes": 10 ** 400}))
         self.assertNotIn("above 0.", self.refused({"maxMinutes": 10 ** 400}))
-        self.assertIn("mix", self.refused({"mix": {"tap": 1e308, "scroll": 1e308}}))
+        self.assertIn("mix.tap", self.refused({"mix": {"tap": 1e308, "scroll": 1e308}}))
+        self.assertIn(str(recipes.MAX_WEIGHT), self.refused({"mix": {"tap": 1e308, "scroll": 1e308}}))
         ok = recipes.check_recipe({"maxMinutes": recipes.MAX_MINUTES,
                                    "mix": {"tap": recipes.MAX_WEIGHT, "scroll": recipes.MAX_WEIGHT}}, "r.json")
         self.assertEqual(ok["maxMinutes"], 10080)

@@ -43,7 +43,7 @@ def is_number(value):
 
 
 MAX_MINUTES = 10080  # one week
-MAX_WEIGHT = 1000000  # so that no sum of weights can overflow a float
+MAX_WEIGHT = 1000000  # 8 kinds of at most 1e6 each cannot add up to more than a float holds, so no sum check
 MINUTES_PROBLEM = "must be a number above 0, up to %d (one week)." % MAX_MINUTES
 
 
@@ -66,8 +66,6 @@ def _mix(value, where):
             _fail(where, "mix." + str(key), "unknown kind of event." + closest(str(key), MIX_KEYS))
         if not is_number(weight) or not 0 <= weight <= MAX_WEIGHT:
             _fail(where, "mix." + key, "must be a weight from 0 to %d." % MAX_WEIGHT)
-    if not math.isfinite(sum(float(weight) for weight in value.values())):
-        _fail(where, "mix", "the weights add up to more than a number can hold.")
     return dict(value)
 
 
