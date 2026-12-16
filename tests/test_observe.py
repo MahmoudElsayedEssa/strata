@@ -273,6 +273,60 @@ class CrashTest(unittest.TestCase):
         self.assertEqual(r.observer.findings.get("F-0001")["first"]["burst"], 1)
 
 
+class WindowAndOwnerTest(unittest.TestCase):
+    def test_a_finding_early_in_a_long_burst_keeps_its_window_before_the_log_is_trimmed(self):
+        r = Rig(self)
+        r.start()
+        rows = [line("10:00:01.000", "before-the-crash")] + crash("10:00:03.000")
+        rows += [line("%02d:%02d:%02d.000" % (10, 0 + t // 60, t % 60), "tick-%d" % t) for t in range(6, 400, 10)]
+        found = r.burst(1, rows, now="10:06:40.000")
+        self.assertEqual([f["kind"] for f in found], ["crash"])
+        evidence = r.observer.findings.get("F-0001")["evidence"]
+        text = "\n".join(evidence["log"])
+        self.assertIn("IllegalStateException", text)
+        self.assertIn("before-the-crash", text)
+        self.assertIn("tick-6", text)
+        self.assertNotIn("tick-16", text)
+
+    def test_only_the_markers_of_the_last_two_bursts_are_kept(self):
+        r = Rig(self)
+        r.start()
+        for n in range(1, 6):
+            second = "10:00:%02d.000" % (n * 2)
+            r.burst(n, [marker(second, "t1b%de1" % n), marker(second, "t1b%de2" % n)], now="10:00:%02d.500" % (n * 2))
+        self.assertEqual(sorted({burst for _, burst, _ in r.observer._test.markers}), [4, 5])
+        r.burst(6, crash("10:00:13.000") + [line("10:00:20.000", "tick")], now="10:00:21.000")
+        self.assertEqual(r.observer.findings.get("F-0001")["first"]["burst"], 5)  # placed by the last marker before it
+
+    def tombstone(self, owner, pid=31905):
+        return [line("10:00:03.000", "*** *** *** *** *** ***", "DEBUG", pid, "F"),
+                line("10:00:03.000", "pid: %d, tid: %d, name: x  >>> %s <<<" % (PID, PID, owner), "DEBUG", pid, "F"),
+                line("10:00:03.000", "signal 11 (SIGSEGV), code 1", "DEBUG", pid, "F")]
+
+    def two_bursts_with(self, rows):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        return r.burst(2, rows + [line("10:00:04.000", "tick", pid=PID + 1)], pids=(PID + 1,), now="10:00:05.000")
+
+    def test_another_apps_tombstone_does_not_excuse_a_process_death(self):
+        found = self.two_bursts_with(self.tombstone("com.other.app"))
+        self.assertEqual([f["kind"] for f in found], ["process-death"])
+
+    def test_this_apps_tombstone_does_explain_the_death(self):
+        for owner in (PACKAGE, PACKAGE + ":sync"):
+            with self.subTest(owner=owner):
+                found = self.two_bursts_with(self.tombstone(owner))
+                self.assertNotIn("process-death", [f["kind"] for f in found])
+
+    def test_an_anr_of_a_package_that_only_starts_like_ours_does_not_excuse_a_death(self):
+        for process, excused in ((PACKAGE + ".other", False), (PACKAGE + ":sync", True), (PACKAGE, True)):
+            with self.subTest(process=process):
+                rows = [line("10:00:03.000", "ANR in %s (x/.A)" % process, "ActivityManager", 1234, "E")]
+                found = self.two_bursts_with(rows)
+                self.assertEqual("process-death" not in [f["kind"] for f in found], excused)
+
+
 class WatchTest(unittest.TestCase):
     def test_other_apps_lines_never_reach_the_tracker_or_the_backend_watch(self):
         r = Rig(self)
@@ -298,14 +352,104 @@ class WatchTest(unittest.TestCase):
         self.assertEqual((http["requests"], http["errors"], http["loops"]), (10, 1, 1))
         self.assertEqual(sorted(result["findingIds"]), ["F-0001", "F-0002"])
 
-    def test_a_production_host_mid_run_returns_a_backend_dict_once(self):
+    def test_a_production_host_mid_run_returns_a_backend_dict_until_the_test_ends(self):
         r = Rig(self)
         r.start()
         own = fixture("http.txt")[4:]
-        self.assertEqual(r.burst(1, own, now="10:00:03.000"),
-                         [{"kind": "backend", "class": "production", "host": "prod.example.com"}])
-        self.assertEqual(r.burst(2, own, now="10:00:05.000"), [])
+        stop = [{"kind": "backend", "class": "production", "host": "prod.example.com"}]
+        self.assertEqual(r.burst(1, own, now="10:00:03.000"), stop)
+        self.assertEqual(r.burst(2, [], now="10:00:05.000"), stop)  # not delivered yet: it is said again
         self.assertEqual(r.observer.findings.all(), [])
+        result = r.end("aborted", signal="backend")
+        self.assertEqual(result["signal"], "backend")
+        r.start("t2")  # delivered: the next test is not told again
+        self.assertIsNone(r.observer.burst_started("t2", 1))
+        self.assertEqual(r.observer.boundary("t2", 1), [])
+
+    def test_a_production_line_read_only_by_test_ended_ends_the_test_as_backend(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.device.feeds[-1].pending.extend(fixture("http.txt")[4:])
+        r.jobs.run()
+        result = r.end("passed")
+        self.assertEqual((result["state"], result["signal"]), ("aborted", "backend"))
+        self.assertEqual(result["reason"], "backend changed: prod.example.com")
+
+    def test_a_test_that_ended_for_its_own_reason_keeps_its_state_and_the_next_test_never_taps(self):
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.device.feeds[-1].pending.extend(fixture("http.txt")[4:])
+        r.jobs.run()
+        result = r.end("error", reason="Strata error: Monkey did not finish")
+        self.assertEqual((result["state"], result["reason"]), ("error", "Strata error: Monkey did not finish"))
+        r.start("t2")
+        self.assertEqual(r.observer.burst_started("t2", 1),
+                         {"abort": "backend changed: prod.example.com", "signal": "backend"})
+        self.assertEqual(r.end("aborted", signal="backend")["signal"], "backend")
+        r.start("t3")
+        self.assertIsNone(r.observer.burst_started("t3", 1))
+
+    def test_a_failing_evidence_step_never_loses_the_backend_dict(self):
+        own = fixture("http.txt")[4:]
+        stop = [{"kind": "backend", "class": "production", "host": "prod.example.com"}]
+        for name in ("_complete", "_record"):
+            with self.subTest(name=name):
+                r = Rig(self)
+                r.start()
+                with mock.patch.object(r.observer, name, side_effect=RuntimeError("boom")):
+                    rows = own + crash("10:00:03.000") + [line("10:00:09.000", "tick")]
+                    answers = r.burst(1, rows, now="10:00:10.000")
+                self.assertEqual([a for a in answers if a["kind"] == "backend"], stop)
+                if name == "_complete":
+                    self.assertEqual([a["kind"] for a in answers], ["crash", "backend"])  # the finding is not lost either
+                self.assertIn("boom", " ".join(e["detail"] for e in r.events("strata-error")))
+
+    def test_a_failing_findings_add_never_loses_the_backend_dict(self):
+        r = Rig(self)
+        r.start()
+        rows = fixture("http.txt")[4:] + crash("10:00:03.000") + [line("10:00:09.000", "tick")]
+        with mock.patch.object(r.observer.findings, "add", side_effect=RuntimeError("boom")):
+            self.assertEqual(r.burst(1, rows, now="10:00:05.000"),
+                             [{"kind": "backend", "class": "production", "host": "prod.example.com"}])
+
+    def test_the_backend_is_watched_under_any_tag_for_production_but_not_for_test_hosts(self):
+        stop = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        for name, host, expected in (("production host, other tag", "mab.etisalat.com.eg", stop),
+                                     ("test host, other tag", "staging.example.test", [])):
+            with self.subTest(name=name):
+                r = Rig(self, profile_=profile(hosts={"production": ["mab.etisalat.com.eg"],
+                                                      "test": ["staging.example.test"]}))
+                r.start()
+                row = line("10:00:02.000", "--> GET https://%s/x" % host, "Analytics", level="D")
+                self.assertEqual(r.burst(1, [row], now="10:00:03.000"), expected)
+
+
+class UnwatchedTest(unittest.TestCase):
+    ABORT = {"abort": "log not readable: the backend cannot be watched", "signal": None}
+
+    def test_an_unreadable_clock_aborts_the_test_before_its_first_burst(self):
+        r = Rig(self, now="")
+        r.start()
+        self.assertEqual(r.observer.burst_started("t1", 1), self.ABORT)
+        result = r.end("aborted")
+        self.assertIn("log not read for this test: device clock unreadable", result["notes"])
+
+    def test_a_test_started_that_raises_aborts_the_test_before_its_first_burst(self):
+        r = Rig(self)
+        with mock.patch("strata.observe.LogStream", side_effect=RuntimeError("no stream")):
+            with self.assertRaises(RuntimeError):
+                r.observer.test_started(r.test, r.runlog.test_folder("t1"))
+        self.assertEqual(r.observer.burst_started("t1", 1), self.ABORT)
+
+    def test_a_watched_test_is_not_aborted(self):
+        r = Rig(self)
+        r.start()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+        r.end()
+        r.start("t2")
+        self.assertIsNone(r.observer.burst_started("t2", 1))
 
 
 class DeathTest(unittest.TestCase):
@@ -337,6 +481,21 @@ class DeathTest(unittest.TestCase):
                 r.observer.on_event({"type": "stressor", "test": "t1", "burst": 1, "name": name, "label": "the stressor",
                                      "effect": effect, "detail": "", "values": {}})
                 found = r.burst(2, [line("10:00:03.000", "tick", pid=PID + 1)], pids=(PID + 1,), now="10:00:04.000")
+                self.assertEqual([f["kind"] for f in found], expected)
+
+    def test_a_recovery_kills_the_process_on_purpose_so_the_next_boundary_claims_no_death(self):
+        anr = [line("10:00:03.000", "ANR in %s (%s/.view.MainActivity)" % (PACKAGE, PACKAGE), "ActivityManager", 1234, "E"),
+               line("10:00:03.000", "PID: %d" % PID, "ActivityManager", 1234, "E"),
+               line("10:00:03.000", "Reason: Input dispatching timed out", "ActivityManager", 1234, "E"),
+               line("10:00:04.000", "tick")]
+        for recovery, expected in (("recovery", []), ("burst", ["process-death"])):
+            with self.subTest(event=recovery):
+                r = Rig(self)
+                r.start()
+                r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+                self.assertEqual([f["kind"] for f in r.burst(2, anr, now="10:00:05.000")], ["anr"])  # the pid is still alive
+                r.observer.on_event({"type": recovery, "test": "t1", "burst": 2, "detail": "ANR found in the log"})
+                found = r.burst(3, [line("10:00:07.000", "tick", pid=PID + 1)], pids=(PID + 1,), now="10:00:08.000")
                 self.assertEqual([f["kind"] for f in found], expected)
 
     def test_the_last_stressor_is_what_a_finding_happened_after(self):
@@ -437,6 +596,23 @@ class EndTest(unittest.TestCase):
         reason = "log not read for this test: device clock unreadable"
         self.assertIn(reason, [e["detail"] for e in r.events("strata-error")])
         self.assertIn(reason, result["notes"])
+
+    def test_a_date_that_prints_a_dot_and_no_digits_counts_as_whole_seconds(self):
+        r = Rig(self, now="12-16 10:00:00.")
+        r.start()
+        self.assertIn("stream logcat -v threadtime -T '12-16 10:00:00.000'", r.device.log)
+        r.device.answers[DATE_COMMAND] = "12-16 10:00:02."
+        r.burst(1, [line("10:00:01.000", "tick")])
+        self.assertIn(WHOLE_SECONDS, r.end()["notes"])
+
+    def test_without_a_log_a_finding_has_the_device_time_not_a_made_up_one(self):
+        r = Rig(self, now="")
+        r.start()
+        r.at("10:00:09.000")
+        r.burst(1, [])
+        result = r.end(bursts=[{"n": 1, "escaped": [self.ESCAPE]}])
+        self.assertEqual(result["findingIds"], ["F-0001"])
+        self.assertEqual(r.observer.findings.get("F-0001")["first"]["time"], "12-16 10:00:09.000")
 
     def test_evidence_notes_reach_the_result(self):
         r = Rig(self, now="12-16 10:00:00")  # a `date` with whole seconds only

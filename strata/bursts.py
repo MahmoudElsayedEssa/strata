@@ -187,7 +187,10 @@ class _Test:
         self.result["bursts"].append(burst)
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1)
         change = monkey.put_script(self.device, self.journal, script)
-        self._hook("burst_started", self.id, n)
+        answer = self._hook("burst_started", self.id, n)
+        if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
+            self._end("aborted", str(answer["abort"]), answer.get("signal"))
+            return burst
         cost = sum(events._cost(line) for line in events._script_lines(script))  # Monkey's event count: drags are many
         run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
         burst["injected"] = run.injected

@@ -751,6 +751,17 @@ class NewHooksTest(unittest.TestCase):
         self.assertEqual((result["state"], result["events"]["sent"], len(result["bursts"])), ("passed", 200, 2))
         self.assertEqual([e["type"] for e in r.events()], ["test-started", "burst", "burst", "test-ended"])
 
+    def test_a_burst_started_answer_with_an_abort_ends_the_test_before_monkey_runs(self):
+        for signal in (None, "backend"):
+            with self.subTest(signal=signal):
+                calls, hooks = self.recording(burst_started=lambda test_id, n: {"abort": "log not readable", "signal": signal})
+                r = rig(self, events_planned=200, hooks=hooks)
+                result = r.run()
+                self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", "log not readable", signal))
+                self.assertFalse([c for c in r.device.log if c.startswith("monkey ")])
+                self.assertEqual([c[0] for c in calls], ["test_started", "opened", "test_ended"])
+                self.assertEqual(result["events"]["sent"], 0)
+
     def test_a_hook_that_raises_costs_that_hook_only(self):
         def broken(*args):
             raise RuntimeError("no")

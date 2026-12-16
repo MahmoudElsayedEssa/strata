@@ -9,6 +9,11 @@ take the boundary's own picture, then complete the log windows that have had the
 Only the app's own lines (`redact.keep_line`: the app's process ids, and the system's lines that name the app) reach
 the HTTP tracker and the backend watch; the scanner and the evidence log take every line and decide for themselves.
 A failure of one evidence step costs that step: a finding is always returned, so the recovery still starts.
+
+A production or unlisted host in the app's own lines is a STOP that stays pending until a test has ended with it: it is
+said at every `boundary`, read again by `test_ended` (which then ends a test that was still running as `aborted`, signal
+`backend`), and the next test is refused at `burst_started`. A test whose log cannot be read cannot be watched, so it
+is refused at `burst_started` too: no input is sent to a backend nobody is watching (answers: `{"abort", "signal"}`).
 """
 import re
 import time
@@ -16,16 +21,16 @@ from pathlib import Path
 
 from strata import detectors, redact, screens
 from strata.backend import BackendWatch
-from strata.evidence import DATE_COMMAND, LOG_AFTER_S, Evidence
+from strata.evidence import _CLOCK, DATE_COMMAND, LOG_AFTER_S, Evidence
 from strata.findings import Findings
 from strata.http import HttpTracker
-from strata.logstream import Keeper, LogStream
+from strata.logstream import _ANR_HEADER, _TOMBSTONE_OWNER, Keeper, LogStream
 
 CLOCK_UNREADABLE = "log not read for this test: device clock unreadable"
+UNWATCHED = "log not readable: the backend cannot be watched"
 KILLING_STRESSORS = ("process_death", "permission_revoke")
 CRASH_KINDS = ("crash", "native-crash", "anr")
 
-_CLOCK = re.compile(r"^([0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]*|%N))?$")
 _MARKER = re.compile(r"^(?P<test>[A-Za-z0-9_-]+?)b(?P<burst>[0-9]+)e(?P<event>[0-9]+)$")
 
 
@@ -54,14 +59,16 @@ class _Test:
         self.start = start             # the device time the log is read from (None: the log is not read)
         self.notes = []
         self.burst = 0
-        self.markers = []              # (seconds, burst, event) of every STRATA marker line seen
+        self.markers = []              # (seconds, burst, event) of the STRATA marker lines of the last 2 bursts
         self.previous, self.pids = set(), set()
         self.last_time = None          # time of the last log line read
         self.crash_seen = False        # a crash or an ANR of the app began in the log since the last boundary
+        self.tombstones = set()        # process ids of the debuggerd that began a tombstone whose owner is not read yet
         self.label = None              # the stressor applied last (a finding happened after it)
-        self.killed = False            # that stressor takes the process away on purpose
+        self.killed = False            # the process was taken away on purpose (a stressor, or a recovery's force-stop)
         self.activity = None           # the activity in front at the last boundary (or when the screen opened)
-        self.pending = []              # findings whose log window is not complete: (id, time, capture, ui dump)
+        self.pending = []              # findings whose log window is not complete: (id, time, capture, ui dump, window)
+        self.windows = {}              # id(detection) -> (detection, log window, omitted) taken while the log was read
         self.ids = []
 
 
@@ -75,10 +82,13 @@ class Observer:
         self.findings = Findings(run_id, redact_patterns=self.profile.get("redact_patterns") or ())
         self._spawn, self._clock, self._sleep = spawn, clock, sleep
         self._test = None
+        self._stop = None              # the backend dict, pending until a test has ended with it
+        self._unwatched = None         # the id of a test whose log is not read: it must not send input
 
     # -- hooks ----------------------------------------------------------------------------------
 
     def test_started(self, test, folder):
+        self._unwatched = test.get("id")  # cleared only once the log of this test is really being read
         self._drop_test()
         keeper = Keeper(self.package, self.profile)
         scanner = detectors.LogScanner(self.package, self.profile.get("app_frame_prefixes") or (), pids=keeper)
@@ -89,14 +99,21 @@ class Observer:
                             ui_dump=lambda: screens._read_dump(device, self.journal))
         start = self._device_time()
         stream = None
-        if start is not None:
-            options = {} if self._spawn is None else {"spawn": self._spawn}
-            stream = LogStream(device, start, sleep=self._sleep, clock=self._clock, **options)
-        current = _Test(test, Path(folder), keeper, scanner, HttpTracker(patterns), evidence, stream, start)
+        try:
+            if start is not None:
+                options = {} if self._spawn is None else {"spawn": self._spawn}
+                stream = LogStream(device, start, sleep=self._sleep, clock=self._clock, **options)
+            current = _Test(test, Path(folder), keeper, scanner, HttpTracker(patterns), evidence, stream, start)
+        except Exception:
+            if stream is not None:
+                stream.stop()
+            raise
         if start is None:
             current.notes.append(CLOCK_UNREADABLE)
             self._emit("strata-error", test=current.id, detail=CLOCK_UNREADABLE)
         self._test = current
+        if stream is not None:
+            self._unwatched = None
 
     def opened(self, test_id, opened):
         current = self._of(test_id)
@@ -104,9 +121,15 @@ class Observer:
             current.activity = opened.activity
 
     def burst_started(self, test_id, n):
+        """None, or `{"abort", "signal"}`: the test must end now, before this burst sends any input."""
         current = self._of(test_id)
         if current is not None:
             current.burst = n
+        if self._stop is not None:
+            return {"abort": "backend changed: %s" % self._stop["host"], "signal": "backend"}
+        if self._unwatched is not None and self._unwatched == test_id:
+            return {"abort": UNWATCHED, "signal": None}
+        return None
 
     def measured(self, test_id, n, pids):
         current = self._of(test_id)
@@ -119,43 +142,46 @@ class Observer:
     def boundary(self, test_id, n):
         t = self._of(test_id)
         if t is None:
-            return []
+            return self._stopped()
         t.burst = n
-        found, backend = self._drain(t, n)
+        found = []
+        self._guard(t, "log", lambda: self._drain(t, found))
         package, activity = self._front()
         if activity:
             t.activity = activity
-        death = detectors.process_death(t.previous, t.pids, package == self.package, t.killed, t.crash_seen,
-                                        t.last_time or t.start or "01-01 00:00:00.000", activity)
+        death = self._guard(t, "process death", lambda: detectors.process_death(
+            t.previous, t.pids, package == self.package, t.killed, t.crash_seen, self._time_of(t), activity))
         t.crash_seen = t.killed = False
         if death is not None:
             found.append(death)
-        answers = [self._record(t, detection, n, None) for detection in found]
-        try:
-            t.evidence.boundary(t.activity, t.screen_id)
-        except Exception as error:  # a picture that cannot be taken costs the picture
-            self._emit("strata-error", test=t.id, detail="screenshot: %s: %s" % (type(error).__name__, error))
-        self._complete(t, final=False)
-        if backend is not None:
-            answers.append(backend)
-        return answers
+        answers = []
+        for detection in found:
+            answer = self._guard(t, "finding", lambda detection=detection: self._record(t, detection, n))
+            if answer is not None:
+                answers.append(answer)
+        t.windows.clear()
+        self._guard(t, "screenshot", lambda: t.evidence.boundary(t.activity, t.screen_id))
+        self._guard(t, "log window", lambda: self._complete(t, final=False))
+        t.markers = [marker for marker in t.markers if marker[1] >= n - 1]  # the last 2 bursts place a finding
+        return answers + self._stopped()
 
     def test_ended(self, result):
         t = self._test
         if t is None or t.id != result.get("id"):
+            self._end_backend(result)
             return
         try:
-            found, _ = self._drain(t, t.burst)
-            found += t.scanner.flush()
+            found = []
+            self._guard(t, "log", lambda: self._drain(t, found))
+            self._end_backend(result)  # before anything that can fail
+            self._guard(t, "log", lambda: found.extend(t.scanner.flush()))
             for detection in found:
-                self._record(t, detection, t.burst, None)
+                self._guard(t, "finding", lambda detection=detection: self._record(t, detection, t.burst))
             for burst in result.get("bursts") or []:
                 for escape in burst.get("escaped") or []:
-                    detection = detectors.escaped(escape.get("setting"), escape.get("before"), escape.get("after"),
-                                                  t.last_time or t.start or "01-01 00:00:00.000")
-                    if detection is not None:
-                        self._record(t, detection, burst.get("n", t.burst), None)
-            self._complete(t, final=True)
+                    self._guard(t, "finding", lambda burst=burst, escape=escape: self._escape(t, burst, escape))
+            t.windows.clear()
+            self._guard(t, "log window", lambda: self._complete(t, final=True))
             result["findingIds"] = list(t.ids)
             if t.ids and result.get("state") == "passed":
                 result["state"] = "found"
@@ -180,21 +206,46 @@ class Observer:
 
     def on_event(self, record):
         t = self._test
-        if not isinstance(record, dict) or record.get("type") != "stressor" or t is None or record.get("test") != t.id:
+        if not isinstance(record, dict) or t is None or record.get("test") != t.id:
+            return
+        if record.get("type") == "recovery":  # its force-stop takes the process away: the next boundary expects it
+            t.killed = True
+            return
+        if record.get("type") != "stressor":
             return
         if str(record.get("detail") or "").startswith("undo:"):  # taking a stressor back is not a new one
             return
         t.label = record.get("label")
-        t.killed = record.get("name") in KILLING_STRESSORS and record.get("effect") == "applied"
+        t.killed = t.killed or (record.get("name") in KILLING_STRESSORS and record.get("effect") == "applied")
+
+    # -- the backend ----------------------------------------------------------------------------
+
+    def _stopped(self):
+        return [dict(self._stop)] if self._stop is not None else []
+
+    def _end_backend(self, result):
+        """A test that ends while the stop is pending ends as `aborted`, signal `backend`, unless it ended for its own
+        reason (the stop then stays pending: the next test is refused at `burst_started`)."""
+        if self._stop is None:
+            return
+        if result.get("signal") != "backend":
+            if result.get("state") in ("aborted", "error"):
+                return
+            result["state"] = "aborted"
+            result["reason"] = "backend changed: %s" % self._stop["host"]
+            result["signal"] = "backend"
+        self._stop = None
 
     # -- the boundary ---------------------------------------------------------------------------
 
-    def _drain(self, t, n):
-        """Read the log stream; `(detections in line order, the backend dict or None)`."""
-        found, backend = [], None
+    def _drain(self, t, found):
+        """Read the log stream: detections in line order are added to `found`; a backend stop is held in `self._stop`."""
+        queued = []  # detections whose log window has not been taken yet
         for row in (t.stream.lines() if t.stream is not None else []):
-            t.evidence.add_log(row)
             parsed = detectors.parse_line(row)
+            if parsed is not None:
+                self._take_windows(t, queued, parsed.time, strict=True)  # before this line can trim what the window needs
+            t.evidence.add_log(row)
             if parsed is None:
                 continue
             t.last_time = parsed.time
@@ -202,27 +253,50 @@ class Observer:
                 self._marker(t, parsed)
             if self._begins_a_crash(t, parsed):
                 t.crash_seen = True
+            mark = len(found)
             found += t.scanner.feed(row)
             if redact.keep_line(row, t.keeper.pids, self.package):  # the app's own lines only
                 found += t.tracker.feed(row)
-                if self.watch.see(row) == "stop" and backend is None:
-                    backend = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
-        if any(detection.kind in CRASH_KINDS for detection in found):
-            t.crash_seen = True
-        return found, backend
+                if self.watch.see(row) == "stop" and self._stop is None:
+                    self._stop = {"kind": "backend", "class": "production", "host": self.watch.trigger[0]}
+            if any(detection.kind in CRASH_KINDS for detection in found[mark:]):
+                t.crash_seen = True
+            queued += found[mark:]
+            self._take_windows(t, queued, parsed.time, strict=False)
+
+    def _take_windows(self, t, queued, now, strict):
+        """Take the log window of a detection once 5 s of log after it are read: a long burst would trim it away."""
+        at = detectors.seconds(now)
+        for detection in list(queued):
+            after = detectors.elapsed(detectors.seconds(detection.time), at)
+            if after > LOG_AFTER_S or (after == LOG_AFTER_S and not strict):
+                queued.remove(detection)
+                t.windows[id(detection)] = (detection, t.evidence.log_window(detection.time),
+                                            t.evidence.log_omitted(detection.time))
 
     def _marker(self, t, parsed):
         found = _MARKER.match(parsed.msg.strip())
         if found and found.group("test") == t.id:
             t.markers.append((detectors.seconds(parsed.time), int(found.group("burst")), int(found.group("event"))))
 
+    def _ours(self, process):
+        return process == self.package or process.startswith(self.package + ":")
+
     def _begins_a_crash(self, t, parsed):
         message = parsed.msg
         if parsed.tag == "AndroidRuntime" and message.startswith("FATAL EXCEPTION"):
             return parsed.pid in t.keeper.pids
-        if parsed.tag == "DEBUG" and message.startswith("*** ***"):
-            return True
-        return message.startswith("ANR in ") and self.package in message
+        if parsed.tag == "DEBUG":  # a tombstone names its owner on a later line
+            if message.startswith("*** ***"):
+                t.tombstones.add(parsed.pid)
+                return False
+            owner = _TOMBSTONE_OWNER.search(message)
+            if owner and parsed.pid in t.tombstones:
+                t.tombstones.discard(parsed.pid)
+                return self._ours(owner["process"])
+            return False
+        header = _ANR_HEADER.match(message)
+        return header is not None and self._ours(header["process"])
 
     def _front(self):
         try:
@@ -230,10 +304,16 @@ class Observer:
         except Exception:  # unreadable: the app is not known to be in front, so no death is claimed
             return None, None
 
+    def _time_of(self, t):
+        """The time of a finding that the log does not date: the last line read, the start, or the device clock now."""
+        return t.last_time or t.start or self._device_time()
+
     def _position(self, t, time_text, n):
         """`(burst, event)` of the last marker at or before `time_text`; the burst being read, no event, when none."""
-        at = detectors.seconds(time_text)
         position = (n, None)
+        if not time_text:
+            return position
+        at = detectors.seconds(time_text)
         for marked, burst, event in t.markers:
             if detectors.elapsed(marked, at) >= 0:
                 position = (burst, event)
@@ -241,8 +321,14 @@ class Observer:
 
     # -- findings -------------------------------------------------------------------------------
 
-    def _record(self, t, detection, n, position):
-        burst, event = position or self._position(t, detection.time, n)
+    def _escape(self, t, burst, escape):
+        detection = detectors.escaped(escape.get("setting"), escape.get("before"), escape.get("after"), self._time_of(t))
+        if detection is not None:
+            self._record(t, detection, burst.get("n", t.burst))
+
+    def _record(self, t, detection, n):
+        window = t.windows.pop(id(detection), None)
+        burst, event = self._position(t, detection.time, n)
         finding = self.findings.add(detection, t.id, burst, event, after=t.label)
         if finding["id"] not in t.ids:
             t.ids.append(finding["id"])
@@ -251,7 +337,7 @@ class Observer:
                                    lambda problem: _withheld("screenshot", problem))
             ui = self._safely(lambda: t.evidence.ui_dump_after_finding(finding["id"], t.activity, t.screen_id),
                               lambda problem: _withheld("UI dump", problem))
-            t.pending.append((finding["id"], detection.time, capture, ui))
+            t.pending.append((finding["id"], detection.time, capture, ui, window))
             self._emit("finding", test=t.id, burst=burst, finding=finding["id"], kind=finding["kind"],
                        signature=finding["signature"], frame=finding["frame"])
         return {"kind": finding["kind"], "id": finding["id"], "signature": finding["signature"]}
@@ -260,15 +346,24 @@ class Observer:
         """Give each finding its log window once 5 s of log after it were read (all of them when the test ends)."""
         waiting = []
         for entry in t.pending:
-            identifier, at, capture, ui = entry
-            ready = final or (t.last_time is not None and
+            at = entry[1]
+            ready = final or (at is not None and t.last_time is not None and
                               detectors.elapsed(detectors.seconds(at), detectors.seconds(t.last_time)) >= LOG_AFTER_S)
             if not ready:
                 waiting.append(entry)
                 continue
-            self.findings.set_evidence(identifier, capture=capture, log=t.evidence.log_window(at),
-                                       logOmitted=t.evidence.log_omitted(at), uiDump=ui)
+            self._guard(t, "log window", lambda entry=entry: self._set_evidence(t, entry))
         t.pending = waiting
+
+    def _set_evidence(self, t, entry):
+        identifier, at, capture, ui, window = entry
+        if window is not None:
+            log, omitted = window[1], window[2]
+        elif at is None:
+            log, omitted = [], 0
+        else:
+            log, omitted = t.evidence.log_window(at), t.evidence.log_omitted(at)
+        self.findings.set_evidence(identifier, capture=capture, log=log, logOmitted=omitted, uiDump=ui)
 
     # -- plumbing -------------------------------------------------------------------------------
 
@@ -296,6 +391,14 @@ class Observer:
             self.runlog.emit(event, **fields)
         except Exception:  # a log that cannot be written never stops a test
             pass
+
+    def _guard(self, t, what, call):
+        """Run one step of the observer; a failure is a `strata-error` and costs that step, never the answers."""
+        try:
+            return call()
+        except Exception as error:
+            self._emit("strata-error", test=t.id, detail="%s: %s: %s" % (what, type(error).__name__, error))
+            return None
 
     def _safely(self, call, fallback):
         try:
