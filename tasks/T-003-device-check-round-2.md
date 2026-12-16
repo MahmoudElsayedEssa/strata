@@ -33,3 +33,20 @@ Copied from `tasks/T-001-strata-p1.md`, "Manual checks for T-003". Each one is d
 - T5-7 Does Android's toybox `date '+%m-%d %H:%M:%S.%N'` give nine digits on API 26 and 37? (6c-2 evidence clock; falls back to the last log line's time if not.)
 - T5-8 `cmd notification set_dnd` exists on API 26 and 27? `pm set-permission-flags` exists on API 26 to 28? Does `pm revoke`/`pm grant` change system flags so the journal's whole-line read-back (`grep -m1 '<perm>: granted'`) mismatches?
 - T5-9 `system screen_brightness` false escapes with adaptive brightness on (Xiaomi); async `svc wifi|data|bluetooth enable` settle time vs `SETTLE_S` 1.0 s; radios after airplane mode off.
+- T7-1 Each of the five MyEtisalat variants: `strata doctor --launch` and a run's cold start give the right backend class with its hosts; `strata run --recipe taps` exits 2 on prod, ppt and huawei (Definition of Done item 5).
+- T7-2 The smoke plan on an emulator and on the Xiaomi with a crash injected mid-run (`am crash <pkg>` from another shell): the run goes to its last test, the report shows the crash with its screenshot before it and a replay command (Definition of Done item 3).
+- T7-3 `strata run --detach --json`, then from another terminal `status`, `wait --timeout 30`, `stop` once and twice, on macOS, Linux and Windows; closing the first terminal does not stop the run.
+- T7-4 Ctrl+C once, then twice, in a foreground run: `strata doctor` shows nothing pending; the report is written.
+- T7-5 Pull the cable mid-run and leave it out: status `interrupted`, exit 3 (4 if a change stayed), report written; plug it back within 60 s: the run goes on.
+- T7-6 `report.html` opens with the computer offline in Chrome, Safari and Firefox; `report-shareable.html` holds no image, UI dump or raw log line (`grep -c '<img\|data:' report-shareable.html` is 0) (Definition of Done item 6).
+- T7-7 After a run where every test passed, `find strata-runs -name '*.png' -o -name '*.ui.xml'` prints nothing (Definition of Done item 6).
+- T7-8 `strata ui`: reachable on 127.0.0.1 only (another computer on the network gets no answer), 404 without the token, a POST from another page refused; closing the browser does not stop a run and reopening shows it (FR-S10, FR-U7).
+- T7-9 Screenshots of every place in light and dark, at 1400 px and 420 px, and of each state in `docs/ux.md` "States every screen must handle" (production, unknown, interrupted, not restored, no device, several devices, busy, first run on a phone), compared with the prototype.
+- T7-10 Walk J1 to J6 of `docs/ux.md` on an emulator: start a run from the page, watch it, stop it, read the report, replay a finding, restore a device.
+- T7-11 NFR-3 (item 19): time spent at a boundary on the Xiaomi and an emulator API 26 from `events.ndjson` (`t` of `burst` against the next `stressor`/`burst`), under 2 s; the observer's boundary calls are `screencap`, `date`, the front read and the drain.
+- T7-12 A LeakCanary leak near the end of a run: the run waits for the analysis and the leak is listed as approximate (FR-DT5).
+- T7-13 First run on a real phone asks once; the second does not; `--json` without consent exits 2 naming `--yes` (FR-S14, FR-C5).
+- T7-14 Replay of a crash on the same emulator is `same-input-env`; on another device `same-input` with what differs; `reproduced` counts in the original run (FR-F3).
+- T7-15 `logcat -v threadtime -T '<MM-DD HH:MM:SS.mmm>'` is accepted on API 26 and 37 (the per-test stream start), and `date '+%Y-%m-%dT%H:%M:%S'` answers.
+- T7-16 FR-S9 (item 9): with a `blocked_screens` activity in the profile, the `START ... cmp=` line arrives fast enough that Monkey is stopped within about a second; how many events still landed.
+- T7-17 Windows: a burst of 500 events fits the command line (`MAX_BURST`); the detached child runs with no window; the stop file works.
