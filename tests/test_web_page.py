@@ -37,8 +37,8 @@ class Tags(HTMLParser):
 
 
 def snippet(script, name):
-    """The source of one top-level `const name = ...;` line or `function name(...) {...}` block."""
-    found = re.search(r"^(const %s = [^\n]*;|(?:async )?function %s\(.*?\n\})$" % (name, name), script, re.M | re.S)
+    """The source of one top-level `const name = ...;` (one or more lines) or `function name(...) {...}` block."""
+    found = re.search(r"^(const %s = .*?;|(?:async )?function %s\(.*?\n\})$" % (name, name), script, re.M | re.S)
     assert found, name
     return found.group(1)
 
@@ -128,9 +128,10 @@ class PlacesTest(unittest.TestCase):
         script = read("app.js")
         for place in PLACES:
             self.assertIn("'%s'" % place, script)
-        self.assertEqual(len(re.findall(r"coming in the next step", script)), 1)  # one text, shown by the three places
+        self.assertNotIn("coming in the next step", script)  # step 7t draws the last three places
+        self.assertNotRegex(script, r"\bcoming\(")
         for place in ("live", "runs", "findings"):
-            self.assertRegex(script, r"coming\(.*'%s'" % place)
+            self.assertRegex(script, r"'%s': draw%s" % (place, place.capitalize()))
 
     def test_the_acknowledgement_keeps_start_disabled_on_a_production_or_unknown_backend(self):  # FR-S3
         script = read("app.js")
@@ -314,7 +315,7 @@ class HelperTest(unittest.TestCase):
     def test_a_word_looked_up_from_server_text_never_reads_the_prototype(self):  # FR-S10
         script = read("app.js")
         self.assertIn("Object.prototype.hasOwnProperty.call", script)
-        for table in ("BACKEND_WORD", "RULE_WORD", "CHECK_LOOK", "RUN_STATUS"):
+        for table in ("BACKEND_WORD", "RULE_WORD", "CHECK_LOOK", "RUN_STATUS", "REPLAY_CLASS", "EXIT_WORD", "FINISHED", "STRESSOR_NAME"):
             self.assertNotRegex(script, table + r"\[", table + " is read with a key from outside")
 
 
@@ -374,6 +375,192 @@ class ShowCommandTest(unittest.TestCase):
         for flag in used:  # nothing the form cannot send is shown as a flag, and `--yes` never is
             self.assertNotEqual(flag, "--yes")
         self.assertRegex(script, r"'strata run'")
+
+
+def visible_text():
+    """Everything the person can read: the texts of app.js and the text and labels of index.html (never the stylesheet)."""
+    class Words(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.parts, self.skip = [], 0
+
+        def handle_starttag(self, tag, attrs):
+            self.skip += tag in ("script", "style")
+            self.parts += [value for key, value in attrs if key in ("title", "alt", "aria-label") and value]
+
+        def handle_endtag(self, tag):
+            self.skip -= tag in ("script", "style")
+
+        def handle_data(self, data):
+            if not self.skip:
+                self.parts.append(data)
+
+    words = Words()
+    words.feed(read("index.html"))
+    return words.parts + strings(read("app.js"))
+
+
+STATE_WORDS = ["completed", "stopped", "interrupted", "refused", "passed", "found", "aborted", "error", "notrun", "new",
+               "seen", "quiet", "uncovered"]
+LIVE_NAMES = ["own", "MAX_ROWS", "newModel", "testOf", "burstOf", "foldEvents", "takeEvents", "safeId", "runPath", "eventsPath"]
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class LiveTest(unittest.TestCase):
+    def test_live_reads_events_from_the_last_index(self):  # FR-U3, FR-U7
+        script = read("app.js")
+        self.assertIn("const LIVE_POLL_MS = 1000;", script)  # every second
+        poll = snippet(script, "pollLive")
+        self.assertIn("api(eventsPath(LV.id, LV.next))", poll)  # from where the last answer said to go on
+        self.assertIn("takeEvents(LV, ", poll)
+        self.assertNotRegex(script, r"eventsPath\([^)]*,\s*(0|'0')\)")  # never from the start again
+        self.assertEqual(script.count("/events?from="), 1)
+        self.assertIn("setTimeout(() => pollLive(seq), LIVE_POLL_MS)", poll)
+        self.assertIn("S.running[0]", snippet(script, "watched"))  # reopening the page shows the run that goes on (FR-U7)
+        batch = ("[{type:'run-started',t:0,runId:'run-1',tests:2},{type:'test-started',t:1,test:'t1',screen:'Home',recipe:'taps',bursts:3},"
+                 "{type:'stressor',t:2,test:'t1',burst:1,name:'rotation',label:'Rotation',effect:'applied'},"
+                 "{type:'burst',t:3,test:'t1',burst:1,events:100,rssMb:210,seed:5}]")
+        later = ("[{type:'finding',t:4,test:'t1',burst:2,finding:'F-0001',kind:'crash',signature:'X',frame:'f'},"
+                 "{type:'burst',t:5,test:'t1',burst:2,events:100,rssMb:230,seed:6},{type:'test-ended',t:6,test:'t1',state:'found',reason:null}]")
+        got = in_node(LIVE_NAMES, "(() => { const live = {id: 'run-1', next: 0, model: newModel()}; const paths = [eventsPath(live.id, live.next)];"
+                      "const a = takeEvents(live, {events: %s, next: 4}); paths.push(eventsPath(live.id, live.next));"
+                      "const none = takeEvents(live, {events: [], next: 4}); paths.push(eventsPath(live.id, live.next));"
+                      "const b = takeEvents(live, {events: %s, next: 7}); paths.push(eventsPath(live.id, live.next));"
+                      "const back = takeEvents(live, {events: [], next: 2}); const m = live.model;"
+                      "return {paths, a, none, b, back, next: live.next, total: m.total, t: m.t, tests: m.tests.length, bursts: m.tests[0].bursts.length,"
+                      "stress: m.tests[0].bursts[0].stressor && m.tests[0].bursts[0].stressor.label, state: m.tests[0].state, rss: m.tests[0].bursts[1].rssMb,"
+                      "findings: m.findings.map(f => f.id), marked: m.tests[0].bursts[1].findings}; })()" % (batch, later))
+        self.assertEqual(got["paths"], ["api/runs/run-1/events?from=0", "api/runs/run-1/events?from=4", "api/runs/run-1/events?from=4",
+                                        "api/runs/run-1/events?from=7"])
+        self.assertEqual((got["a"], got["none"], got["b"], got["back"], got["next"]), (4, 0, 3, 0, 7))  # an old index never moves it back
+        self.assertEqual((got["total"], got["t"], got["tests"], got["bursts"], got["stress"], got["state"], got["rss"]),
+                         (2, 6, 1, 2, "Rotation", "found", 230))
+        self.assertEqual((got["findings"], got["marked"]), (["F-0001"], ["F-0001"]))
+
+    def test_every_status_state_and_history_word_has_a_label(self):  # FR-R9, FR-K6, FR-R5
+        names = ["own", "RUN_STATUS", "TEST_STATE", "HISTORY_WORD", "LOOKS", "labelOf"]
+        got = in_node(names, "%s.concat(['running', 'toString', 'constructor', 'x']).map(labelOf)" % json.dumps(STATE_WORDS))
+        css = read("app.css")
+        labels = []
+        for word, (kind, look, label) in zip(STATE_WORDS, got):
+            self.assertTrue(label and label != word, word)  # a word for people, not the file's code word
+            labels.append(label)
+            if kind == "history":
+                self.assertIn(".st-history-%s " % look, css, word)  # a drawn shape, not colour alone
+            else:
+                self.assertEqual(kind, "status", word)
+                self.assertIn(".st-glyph-%s" % look, css, word)
+                self.assertIn(".st-status-%s " % look, css, word)
+        self.assertEqual(len(set(labels)), len(STATE_WORDS))  # no two words read the same
+        running, *odd = got[len(STATE_WORDS):]
+        self.assertEqual(running[:2], ["status", "running"])
+        for word, (kind, look, label) in zip(("toString", "constructor", "x"), odd):  # a word nobody listed: shown as it came
+            self.assertEqual((kind, look, label), ("status", "unknown", word))
+        self.assertIn(".st-glyph-unknown", css)
+        script = read("app.js")
+        for table in ("TEST_STATE", "HISTORY_WORD", "LOOKS"):
+            self.assertNotRegex(script, table + r"\[", table + " is read with a key from outside")
+        for word in STATE_WORDS:  # the page writes these words only through the tables
+            self.assertNotRegex(script, r"""badge\(\s*['"]%s['"]\s*,\s*['"]%s['"]""" % (word, word.capitalize()))
+
+    def test_stop_asks_once_and_the_second_press_stops_at_once(self):  # FR-U3, ux J3
+        script = read("app.js")
+        got = in_node(["stopStep"], "[stopStep(0), stopStep(1), stopStep(2), stopStep(undefined)]")
+        first, second, last, unknown = got
+        self.assertEqual(first["label"], "Stop")
+        self.assertIn("Finish the current step and put the device back", first["note"])
+        self.assertEqual((second["label"], second["disabled"]), ("Stop now", False))
+        self.assertIn("Press again to stop at once", second["note"])
+        self.assertTrue(last["disabled"])
+        self.assertEqual(unknown, first)
+        stop = snippet(script, "stopRun")
+        self.assertEqual(stop.count("api("), 1)  # one request for each press
+        self.assertIn("'/stop'", stop)
+        self.assertIn("LV.stopBusy", stop)  # a double click is one press
+
+    def test_a_server_name_becomes_an_address_only_when_it_is_a_plain_id(self):  # FR-S10
+        got = in_node(LIVE_NAMES, "['run-20261216-1555', '2026-12-16_15-55', '../x', 'a/b', '-x', '', 'F-0007', 'a b', 5, null, 'x'.repeat(65)].map(safeId)")
+        self.assertEqual(got, [True, True, False, False, False, False, True, False, False, False, False])
+        self.assertEqual(in_node(LIVE_NAMES, "runPath('a b/c')"), "api/runs/a%20b%2Fc")
+
+
+    def test_a_trend_needs_two_runs_of_the_same_screen_recipe_device_and_build(self):  # FR-U5
+        def run(model, build, *tests):
+            return {"device": {"model": model}, "app": {"buildType": build},
+                    "tests": [{"screen": {"id": s}, "recipe": {"name": r}, "metrics": {"frames": {"jankyPct": j}}} for s, r, j in tests]}
+        runs = [run("Pixel", "debug", ("Home", "taps", 5.5), ("Cart", "taps", 9)), run("Pixel", "debug", ("Home", "taps", 7.25)),
+                run("Other", "debug", ("Home", "taps", 30)), run("Pixel", "release", ("Home", "taps", 1)), {"tests": "odd"}, None]
+        got = in_node(["trendsOf"], "trendsOf(%s)" % json.dumps(runs))
+        self.assertEqual([(g["screen"], g["recipe"], g["device"], g["build"], g["jankyPct"]) for g in got],
+                         [("Home", "taps", "Pixel", "debug", [5.5, 7.25])])  # one device and one build type only
+
+
+class ReportTest(unittest.TestCase):
+    def test_the_report_opens_in_a_new_tab_never_in_a_frame(self):  # D-A (7r): a policy for the report route only
+        for name in FILES:
+            text = read(name).lower()
+            for word in ("iframe", "<frame", "<object", "<embed", "srcdoc", "window.open"):
+                self.assertNotIn(word, text, "%s holds %s" % (name, word))
+        self.assertFalse([tag for tag, attrs in tags() if tag in ("iframe", "frame", "object", "embed")])
+        script = read("app.js")
+        link = snippet(script, "reportLink")
+        self.assertIn("target: '_blank'", link)
+        self.assertIn("rel: 'noopener noreferrer'", link)
+        self.assertIn("href: reportPath(id, false)", link)
+        shareable = snippet(script, "shareableLink")  # the shareable file is offered as a download, nothing else
+        self.assertIn("download: 'report-shareable.html'", shareable)
+        self.assertIn("href: reportPath(id, true)", shareable)
+        self.assertIn("rel: 'noopener noreferrer'", shareable)
+        self.assertEqual(script.count("'/report'"), 1)  # the one place that writes the address
+        self.assertNotRegex(script, r"api\(\s*reportPath")  # never fetched and put on the page
+        self.assertNotRegex(script, r"""(?i)\.(href|src)\s*=""")
+        if shutil.which("node"):
+            got = in_node(["own", "safeId", "runPath", "reportPath"], "[reportPath('run-1', false), reportPath('run-1', true)]")
+            self.assertEqual(got, ["api/runs/run-1/report", "api/runs/run-1/report?shareable=1"])
+
+
+class WordsTest(unittest.TestCase):
+    def test_the_page_never_says_fixed_or_safe_to_share(self):  # FR-R5, FR-S13: a quiet finding is not proof, a report is not safe
+        text = visible_text()
+        self.assertTrue(len(text) > 300)  # the whole page is read, not an empty list
+        for piece in text:
+            self.assertNotRegex(piece, r"(?i)\bfixed\b", piece)
+            self.assertNotRegex(piece, r"(?i)safe\s+to\s+share|safe\s+for\s+sharing|safely\s+shar", piece)
+            self.assertNotRegex(piece, r"(?i)\bresolved\b|\bno\s+longer\s+(happens|crashes)\b", piece)
+        css = read("app.css")  # the stylesheet says `position: fixed` and is not text anyone reads
+        self.assertIn("position: fixed", css)
+        for piece in text:
+            self.assertNotIn("position:", piece)
+        joined = " ".join(text)
+        self.assertIn("not proof", joined)  # what the page says about a finding it has not seen lately
+        self.assertRegex(joined, r"(?i)best effort")  # and about redaction
+
+
+class RunsAndFindingsTest(unittest.TestCase):
+    def test_a_replay_asks_consent_through_the_same_dialog_and_never_sends_it_first(self):  # FR-S14
+        script = read("app.js")
+        replay = snippet(script, "replayRun")
+        self.assertNotRegex(replay, r"\bconsent\b")  # the first request carries none; only the dialog's button repeats it
+        self.assertIn("api('api/replay', body)", replay)
+        self.assertIn("consentNeeded", replay)
+        self.assertIn("openConsent(", replay)
+        self.assertIn("S.asked = Object.assign({}, body);", replay)
+        start = snippet(script, "startRun")
+        self.assertIn("api(body.target ? 'api/replay' : 'api/runs', body)", start)  # the repeat goes to the replay route
+        self.assertEqual(len(re.findall(r"\bconsent\s*=\s*true\b", script)), 1)
+        self.assertEqual(len(re.findall(r"startRun\(true\b", script)), 1)
+        self.assertIn("untilFirst:", replay)
+        self.assertNotRegex(script, r"""['"]yes['"]""")
+
+    def test_findings_show_a_capture_only_when_it_was_kept(self):  # FR-S12
+        script = read("app.js")
+        shot = snippet(script, "captureView")
+        self.assertIn("'kept'", shot)
+        for state in ("withheld", "blocked", "off"):
+            self.assertIn(state, script)
+        self.assertIn("alt:", shot)
+        self.assertIn("safeId(", shot)  # test and finding ids are checked before they make an address
+        self.assertNotRegex(script, r"""\.(src|href)\s*=""")
 
 
 def command_names():
