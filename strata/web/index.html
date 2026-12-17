@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="st-topbar">
+  <a class="st-topbar-name" href="#device"><span class="st-topbar-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>strata</a>
+  <nav class="st-nav" aria-label="Places">
+    <a href="#device">Device</a>
+    <a href="#new-run">New run</a>
+    <a href="#live">Live</a>
+    <a href="#runs">Runs</a>
+    <a href="#findings">Findings</a>
+  </nav>
+  <div class="st-topbar-context" id="context"></div>
+</header>
+<div id="banner"></div>
+<main id="main" tabindex="-1">
+  <section class="place" id="device" hidden aria-label="Device"></section>
+  <section class="place" id="new-run" hidden aria-label="New run"></section>
+  <section class="place" id="live" hidden aria-label="Live"></section>
+  <section class="place" id="runs" hidden aria-label="Runs"></section>
+  <section class="place" id="findings" hidden aria-label="Findings"></section>
+</main>
+<dialog class="consent" id="consent" aria-labelledby="consent-title"></dialog>
+<div id="toasts" aria-live="polite"></div>
+<noscript><p class="loading">Strata's page needs JavaScript. The same things work on the command line: strata --help.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>
