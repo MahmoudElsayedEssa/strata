@@ -1,5 +1,5 @@
 'use strict';
-// Strata page, part 1 (step 7s): top bar, Device, New run. Live, Runs and Findings come in the next step.
+// Strata page: top bar, Device, New run (step 7s), Live, Runs and Findings (step 7t).
 // Everything the person sees is built with createElement and textContent: text from the server or the device is
 // never read as markup. Every call goes to a relative address (the token is in the page path), and the page never
 // sends the command line's blanket answer: a first run on a phone is asked in the dialog.
@@ -14,6 +14,12 @@ const CHECK_ORDER = ['failure', 'warning', 'ok'];
 const CHECK_LOOK = { ok: ['passed', 'ok', 'OK'], warning: ['aborted', 'warn', 'Warning'], failure: ['found', 'fail', 'Failed'] };
 const RUN_STATUS = { running: ['running', 'Running'], completed: ['passed', 'Completed'], stopped: ['notrun', 'Stopped'],
   interrupted: ['aborted', 'Interrupted'], refused: ['notrun', 'Refused'] };
+const TEST_STATE = {
+  running: ['running', 'Running'], passed: ['passed', 'Passed'], found: ['found', 'Found a problem'], aborted: ['aborted', 'Aborted'],
+  error: ['error', 'Error'], notrun: ['notrun', 'Not run'],
+};
+const HISTORY_WORD = { new: ['new', 'New'], seen: ['seen', 'Seen before'], quiet: ['quiet', 'Not seen lately'], uncovered: ['uncovered', 'Not covered'] };
+const LOOKS = [['status', RUN_STATUS], ['status', TEST_STATE], ['history', HISTORY_WORD]];
 const BACKEND_WORD = { test: 'Test backend', production: 'Production', unknown: 'Unknown backend' };
 const RULE_WORD = {
   test: 'Every recipe can run.',
@@ -22,6 +28,16 @@ const RULE_WORD = {
 };
 const MAX_SCREENS_SHOWN = 60;
 const own = (table, key, fallback) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : fallback);
+// A part a file did not give is said in words, never as the text 'undefined' or 'null'.
+const said = (value, fallback) => (value == null || value === '' ? fallback : String(value));
+// Every state word the files can hold (run status, test state, finding history) has a label and a shape; a word nobody listed is shown as it came.
+function labelOf(word) {
+  for (const [kind, table] of LOOKS) {
+    const found = own(table, word, null);
+    if (found) return [kind, found[0], found[1]];
+  }
+  return ['status', 'unknown', said(word, 'Not known')];
+}
 
 const S = {
   device: null, deviceBusy: true, deviceError: null, checkedAt: null,
@@ -30,6 +46,8 @@ const S = {
   estimate: null, estimateError: null, estimating: false, estimateSeq: 0, estimateTimer: null,
   starting: false, asked: null, startError: null, restoreResult: null, restoring: false, showCommand: false,
   planNote: null, planError: null,
+  past: [], pastKey: null, pastLoaded: false, runsNote: null, untilBy: {}, opened: {},
+  findings: null, findingsError: null, findingsKey: null, findingsBusy: false, findingFilter: 'all', trends: null,
 };
 const N = {};
 
@@ -64,6 +82,10 @@ function h(tag, attrs, ...kids) {
 const fill = (el, ...kids) => { el.replaceChildren(); append(el, kids); };
 const glyph = key => h('i', { class: 'st-glyph st-glyph-' + key, 'aria-hidden': 'true' });
 const badge = (key, label) => h('span', { class: 'st-status st-status-' + key }, glyph(key), label);
+function stateBadge(word) {
+  const [kind, look, label] = labelOf(word);
+  return kind === 'history' ? h('span', { class: 'st-history st-history-' + look }, label) : badge(look, label);
+}
 const mono = text => h('span', { class: 'mono' }, text);
 const fmt = n => (n == null ? '-' : Number(n).toLocaleString('en-US'));
 const secs = s => (s < 90 ? Math.round(s) + ' s' : Math.round(s / 60) + ' min');
@@ -149,8 +171,15 @@ async function refreshRuns() {
   if (r.ok && r.data && Array.isArray(r.data.running)) {
     const before = S.running.length;
     S.running = r.data.running.filter(run => run.status === 'running');
+    S.past = (Array.isArray(r.data.runs) ? r.data.runs.filter(x => x && typeof x === 'object') : []).sort((a, b) => String(b.runId).localeCompare(String(a.runId)));
+    const key = S.past.map(x => x.runId + ':' + x.status).join();
+    const moved = key !== S.pastKey;
+    S.pastKey = key;
+    S.pastLoaded = true;
+    S.runsNote = typeof r.data.note === 'string' ? r.data.note : null;
     drawTop();
     if (before !== S.running.length) { drawBanner(); drawPlace(); }
+    else if (moved && ['runs', 'findings'].includes(place())) drawPlace();
     if (before > 0 && S.running.length === 0) refreshDevice(false);
   }
 }
@@ -181,7 +210,7 @@ function drawTop() {
     chips.push(h('span', { class: 'st-chip', title: 'See the Device place for why' }, h('b', null, 'No device')));
   } else {
     chips.push(h('span', { class: 'st-chip', title: d.serial }, h('b', null, d.model),
-      h('span', { class: 'st-chip-meta' }, 'API ' + d.api + ' · ' + (d.emulator ? 'emulator' : 'phone'))));
+      h('span', { class: 'st-chip-meta' }, (d.api == null ? '' : 'API ' + d.api + ' · ') + (d.emulator ? 'emulator' : 'phone'))));
     const a = appFacts();
     if (a) {
       chips.push(h('span', { class: 'st-chip' }, h('b', { class: 'st-mono' }, a.package),
@@ -536,6 +565,7 @@ function estimateBlock() {
 }
 
 function drawSide() {
+  if (!N.built) return;
   keepFocus(() => {
     const d = deviceFacts();
     const why = startReasons();
@@ -781,7 +811,7 @@ async function startRun(consented, asked) {
   S.starting = true;
   S.startError = null;
   drawSide();
-  const r = await api('api/runs', body);
+  const r = await api(body.target ? 'api/replay' : 'api/runs', body);
   S.starting = false;
   if (r.status === 409 && r.data && Array.isArray(r.data.consentNeeded)) {
     S.asked = Object.assign({}, body);
@@ -792,13 +822,17 @@ async function startRun(consented, asked) {
   }
   S.asked = null;
   if (!r.ok) {
-    S.startError = errorText(r);
-    drawSide();
+    if (body.target) {
+      toast(errorText(r));  // a replay has no New run form to show the error in
+    } else {
+      S.startError = errorText(r);
+      drawSide();
+    }
     return;
   }
   S.lastRun = r.data.runId;
   S.sel.ack = false;
-  toast('Run ' + r.data.runId + ' started');
+  toast((body.target ? 'Replay ' : 'Run ') + r.data.runId + ' started');
   await refreshRuns();
   location.hash = '#live';
   drawPlace();
@@ -827,32 +861,772 @@ function confirmConsent() {
 
 // -- the places ----------------------------------------------------------------------------------
 
-function coming(title, id) {
-  const root = $('#' + id);
-  const parts = [pagehead(title), h('div', { class: 'st-card coming' }, h('div', { class: 'st-empty' }, emptyArt(),
-    h('div', { class: 'st-empty-title' }, title + ' is coming in the next step.'),
-    h('div', { class: 'st-empty-text' }, 'Runs keep going whether or not this page is open. The command line shows them now.'),
-    cmd('strata status latest')))];
-  if (id === 'live') {
-    if (S.lastRun) parts.push(h('p', { class: 'note-line' }, 'Started: ', mono(S.lastRun), '.'));
-    if (S.running.length) {
-      parts.push(h('section', { class: 'section' }, h('h2', null, 'Runs going now'),
-        h('div', { class: 'st-card st-card-body list' }, S.running.map(run => h('div', { class: 'row' }, badge(...RUN_STATUS.running), mono(run.folder),
-          run.reason ? h('span', { class: 'small muted' }, run.reason) : null)))));
+// -- Live: the run that goes on (FR-U3, FR-U7) -----------------------------------------------------------
+
+const LIVE_POLL_MS = 1000;
+const WAIT_DEVICE_S = 60;
+const MAX_ROWS = 500;
+const MAX_CELLS = 300;
+const safeId = id => typeof id === 'string' && /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/.test(id);
+const runPath = id => 'api/runs/' + encodeURIComponent(id);
+const eventsPath = (id, from) => runPath(id) + '/events?from=' + from;
+const reportPath = (id, shareable) => runPath(id) + '/report' + (shareable ? '?shareable=1' : '');
+const LV = { id: null, next: 0, model: newModel(), detail: null, error: null, seq: 0, polling: false, done: false,
+  stopBusy: false, stopLevel: 0, stopNote: null, sig: '' };
+
+function newModel() {
+  return { tests: [], total: null, findings: [], errors: [], t: 0, last: null, ended: null };
+}
+function testOf(model, id) {
+  let t = model.tests.find(x => x.id === id);
+  if (!t) {
+    t = { id, screen: null, recipe: null, planned: 0, bursts: [], state: 'running', reason: null };
+    model.tests.push(t);
+  }
+  return t;
+}
+function burstOf(t, n) {
+  let b = t.bursts.length && t.bursts[t.bursts.length - 1].n === n ? t.bursts[t.bursts.length - 1] : t.bursts.find(x => x.n === n);
+  if (!b) {
+    b = { n, done: false, events: null, rssMb: null, stressor: null, recovery: false, findings: [], cut: null };
+    t.bursts.push(b);
+  }
+  return b;
+}
+// One event at a time, in the order they were written: the page keeps only what it draws.
+function foldEvents(model, events) {
+  for (const e of events) {
+    if (!e || typeof e !== 'object') continue;
+    if (typeof e.t === 'number' && e.t > model.t) model.t = e.t;
+    const t = typeof e.test === 'string' ? testOf(model, e.test) : null;
+    const b = t && Number.isInteger(e.burst) && e.burst > 0 ? burstOf(t, e.burst) : null;
+    if (e.type === 'run-started') {
+      if (Number.isInteger(e.tests)) model.total = e.tests;
+    } else if (e.type === 'test-started' && t) {
+      t.screen = e.screen;
+      t.recipe = e.recipe;
+      t.planned = Number.isInteger(e.bursts) ? e.bursts : 0;
+      t.state = 'running';
+    } else if (e.type === 'stressor' && b) {
+      b.stressor = { label: e.label || e.name, effect: e.effect, detail: e.detail };
+    } else if (e.type === 'burst' && b) {
+      b.done = true;
+      b.events = e.events;
+      b.rssMb = typeof e.rssMb === 'number' ? e.rssMb : null;
+      b.cut = e.cut || null;
+    } else if (e.type === 'finding' && t) {
+      model.findings.push({ id: e.finding, kind: e.kind, signature: e.signature, frame: e.frame, test: e.test, burst: e.burst });
+      if (b) b.findings.push(e.finding);
+      if (model.findings.length > MAX_ROWS) model.findings.shift();
+    } else if (e.type === 'recovery' && b) {
+      b.recovery = true;
+    } else if (e.type === 'test-ended' && t) {
+      t.state = e.state;
+      t.reason = e.reason || null;
+    } else if (e.type === 'strata-error') {
+      model.errors.push(e.detail == null || e.detail === '' ? 'no detail given' : String(e.detail));
+      if (model.errors.length > MAX_ROWS) model.errors.shift();
+    } else if (e.type === 'run-ended') {
+      model.ended = { status: e.status, exitCode: e.exitCode, reason: e.reason || null };
+    }
+    model.last = { type: e.type, reason: e.reason || null };
+  }
+}
+// The answer of `events?from=N`: its events, and where the next read goes on (never back).
+function takeEvents(live, answer) {
+  if (!answer || !Array.isArray(answer.events)) return 0;
+  foldEvents(live.model, answer.events);
+  if (Number.isInteger(answer.next) && answer.next > live.next) live.next = answer.next;
+  return answer.events.length;
+}
+
+function stopStep(level) {
+  if (level === 1) return { label: 'Stop now', disabled: false, note: 'Finishing the current step, then putting the device back. Press again to stop at once.' };
+  if (level === 2) return { label: 'Stopping at once', disabled: true, note: 'Stopping at once. The device is put back as soon as the run lets go.' };
+  return { label: 'Stop', disabled: false, note: 'Finish the current step and put the device back. Press again to stop at once.' };
+}
+async function stopRun() {
+  if (LV.stopBusy || !LV.id) return;
+  LV.stopBusy = true;
+  keepFocus(drawLive);
+  const r = await api(runPath(LV.id) + '/stop', {});
+  LV.stopBusy = false;
+  if (r.ok && r.data && Number.isInteger(r.data.level)) {
+    LV.stopLevel = Math.max(LV.stopLevel, r.data.level);
+    LV.stopNote = null;
+  } else {
+    LV.stopNote = errorText(r);
+  }
+  keepFocus(drawLive);
+}
+
+const hashParts = () => location.hash.replace('#', '').split('/').map(part => {
+  try { return decodeURIComponent(part); } catch (error) { return ''; }
+});
+// The run Live shows: the one named in the address, else the one that goes on (also after the page was closed), else the last started.
+function watched() {
+  const named = hashParts()[1];
+  if (named) return safeId(named) ? named : null;
+  const going = S.running.find(run => run.runId === LV.id) || S.running.find(run => run.runId === S.lastRun) || S.running[0];
+  if (going && safeId(going.runId)) return going.runId;
+  return LV.id || S.lastRun;
+}
+function watch(id) {
+  LV.seq += 1;
+  Object.assign(LV, { id, next: 0, model: newModel(), detail: null, error: null, polling: false, done: false, stopBusy: false,
+    stopLevel: 0, stopNote: null, sig: '' });
+  if (id) pollLive(LV.seq);
+}
+const captureState = f => (f && f.evidence && f.evidence.capture && f.evidence.capture.state) || '';
+const detailSignature = d => (!d ? '' : [d.status && d.status.status, d.status && d.status.stopRequested, d.results ? (d.results.tests || []).length : -1,
+  d.results ? (d.results.findings || []).map(f => f.id + ':' + captureState(f)).join() : ''].join('|'));
+const waitingForDevice = model => !!(model.last && model.last.type === 'test-ended' && /disconnected/i.test(model.last.reason || ''));
+
+async function pollLive(seq) {
+  if (seq !== LV.seq) return;
+  LV.polling = true;
+  const [detail, more] = await Promise.all([api(runPath(LV.id)), api(eventsPath(LV.id, LV.next))]);
+  if (seq !== LV.seq) return;
+  const got = more.ok ? takeEvents(LV, more.data) : 0;
+  const known = detail.ok && detail.data && detail.data.status ? detail.data : null;
+  const signature = detailSignature(known);
+  const was = LV.error;
+  LV.error = known || more.ok ? null : errorText(detail);
+  if (known) LV.detail = known;
+  const ended = !!known && known.status.status !== 'running';
+  const changed = got > 0 || signature !== LV.sig || was !== LV.error;
+  LV.sig = signature;
+  if (place() !== 'live') { LV.polling = false; return; }
+  if (ended) {
+    const rest = await api(eventsPath(LV.id, LV.next));  // the run ended after the first read: take what was written since, once, then stop
+    if (seq !== LV.seq) return;
+    if (rest.ok) takeEvents(LV, rest.data);
+    LV.polling = false;
+    LV.done = true;
+    if (place() === 'live') keepFocus(drawLive);
+    return;
+  }
+  if (changed) keepFocus(drawLive);
+  if (seq !== LV.seq) return;
+  if (detail.status === 404) { LV.polling = false; return; }
+  setTimeout(() => pollLive(seq), LIVE_POLL_MS);
+}
+
+function progressOf(model) {
+  const total = model.total || 0;
+  if (!total) return null;
+  const finished = model.tests.filter(t => t.state !== 'running').length;
+  const now = model.tests.find(t => t.state === 'running');
+  const part = now && now.planned ? now.bursts.filter(b => b.done).length / now.planned : 0;
+  return Math.min(1, (finished + part) / total);
+}
+
+// -- bursts, tests, the plan -----------------------------------------------------------------------
+
+function burstCell(b) {
+  if (!b) return h('i', { class: 'st-burst st-burst-future', title: 'Not run yet' });
+  const classes = ['st-burst'];
+  if (b.events === 0) classes.push('st-burst-empty');
+  if (b.stressor) classes.push('st-burst-stress');
+  if (b.recovery) classes.push('st-burst-recover');
+  const found = (b.findings || []).length > 0;
+  if (found) classes.push('st-burst-finding');
+  else if (b.escaped) classes.push('st-burst-escaped');
+  const tip = ['Burst ' + b.n + ': ' + fmt(b.events) + ' events'];
+  if (b.stressor) tip.push(b.stressor.label + ' (' + (b.stressor.effect === 'applied' ? 'applied' : 'no effect' + (b.stressor.detail ? ': ' + b.stressor.detail : '')) + ')');
+  if (found) tip.push('Finding ' + b.findings.join(', '));
+  if (b.recovery) tip.push('Recovery: the app was restarted');
+  if (b.escaped) tip.push('Input escaped');
+  if (b.cut) tip.push('Cut: ' + b.cut);
+  return h('i', { class: classes.join(' '), title: tip.join(' · ') });
+}
+// One layer of the plan: the name, one cell for each burst, and the state in a word and a shape.
+// A burst the events have not closed yet is the one that goes on while the test runs; the ones after it are not run yet.
+function strataRow(name, bursts, planned, running, state, link) {
+  const count = Math.min(Math.max(planned || 0, bursts.length), MAX_CELLS);
+  const cells = [];
+  let going = running;
+  for (let n = 1; n <= count; n += 1) {
+    const b = bursts.find(x => x.n === n);
+    if (b && b.done !== false) {
+      cells.push(burstCell(b));
+    } else if (going) {
+      cells.push(h('i', { class: 'st-burst st-burst-now', title: 'Burst ' + n + ' is running' }));
+      going = false;
+    } else {
+      cells.push(burstCell(null));
     }
   }
+  return [h('span', { class: 'st-strata-name', title: name }, link ? h('a', { href: link }, name) : name),
+    h('div', { class: 'st-bursts' }, cells.length ? cells : burstCell(null)), stateBadge(state)];
+}
+const modelName = t => (t.screen || t.id) + ' · ' + (t.recipe || 'recipe not known yet');
+const legend = () => h('div', { class: 'st-strata-legend' },
+  h('span', null, h('i', { class: 'st-burst' }), 'Burst'), h('span', null, h('i', { class: 'st-burst st-burst-stress' }), 'Stressor before it'),
+  h('span', null, h('i', { class: 'st-burst st-burst-finding' }), 'Finding'), h('span', null, h('i', { class: 'st-burst st-burst-recover' }), 'Recovery'),
+  h('span', null, h('i', { class: 'st-burst st-burst-escaped' }), 'Input escaped'), h('span', null, h('i', { class: 'st-burst st-burst-future' }), 'Not run yet'));
+function progressBar(parts) {
+  const bar = h('div', { class: 'st-progress', role: 'img', 'aria-label': 'Progress of the run' });
+  for (const [look, share] of parts) {
+    const piece = h('i', { class: 'st-p-' + look });
+    piece.style.width = share + '%';
+    bar.append(piece);
+  }
+  return bar;
+}
+function tile(label, value, small, note) {
+  return h('div', { class: 'st-tile' }, h('span', { class: 'st-label' }, label),
+    h('span', { class: 'st-tile-value' }, value, small ? h('small', null, small) : null), note ? h('span', { class: 'st-tile-delta' }, note) : null);
+}
+const counted = (list, key) => { const out = Object.create(null); for (const x of list) out[x[key]] = (out[x[key]] || 0) + 1; return out; };
+
+// -- findings: one card, with its screen -----------------------------------------------------------
+
+const SEVERE_KINDS = ['crash', 'native-crash', 'anr', 'process-death'];
+const KIND_ORDER = ['crash', 'native-crash', 'anr', 'process-death', 'leak', 'strictmode', 'http-error', 'http-loop', 'input-escaped'];
+const HISTORY_ORDER = ['new', 'seen', 'quiet', 'uncovered'];
+// The flag is written inside a whole command so that a test can check it against `strata replay`.
+const REPLAY_UNTIL = 'strata replay --until-first';
+const untilFlag = ' ' + REPLAY_UNTIL.slice('strata replay '.length);
+const REPLAY_CLASS = {
+  'same-input': ['Same input', 'The recorded event lists and stressors are sent again unchanged.'],
+  'same-input-env': ['Same input and environment', 'Also the same build, device model, Android version, screen setup, backend and starting state.'],
+  'best-effort': ['Best effort', 'Something differs from the first time, listed below. The input is resent as recorded.'],
+  unknown: ['Not known', 'Strata could not tell how close a replay would be.'],
+};
+const kindTag = kind => h('span', { class: 'st-kind' + (SEVERE_KINDS.includes(kind) ? ' st-kind-severe' : '') }, said(kind, 'kind not known'));
+function historyLine(history) {
+  const hs = history || {};
+  if (hs.state === 'new') return 'First seen in this run.';
+  if (hs.state === 'seen') return 'Seen ' + plural(hs.seenCount || 0, 'time', 'times') + ', first in ' + (hs.firstRun || 'an earlier run') + '.';
+  if (hs.state === 'quiet') {
+    return 'Not seen in the last ' + plural(hs.quietRuns || 0, 'run', 'runs') + ' that covered this screen with the same recipe. ' +
+      'Random testing can miss it: this is not proof that the problem is gone.';
+  }
+  if (hs.state === 'uncovered') return 'No run has covered this screen with the same recipe since ' + (hs.since || 'it was last seen') + '.';
+  return 'No history yet.';
+}
+// The screen before the finding, only when Strata kept it; else the reason in words, never an empty picture.
+function captureView(f, runId) {
+  const c = (f.evidence && f.evidence.capture) || {};
+  const test = f.first && f.first.test;
+  if (c.state === 'kept' && safeId(runId) && safeId(f.id) && safeId(test)) {
+    const path = runPath(runId) + '/files/tests/' + encodeURIComponent(test) + '/evidence/' + encodeURIComponent(f.id) + '.png';
+    return h('figure', { class: 'st-finding-shot' }, h('img', { src: path, alt: 'The screen just before finding ' + f.id, loading: 'lazy' }),
+      h('figcaption', null, typeof c.offsetS === 'number' ? 'Screen ' + c.offsetS + ' s before' : 'Screen before the finding'));
+  }
+  const words = c.state === 'withheld' ? 'Capture withheld' : c.state === 'blocked' ? 'Screenshot blocked by the app' : c.state === 'off' ? 'Captures were off' : 'No capture yet';
+  return h('figure', { class: 'st-finding-shot' }, h('div', { class: 'st-withheld' }, words, c.reason ? h('br') : null, c.reason || null));
+}
+function replayBox(f, runId) {
+  const rp = f.replay || {};
+  const [name, meaning] = own(REPLAY_CLASS, rp.class, REPLAY_CLASS.unknown);
+  const differs = Array.isArray(rp.differs) ? rp.differs : [];
+  const until = S.untilBy[f.id] !== false;  // each finding keeps its own choice
+  const base = typeof rp.command === 'string' && rp.command.startsWith('strata replay') ? rp.command.split(untilFlag).join('') : null;
+  const going = S.running.length > 0 || S.starting;
+  const tick = h('input', { type: 'checkbox', id: 'until-' + f.id, class: 'st-check-box', checked: until,
+    on: { change: event => { S.untilBy[f.id] = event.target.checked; keepFocus(drawPlace); } } });
+  return h('section', { class: 'section' },
+    h('div', { class: 'sechead' }, h('h2', null, 'Replay'), rp.reproduced && Number.isInteger(rp.reproduced.times) && Number.isInteger(rp.reproduced.of) ? h('span', null, 'Came back ' + rp.reproduced.times + ' of ' + rp.reproduced.of + ' times') : null),
+    h('div', { class: 'st-card st-card-body list' },
+      h('div', { class: 'replayclass' }, h('b', null, name), h('span', { class: 'muted small' }, meaning + ' It repeats the input, not the data or the network timing of the app.'),
+        differs.length ? h('span', { class: 'flag' }, glyph('aborted'), 'Differs: ' + differs.join(', ')) : null),
+      h('label', { class: 'row small' }, tick, 'Stop at the first finding'),
+      base ? cmd(base + (until ? untilFlag : '')) : null,
+      rp.commandNote ? h('p', { class: 'note-line' }, String(rp.commandNote)) : null,
+      h('div', { class: 'row' },
+        h('button', { class: 'st-btn st-btn-primary', type: 'button', id: 'replay-' + f.id, disabled: going || !safeId(f.id) || !safeId(runId), on: { click: () => replayRun(runId, f.id, until) } }, 'Replay'),
+        going ? h('span', { class: 'small muted' }, S.starting ? 'Starting the replay.' : 'A run is going on this device.') : null)));
+}
+function findingDetail(f, runId) {
+  const stack = Array.isArray(f.stack) ? f.stack : [];
+  const log = f.evidence && Array.isArray(f.evidence.log) ? f.evidence.log : [];
+  const omitted = f.evidence && f.evidence.logOmitted ? ' ' + fmt(f.evidence.logOmitted) + ' more lines were left out.' : '';
+  return h('details', { class: 'finding-detail', open: S.opened[f.id] === true, on: { toggle: event => { S.opened[f.id] = event.target.open; } } },
+    h('summary', null, 'Stack, log lines and replay'),
+    h('p', { class: 'small' }, historyLine(f.history)),
+    stack.length ? h('section', { class: 'section' }, h('h2', null, 'Stack'), h('pre', { class: 'stack' }, stack.join('\n'))) : null,
+    h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Log lines'), h('span', null, 'The app lines nearest the finding, redacted on a best effort basis.' + omitted)),
+      log.length ? h('pre', { class: 'log' }, log.join('\n')) : h('p', { class: 'muted small' }, 'No log lines were kept for this finding.')),
+    replayBox(f, runId));
+}
+function findingCard(f, runId, full) {
+  const first = f.first || {};
+  const state = f.history ? f.history.state : null;
+  const where = first.burst ? 'Test ' + String(first.test || '').replace(/^t/, '') + ' · burst ' + first.burst + (first.event != null ? ' · event about ' + first.event : '')
+    : (first.approximate ? String(first.approximate) : 'Position not known');
+  return h('article', { class: 'st-finding', id: 'finding-' + f.id },
+    h('div', { class: 'st-finding-main' },
+      h('div', { class: 'st-finding-top' }, kindTag(f.kind), stateBadge(state),
+        f.count ? h('span', { class: 'small muted' }, plural(f.count, 'time', 'times') + ' in ' + plural((f.tests || []).length, 'test', 'tests')) : null),
+      h('div', { class: 'st-finding-sig' }, said(f.signature, 'No signature')),
+      f.frame ? h('div', { class: 'st-finding-frame' }, String(f.frame)) : null,
+      h('div', { class: 'st-finding-meta' }, h('span', null, where), first.after ? h('span', null, 'After: ' + first.after) : null),
+      full ? findingDetail(f, runId) : null),
+    captureView(f, runId));
+}
+
+// -- Live: drawing ---------------------------------------------------------------------------------
+
+const deviceLabel = d => (d ? [d.model, d.api == null ? null : 'API ' + d.api, d.emulator ? 'emulator' : 'phone'].filter(Boolean).join(' · ') : '');
+const appLabel = a => (a ? [a.package, a.versionName, a.flavor ? a.flavor + ' ' + a.buildType : a.buildType].filter(Boolean).join(' · ') : '');
+const calloutBox = (kind, shape, title, ...rest) => h('div', { class: 'st-callout' + (kind ? ' st-callout-' + kind : ''), role: kind === 'danger' ? 'alert' : 'status' },
+  glyph(shape), h('span', { class: 'st-callout-title' }, title), ...rest);
+const FINISHED = { completed: 'Run completed', stopped: 'Run stopped', interrupted: 'Run interrupted', refused: 'Run refused' };
+const finishedWord = word => own(FINISHED, word, 'Run ended');
+
+function liveHead(id, word, going) {
+  const model = LV.model;
+  const status = LV.detail && LV.detail.status;
+  const results = LV.detail && LV.detail.results;
+  const total = model.total || (results && results.plan && results.plan.tests) || null;
+  const p = progressOf(model);
+  const estimate = going && p !== null && p >= 0.05 ? model.t / p : null;
+  const device = (results && results.device) || deviceFacts();
+  const app = (results && results.app) || appFacts();
+  const backend = results && results.backend ? results.backend.class : null;
+  const step = stopStep(Math.max(LV.stopLevel, (status && status.stopRequested) || 0));
+  const share = 100 / Math.max(total || 0, model.tests.length, 1);
+  const parts = [];
+  for (const t of model.tests) {
+    if (['passed', 'found', 'aborted', 'error'].includes(t.state)) parts.push([t.state, share]);
+    else if (t.state === 'running' && t.planned) parts.push(['now', share * t.bursts.filter(b => b.done).length / t.planned]);
+  }
+  return h('div', { class: 'st-runhead' },
+    h('div', null,
+      h('div', { class: 'st-runhead-title' }, (results && results.folder) || (status && status.folder) || id, stateBadge(word)),
+      h('div', { class: 'st-runhead-meta' },
+        h('span', null, model.tests.length ? 'Test ' + model.tests.length + (total ? ' of ' + total : '') : 'Starting'),
+        h('span', null, secs(model.t) + (estimate ? ' of about ' + secs(estimate) + ' (from the progress so far)' : '')),
+        device ? h('span', null, deviceLabel(device)) : null, app ? h('span', { class: 'mono' }, app.package) : null,
+        backend ? backendBadge(backend) : null)),
+    h('div', { class: 'runhead-actions' }, going && status ? h('button', { class: 'st-btn st-btn-stop', type: 'button', id: 'live-stop', disabled: LV.stopBusy || step.disabled, on: { click: stopRun } }, step.label) : null),
+    progressBar(parts));
+}
+// What the events say happened after a test ended because the app was logged out; nothing more than that is claimed.
+function loggedOutLine(model, t) {
+  const line = modelName(t) + ': that test ended because the app was logged out.';
+  if (model.tests.indexOf(t) < model.tests.length - 1) return line + ' The run went on with the next test.';
+  if (model.ended) return line + ' The run then ended as ' + labelOf(model.ended.status)[2].toLowerCase() + (model.ended.reason ? ': ' + said(model.ended.reason, '') : '') + '.';
+  return line;
+}
+function liveNotices(going) {
+  const model = LV.model;
+  const out = [];
+  if (LV.error) out.push(calloutBox('danger', 'found', 'Strata could not read the run', h('span', null, LV.error)));
+  // No event says that the device is back, so there is no countdown and no claim about what happens next: the notice
+  // shows while the last event is the test that ended because the device went away, and goes with the next event.
+  if (going && waitingForDevice(model)) {
+    out.push(calloutBox('warn', 'aborted', 'The device went away', h('span', null, 'Strata waits up to ' + WAIT_DEVICE_S + ' s for the device.')));
+  }
+  for (const t of model.tests.filter(x => /logged out/i.test(x.reason || ''))) {
+    out.push(calloutBox('warn', 'aborted', 'Logged out', h('span', null, loggedOutLine(model, t))));
+  }
+  if (model.errors.length) {
+    out.push(calloutBox('warn', 'aborted', 'Strata reported ' + plural(model.errors.length, 'problem of its own', 'problems of its own'),
+      h('ul', { class: 'small' }, model.errors.slice(-5).map(text => h('li', null, said(text, 'no detail given'))))));
+  }
+  return out;
+}
+function nowSection(results) {
+  const t = LV.model.tests.find(x => x.state === 'running');
+  if (!t) return null;
+  const done = t.bursts.filter(b => b.done);
+  const rss = done.map(b => b.rssMb).filter(v => v !== null);
+  const sent = done.reduce((sum, b) => sum + (b.events || 0), 0);
+  const applied = t.bursts.filter(b => b.stressor && b.stressor.effect === 'applied').length;
+  const noEffect = t.bursts.filter(b => b.stressor && b.stressor.effect !== 'applied').length;
+  const measured = results ? (results.tests || []).filter(x => x.metrics && x.metrics.frames && typeof x.metrics.frames.jankyPct === 'number') : [];
+  const frames = measured.length ? measured[measured.length - 1].metrics.frames.jankyPct : null;
+  return h('section', { class: 'section' },
+    h('div', { class: 'sechead' }, h('h2', null, 'Now: ' + modelName(t)), h('span', null, plural(done.length, 'burst', 'bursts') + ' of ' + (t.planned || 'an unknown number'))),
+    h('div', { class: 'st-card st-card-body' }, h('div', { class: 'st-strata' }, strataRow(modelName(t), t.bursts, t.planned, true, 'running'))),
+    h('div', { class: 'st-tiles' },
+      tile('Events sent', fmt(sent)),
+      tile('Memory now', rss.length ? fmt(rss[rss.length - 1]) : '-', 'MB RSS', rss.length ? 'peak ' + fmt(Math.max(...rss)) + ' MB' : 'read at each burst end'),
+      tile('Stressors applied', applied, '· ' + noEffect + ' no effect'),
+      tile('Frames', frames === null ? '-' : frames + '%', frames === null ? '' : 'janky', frames === null ? 'read when a test ends' : 'last finished test')));
+}
+function planSection(going) {
+  const model = LV.model;
+  const left = model.total ? model.total - model.tests.length : 0;
+  const rows = [];
+  for (const t of model.tests) rows.push(strataRow(modelName(t), t.bursts, t.planned, t.state === 'running' && going, t.state));
+  return h('section', { class: 'section' },
+    h('div', { class: 'sechead' }, h('h2', null, 'Plan'), h('span', null, model.tests.filter(t => t.state !== 'running').length + ' of ' + (model.total || model.tests.length) + ' done')),
+    h('div', { class: 'st-card st-card-body' }, h('div', { class: 'st-strata' }, rows),
+      left > 0 ? h('p', { class: 'small muted' }, plural(left, 'more test has', 'more tests have') + ' not started.') : null,
+      h('div', null, legend())));
+}
+function feedSection(results) {
+  const known = results && Array.isArray(results.findings) ? results.findings : [];
+  const items = LV.model.findings.slice().reverse().map(f => {
+    const full = known.find(k => k.id === f.id);
+    return findingCard(full || { id: f.id, kind: f.kind, signature: f.signature, frame: f.frame, first: { test: f.test, burst: f.burst }, history: null, evidence: {} }, LV.id, false);
+  });
+  return h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Findings'), h('span', null, String(items.length))),
+    h('div', { class: 'feed' }, items.length ? items : h('p', { class: 'muted small' }, 'Nothing has broken yet.')));
+}
+function drawLive() {
+  const root = $('#live');
+  const id = watched();
+  if (id !== LV.id) watch(id);
+  else if (id && !LV.polling && !LV.done) pollLive(LV.seq);
+  if (!id) {
+    fill(root, pagehead('Live'), h('div', { class: 'st-card' }, h('div', { class: 'st-empty' }, emptyArt(), h('div', { class: 'st-empty-title' }, 'No run is going'),
+      h('div', { class: 'st-empty-text' }, 'Start one from New run. Closing this page never stops a run: open it again and the run is here.'),
+      h('a', { class: 'st-btn st-btn-primary', href: '#new-run' }, 'New run'))));
+    return;
+  }
+  const status = LV.detail && LV.detail.status;
+  const results = LV.detail && LV.detail.results;
+  const word = status ? status.status : 'running';
+  const going = word === 'running';
+  const parts = [liveHead(id, word, going)];
+  if (going && status) parts.push(h('p', { class: 'note-line' }, stopStep(Math.max(LV.stopLevel, (status && status.stopRequested) || 0)).note + (LV.stopNote ? ' ' + LV.stopNote : '')));
+  if (!going) {
+    const kept = results && Array.isArray(results.findings) ? results.findings.length : LV.model.findings.length;
+    const restored = results ? results.restored : null;
+    parts.push(calloutBox(word === 'completed' ? '' : 'warn', word === 'completed' ? 'passed' : 'aborted', finishedWord(word) + ': ' + plural(kept, 'finding', 'findings'),
+      h('span', null, (status && status.reason ? status.reason + '. ' : '') + (restored === true ? 'The device was put back as it was.' : restored === false ? 'The device was not put back: the Device place shows what waits.' : 'Whether the device was put back is not known yet.')),
+      h('div', { class: 'row' }, safeId(id) ? h('a', { class: 'st-btn st-btn-primary', href: '#runs/' + encodeURIComponent(id) }, 'Open the report here') : null,
+        h('a', { class: 'st-btn', href: '#new-run' }, 'New run'))));
+  }
+  parts.push(...liveNotices(going));
+  const left = h('div', { class: 'list' }, nowSection(results), planSection(going));
+  const side = h('aside', { class: 'list' }, feedSection(results));
+  parts.push(h('div', { class: 'live-grid' }, left, side));
   fill(root, parts);
+}
+
+// -- Runs: the list, and one run as the report ---------------------------------------------------
+
+const EXIT_WORD = { 0: 'complete, all passed', 1: 'complete, with findings', 2: 'refused, nothing ran', 3: 'not complete', 4: 'device not put back' };
+const STRESSOR_NAME = Object.fromEntries(STRESSORS);
+const RV = { id: null, data: null, error: null, loading: false, open: {}, key: null };
+const runsKey = () => S.pastKey + '|' + S.running.map(x => x.runId).join();
+const reportLink = id => h('a', { class: 'st-btn st-btn-sm', href: reportPath(id, false), target: '_blank', rel: 'noopener noreferrer' }, 'Open the report in a new tab');
+const shareableLink = id => h('a', { class: 'st-btn st-btn-sm', href: reportPath(id, true), download: 'report-shareable.html', rel: 'noopener noreferrer' }, 'Download the shareable report');
+const runLink = id => (safeId(id) ? h('a', { class: 'mono', href: '#runs/' + encodeURIComponent(id) }, id) : mono(said(id, 'a run not known')));
+const plainText = x => (typeof x === 'string' ? x : (x && (x.detail || x.message || x.reason)) ? String(x.detail || x.message || x.reason) : JSON.stringify(x));
+
+function testSummary(tests) {
+  const counts = counted(tests, 'state');
+  const out = [];
+  for (const state of ['passed', 'found', 'aborted', 'error', 'notrun']) if (counts[state]) out.push(labelOf(state)[2].toLowerCase() + ' ' + counts[state]);
+  return out.length ? out.join(' · ') : 'none ran';
+}
+function runRow(r) {
+  const going = r.status === 'running';
+  const link = safeId(r.runId) ? (going ? '#live/' : '#runs/') + encodeURIComponent(r.runId) : null;
+  const tests = r.tests && typeof r.tests === 'object' ? Object.entries(r.tests).map(([state, n]) => ({ state, n })) : [];
+  const summary = tests.length ? tests.map(x => labelOf(x.state)[2].toLowerCase() + ' ' + x.n).join(' · ') : (going ? 'in progress' : 'none ran');
+  return h('tr', null,
+    h('td', { 'data-l': 'Run' }, link ? h('a', { class: 'mono', href: link }, said(r.folder || r.runId, 'run not known')) : mono(said(r.folder || r.runId, 'run not known'))),
+    h('td', { 'data-l': 'Status' }, stateBadge(r.status)),
+    h('td', { class: 'small', 'data-l': 'Device' }, r.device == null ? '' : String(r.device)),
+    h('td', { class: 'mono small', 'data-l': 'App' }, r.app == null ? '' : String(r.app)),
+    h('td', { 'data-l': 'Backend' }, r.backend ? backendBadge(r.backend) : null),
+    h('td', { class: 'small', 'data-l': 'Tests' }, summary),
+    h('td', { class: 'st-n', 'data-l': 'Findings' }, r.findings == null ? '-' : fmt(r.findings)),
+    h('td', { 'data-l': 'Device after' }, r.restored === false ? h('span', { class: 'flag' }, glyph('aborted'), 'Not restored') : h('span', { class: 'small muted' }, r.restored === true ? 'Restored' : (going ? 'In use' : 'Not known'))));
+}
+function drawRunList() {
+  const going = S.running.map(r => ({ runId: r.runId, folder: r.folder, status: 'running', tests: r.tests, findings: Object.values(r.findings || {}).reduce((a, b) => a + b, 0), restored: null }));
+  const rows = going.concat(S.past);
+  const body = !S.pastLoaded ? h('p', { class: 'loading' }, 'Reading the runs folder')
+    : !rows.length ? h('div', { class: 'st-card' }, h('div', { class: 'st-empty' }, emptyArt(), h('div', { class: 'st-empty-title' }, 'No runs yet'),
+      h('div', { class: 'st-empty-text' }, 'A run you start appears here, with its report.'), h('a', { class: 'st-btn st-btn-primary', href: '#new-run' }, 'New run')))
+      : h('div', { class: 'st-card scroll' }, h('table', { class: 'st-table runs stack' },
+        h('thead', null, h('tr', null, ['Run', 'Status', 'Device', 'App', 'Backend', 'Tests'].map(t => h('th', null, t)), h('th', { class: 'st-n' }, 'Findings'), h('th', null, 'Device after'))),
+        h('tbody', null, rows.map(runRow))));
+  fill($('#runs'), h('div', { class: 'pagehead' }, h('h1', null, 'Runs'), h('p', null, plural(rows.length, 'run', 'runs') + ' in the runs folder')), S.runsNote ? h('p', { class: 'note-line' }, S.runsNote) : null, body);
+}
+
+async function loadRun(id) {
+  if (RV.id !== id) { RV.data = null; RV.open = {}; }
+  RV.id = id;
+  RV.key = runsKey();  // one read for each change of the runs list: a run that stays `running` is not read again and again
+  RV.loading = true;
+  RV.error = null;
+  const r = await api(runPath(id));
+  if (RV.id !== id) return;
+  RV.loading = false;
+  if (r.ok && r.data && r.data.status) RV.data = r.data; else RV.error = errorText(r);
+  if (place() === 'runs' && hashParts()[1] === id) drawPlace();
+}
+function runCallouts(id, status, results) {
+  const r = results || {};
+  const out = [];
+  if (status.status === 'running') out.push(calloutBox('', 'running', 'This run is still going', h('span', null, 'The page below shows what is saved so far.'), h('a', { class: 'st-btn st-btn-sm', href: '#live/' + encodeURIComponent(id) }, 'Watch it live')));
+  if (status.status === 'refused') out.push(calloutBox('danger', 'found', 'Run refused: nothing ran', h('span', null, status.reason || r.reason || 'Strata gave no reason.')));
+  if (status.status === 'interrupted') out.push(calloutBox('danger', 'found', 'Run interrupted', h('span', null, (status.reason || r.reason || 'The run stopped before it ended') + '. The results of the tests that ran are saved.')));
+  if (r.restored === false) out.push(calloutBox('warn', 'aborted', 'Device not restored', h('span', null, 'Strata could not put the device back. The changes wait in the journal; the Device place shows them.'), cmd('strata restore')));
+  if (r.backend && r.backend.class && r.backend.class !== 'test' && status.status !== 'refused') {
+    out.push(calloutBox('', 'aborted', own(BACKEND_WORD, r.backend.class, BACKEND_WORD.unknown) + ': no taps were sent', h('span', null, 'Only recipes without taps ran on this backend.')));
+  }
+  return out;
+}
+function runHead(id, status, results) {
+  const r = results || {};
+  const start = Date.parse(r.startedAt);
+  const end = Date.parse(r.endedAt);
+  const code = r.exitCode == null ? status.exitCode : r.exitCode;
+  const exit = code == null ? null : 'Exit ' + code + ': ' + own(EXIT_WORD, String(code), 'see the report');
+  return h('div', { class: 'st-runhead' },
+    h('div', null, h('div', { class: 'st-runhead-title' }, r.folder || status.folder || id, stateBadge(status.status)),
+      h('div', { class: 'st-runhead-meta' }, Number.isFinite(start) && Number.isFinite(end) ? h('span', null, secs((end - start) / 1000)) : null,
+        r.device ? h('span', null, deviceLabel(r.device)) : null, r.app ? h('span', { class: 'mono' }, appLabel(r.app)) : null,
+        r.backend && r.backend.class ? backendBadge(r.backend.class) : null, exit ? h('span', null, exit) : null)),
+    h('div', { class: 'runhead-actions' }, results ? [reportLink(id), shareableLink(id)] : null));
+}
+function summaryTiles(r) {
+  const tests = r.tests || [];
+  const counts = counted(tests, 'state');
+  const unconfirmed = tests.filter(t => t.screen && t.screen.confirmed === 'unconfirmed').length;
+  const kinds = counted(r.findings || [], 'kind');
+  const kindText = Object.keys(kinds).sort((a, b) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b)).map(k => k + ' ' + kinds[k]).join(' · ');
+  const all = [tile('Findings', (r.findings || []).length, '', kindText || 'none')];
+  for (const state of ['passed', 'found', 'aborted', 'error', 'notrun']) all.push(tile(labelOf(state)[2], counts[state] || 0));
+  all.push(tile('Not confirmed', unconfirmed, '', 'screens opened, not proven'));
+  return h('div', { class: 'counts' }, all);
+}
+function findingGroups(id, r) {
+  const list = Array.isArray(r.findings) ? r.findings : [];
+  if (!list.length) return h('section', { class: 'section' }, h('h2', null, 'Findings'), h('p', { class: 'muted' }, 'Nothing broke in this run.'));
+  const order = f => { const at = HISTORY_ORDER.indexOf(f.history && f.history.state); return at < 0 ? HISTORY_ORDER.length : at; };
+  const kinds = [...new Set(list.map(f => f.kind))].sort((a, b) => (KIND_ORDER.indexOf(a) + 1 || 99) - (KIND_ORDER.indexOf(b) + 1 || 99));
+  const groups = kinds.map(kind => h('div', { class: 'list' }, h('h3', { class: 'small' }, said(kind, 'kind not known') + ' · ' + list.filter(f => f.kind === kind).length),
+    list.filter(f => f.kind === kind).sort((a, b) => order(a) - order(b)).map(f => findingCard(f, id, true))));
+  return h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Findings'), h('span', null, 'New first')), h('div', { class: 'list' }, groups));
+}
+function burstLine(b) {
+  const bits = ['#' + b.n + ' ' + fmt(b.events) + ' events'];
+  if (b.stressor) bits.push(b.stressor.label + (b.stressor.effect === 'applied' ? '' : ' (' + b.stressor.effect + ')'));
+  if (b.findings && b.findings.length) bits.push('finding ' + b.findings.join(', '));
+  if (b.recovery) bits.push('recovery');
+  if (b.escaped && b.escaped.length) bits.push('input escaped');
+  if (b.rssMb) bits.push(b.rssMb + ' MB');
+  return h('span', null, bits.join(' · '));
+}
+function testDetail(t) {
+  const m = t.metrics;
+  const bursts = Array.isArray(t.bursts) ? t.bursts : [];
+  const name = (t.screen ? t.screen.id : t.id) + ' · ' + (t.recipe ? t.recipe.name : '');
+  return h('tr', { class: 'detailrow' }, h('td', { colspan: 10 },
+    t.reason ? h('p', null, h('b', null, String(t.reason))) : null,
+    bursts.length ? [h('div', { class: 'st-strata' }, strataRow(name, bursts, bursts.length, false, t.state)), h('div', { class: 'bursts-detail' }, bursts.map(burstLine))]
+      : h('p', { class: 'muted small' }, 'No bursts ran.'),
+    (t.recoveries || []).map(x => h('p', { class: 'small' }, 'Recovery after burst ' + x.burst + ': ' + plainText(x.detail))),
+    m && m.frames ? h('p', { class: 'small muted' }, 'Frames p50/p90/p95/p99: ' + [m.frames.p50Ms, m.frames.p90Ms, m.frames.p95Ms, m.frames.p99Ms].map(fmt).join(' / ') + ' ms · Launches: ' + ((m.launchMs || []).join(', ') || '-') + ' ms') : null,
+    t.notes ? h('p', { class: 'small muted' }, (Array.isArray(t.notes) ? t.notes : [t.notes]).map(plainText).join(' ')) : null));
+}
+function testsTable(tests) {
+  const rows = [];
+  for (const t of tests) {
+    const m = t.metrics;
+    const open = RV.open[t.id] === true;
+    const toggle = h('button', { class: 'st-btn st-btn-quiet st-btn-sm', type: 'button', id: 'row-' + t.id, 'aria-expanded': open ? 'true' : 'false',
+      on: { click: () => { RV.open[t.id] = !open; keepFocus(drawPlace); } } }, open ? 'Close' : 'Open');
+    rows.push(h('tr', null,
+      h('td', { 'data-l': 'Screen' }, mono(t.screen ? t.screen.id : t.id), t.screen && t.screen.confirmed === 'unconfirmed' ? h('span', { class: 'st-unconfirmed' }, 'not confirmed') : null),
+      h('td', { class: 'mono', 'data-l': 'Recipe' }, t.recipe ? t.recipe.name : ''), h('td', { class: 'mono', 'data-l': 'Seed' }, t.seed == null ? '' : String(t.seed)),
+      h('td', { 'data-l': 'Status' }, stateBadge(t.state)), h('td', { class: 'st-n', 'data-l': 'Events' }, fmt(t.events && t.events.sent)),
+      h('td', { class: 'st-n', 'data-l': 'Janky' }, m && m.frames && m.frames.jankyPct != null ? m.frames.jankyPct + '%' : '-', m && (m.noise || []).length ? h('span', { class: 'flag', title: 'Noise during the test: ' + m.noise.join(', ') }, ' ≈') : null),
+      h('td', { class: 'st-n', 'data-l': 'CPU s' }, m && m.cpu && m.cpu.seconds != null ? (m.cpu.atLeast ? 'at least ' : '') + m.cpu.seconds : '-'),
+      h('td', { class: 'st-n', 'data-l': 'Mem peak' }, m && m.memory && m.memory.rssPeakMb != null ? m.memory.rssPeakMb + ' MB' : '-'),
+      h('td', { class: 'st-n', 'data-l': 'HTTP req / err' }, m && m.http && m.http.requests != null ? m.http.requests + ' / ' + fmt(m.http.errors) : '-'),
+      h('td', { 'data-l': 'Details' }, toggle)));
+    if (open) rows.push(testDetail(t));
+  }
+  const heads = ['Screen', 'Recipe', 'Seed', 'Status'].map(x => h('th', null, x)).concat(['Events', 'Janky', 'CPU s', 'Mem peak', 'HTTP req / err'].map(x => h('th', { class: 'st-n' }, x)), [h('th', null, 'Details')]);
+  return h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Tests'), h('span', null, 'Open a row for its bursts')),
+    h('div', { class: 'st-card scroll' }, h('table', { class: 'st-table stack' }, h('thead', null, h('tr', null, heads)), h('tbody', null, rows))));
+}
+function runNotes(r) {
+  const notes = [];
+  for (const s of r.skipped || []) notes.push('Skipped ' + own(STRESSOR_NAME, s.stressor, String(s.stressor)) + ': ' + plainText(s.reason));
+  for (const n of r.notes || []) notes.push(plainText(n));
+  for (const e of r.stratErrors || []) notes.push('Strata problem: ' + plainText(e));
+  if (!notes.length) return null;
+  return h('section', { class: 'section' }, h('h2', null, 'Notes'), h('ul', { class: 'notes' }, notes.map(text => h('li', null, text))));
+}
+function drawRunView(id) {
+  const root = $('#runs');
+  const crumb = h('p', { class: 'small' }, h('a', { href: '#runs' }, 'Runs'), ' / ', mono(id));
+  if (!safeId(id)) { fill(root, crumb, pagehead('Run not found')); return; }
+  const moved = RV.key !== runsKey();
+  const stale = moved && ((RV.data && RV.data.status.status === 'running' && !S.running.some(x => x.runId === RV.data.status.runId)) || !!RV.error);
+  if (!RV.loading && (RV.id !== id || stale)) loadRun(id);
+  if (RV.id !== id || (!RV.data && !RV.error)) { fill(root, crumb, h('p', { class: 'loading' }, 'Reading the run')); return; }
+  if (RV.error) { fill(root, crumb, calloutBox('danger', 'found', 'The run could not be read', h('span', null, RV.error))); return; }
+  const { status, results } = RV.data;
+  const parts = [crumb, runHead(id, status, results)];
+  const callouts = runCallouts(id, status, results);
+  if (callouts.length) parts.push(h('div', { class: 'list' }, callouts));
+  if (!results) {
+    parts.push(h('p', { class: 'muted' }, 'This run has no results file yet.'));
+  } else {
+    if ((results.tests || []).length) parts.push(summaryTiles(results));
+    parts.push(findingGroups(id, results));
+    if ((results.tests || []).length) {
+      parts.push(h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Layers'), h('span', null, 'One layer for each test, one band for each burst')),
+        h('div', { class: 'st-card st-card-body' }, h('div', { class: 'st-strata' }, results.tests.map(t => strataRow((t.screen ? t.screen.id : t.id) + ' · ' + (t.recipe ? t.recipe.name : ''),
+          t.bursts || [], (t.bursts || []).length, false, t.state))), h('div', null, legend()))));
+      parts.push(testsTable(results.tests));
+    }
+    parts.push(runNotes(results));
+    parts.push(h('section', { class: 'section' }, h('h2', null, 'Share and ask'),
+      h('p', { class: 'small muted' }, 'The shareable report leaves out captures and raw log lines. Text is redacted on a best effort basis: read it before you pass it on.'),
+      h('div', { class: 'row' }, reportLink(id), shareableLink(id)),
+      h('p', { class: 'small' }, 'The same findings for an agent or a script:'), cmd('strata findings ' + quote(id) + ' --json')));
+  }
+  fill(root, parts);
+}
+function drawRuns() {
+  const named = hashParts()[1];
+  if (named !== undefined && named !== '') drawRunView(named); else drawRunList();
+}
+
+// -- Replay: the same dialog as a first run on a phone ---------------------------------------------
+
+async function replayRun(run, target, untilFirst) {
+  if (S.starting) return;
+  const body = { run, target, untilFirst: untilFirst === true };
+  S.starting = true;
+  keepFocus(drawPlace);  // Replay is off while the request is on its way
+  const r = await api('api/replay', body);
+  S.starting = false;
+  keepFocus(drawPlace);
+  if (r.status === 409 && r.data && Array.isArray(r.data.consentNeeded)) {
+    S.asked = Object.assign({}, body);
+    openConsent(r.data.consentNeeded);
+    return;
+  }
+  if (!r.ok) {
+    toast(errorText(r));
+    return;
+  }
+  S.asked = null;
+  S.lastRun = r.data.runId;
+  toast('Replay ' + r.data.runId + ' started');
+  await refreshRuns();
+  location.hash = '#live';
+  drawPlace();
+}
+
+// -- Findings: every problem across runs, and the trends -------------------------------------------
+
+// The order and the grouping of `history._update_trends`: runs by run key, only tests that covered the screen, one series for each
+// screen, device, build type and recipe digest (never the recipe name), and the same run keeps one point.
+const COVERING_STATES = ['passed', 'found'];
+const RUN_KEY = /^run-([0-9]{8})-([0-9]{6})(?:-([0-9]+))?$/;
+function runKey(id) {
+  const found = typeof id === 'string' ? RUN_KEY.exec(id) : null;
+  return found ? [found[1], found[2], Number(found[3] || 1)] : ['', '', 0];
+}
+function compareRuns(a, b) {
+  const x = runKey(a), y = runKey(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (x[i] < y[i]) return -1;
+    if (x[i] > y[i]) return 1;
+  }
+  return String(a).localeCompare(String(b));
+}
+const finite = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+function trendsOf(list) {
+  const groups = new Map();
+  for (const r of list.filter(x => x && Array.isArray(x.tests)).sort((a, b) => compareRuns(a.runId, b.runId))) {
+    const device = said(r.device && r.device.model, 'unknown model');
+    const build = r.app && r.app.buildType ? r.app.buildType : null;
+    for (const t of r.tests) {
+      if (!t || !COVERING_STATES.includes(t.state) || !t.screen || t.screen.id == null) continue;
+      const m = t.metrics || {};
+      const point = { runId: r.runId, jankyPct: finite(m.frames && m.frames.jankyPct), cpuPer1k: finite(m.cpu && m.cpu.per1kEvents), rssPeakMb: finite(m.memory && m.memory.rssPeakMb) };
+      if (point.jankyPct === null && point.cpuPer1k === null && point.rssPeakMb === null) continue;
+      const digest = t.recipe && t.recipe.digest != null ? t.recipe.digest : null;
+      const key = JSON.stringify([t.screen.id, device, build, digest]);
+      if (!groups.has(key)) groups.set(key, { screen: t.screen.id, recipe: t.recipe ? t.recipe.name : null, digest, device, build, points: [] });
+      const group = groups.get(key);
+      group.points = group.points.filter(p => p.runId !== r.runId).concat([point]);
+    }
+  }
+  return [...groups.values()].filter(g => g.points.length >= 2);
+}
+async function loadFindings() {
+  const key = S.pastKey;
+  S.findingsKey = key;
+  S.findingsBusy = true;
+  const r = await api('api/findings');
+  S.findingsBusy = false;
+  if (r.ok && r.data && Array.isArray(r.data.findings)) { S.findings = r.data.findings; S.findingsError = null; } else S.findingsError = errorText(r);
+  const ids = S.past.filter(x => ['completed', 'stopped'].includes(x.status) && safeId(x.runId)).map(x => x.runId).sort(compareRuns).slice(-8);
+  const read = await Promise.all(ids.map(id => api(runPath(id))));
+  S.trends = trendsOf(read.filter(x => x.ok && x.data && x.data.results).map(x => x.data.results));
+  if (place() === 'findings') drawPlace();
+}
+function trendLine(label, unit, values) {
+  const shown = values.filter(v => v !== null).map(v => Math.round(v * 10) / 10);
+  if (!shown.length) return null;
+  const before = shown.slice(0, -1);
+  return label + ' ' + shown[shown.length - 1] + unit + (before.length ? ' · before ' + Math.min(...before) + ' to ' + Math.max(...before) + unit : '');
+}
+function trendCard(g) {
+  const jank = g.points.map(p => p.jankyPct).filter(v => v !== null);
+  const top = Math.max(...jank, 1);
+  const bars = jank.length >= 2 ? h('span', { class: 'trend-bars', 'aria-hidden': 'true' }, jank.map(v => { const bar = h('i'); bar.style.height = Math.max(2, Math.round(v / top * 28)) + 'px'; return bar; })) : null;
+  const lines = [trendLine('janky', '%', g.points.map(p => p.jankyPct)), trendLine('CPU per 1000 events', ' s', g.points.map(p => p.cpuPer1k)),
+    trendLine('memory peak', ' MB', g.points.map(p => p.rssPeakMb))].filter(Boolean);
+  return h('div', { class: 'st-card st-card-body' }, h('h3', { class: 'mono' }, said(g.screen, 'screen not known') + ' · ' + said(g.recipe, 'recipe not known')),
+    h('p', { class: 'small muted' }, [g.device, g.build].filter(Boolean).join(' · ')),
+    h('span', { class: 'st-spark' }, bars), lines.map(text => h('p', { class: 'small' }, text)));
+}
+function quietRuns(row) {
+  const shown = (row.quiet || []).slice(0, 5);
+  if (!shown.length) return null;
+  return h('p', { class: 'small muted' }, 'Covered since by: ', shown.map((q, i) => [i ? ', ' : '', runLink(q.runId), [q.device, q.build].filter(Boolean).length ? ' (' + [q.device, q.build].filter(Boolean).join(', ') + ')' : '']));
+}
+function findingRow(row) {
+  return h('article', { class: 'st-finding' }, h('div', { class: 'st-finding-main' },
+    h('div', { class: 'st-finding-top' }, kindTag(row.kind), stateBadge(row.state), h('span', { class: 'small muted' }, 'Seen in ' + plural(row.seenCount || 0, 'run', 'runs'))),
+    h('div', { class: 'st-finding-sig' }, said(row.signature, 'No signature')),
+    h('div', { class: 'st-finding-meta' }, row.screen ? h('span', null, 'Screen: ' + row.screen) : null, h('span', null, 'First in ', runLink(row.firstRun)), h('span', null, 'Last in ', runLink(row.lastRun))),
+    h('p', { class: 'small muted' }, historyLine({ state: row.state, seenCount: row.seenCount, firstRun: row.firstRun, quietRuns: row.quietRuns, since: row.since })),
+    quietRuns(row)));
+}
+function drawFindings() {
+  if (!S.findingsBusy && S.findingsKey !== S.pastKey && S.pastLoaded) loadFindings();
+  const list = S.findings || [];
+  const filter = S.findingFilter;
+  const shown = list.filter(x => filter === 'all' || x.state === filter);
+  const chip = (key, label) => h('button', { class: 'chipbtn', type: 'button', id: 'chip-' + key, 'aria-pressed': filter === key ? 'true' : 'false',
+    on: { click: () => { S.findingFilter = key; keepFocus(drawFindings); } } }, label + ' (' + (key === 'all' ? list.length : list.filter(x => x.state === key).length) + ')');
+  const parts = [h('div', { class: 'pagehead' }, h('h1', null, 'Findings'), h('p', null, 'Every different problem across runs, with how it stands now'))];
+  if (S.findingsError) parts.push(calloutBox('danger', 'found', 'The findings could not be read', h('span', null, S.findingsError)));
+  if (!S.findings && !S.findingsError) {
+    parts.push(h('p', { class: 'loading' }, 'Reading the findings'));
+  } else {
+    parts.push(h('div', { class: 'chips' }, [['all', 'All']].concat(HISTORY_ORDER.map(k => [k, labelOf(k)[2]])).map(([k, label]) => chip(k, label))));
+    parts.push(shown.length ? h('div', { class: 'list' }, shown.map(findingRow))
+      : h('div', { class: 'st-card' }, h('div', { class: 'st-empty' }, h('div', { class: 'st-empty-title' }, 'No findings here'),
+        h('div', { class: 'st-empty-text' }, 'A finding appears after a run saw a crash, a freeze or another problem.'))));
+    const trends = S.trends || [];
+    parts.push(h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Trends'), h('span', null, 'Same device and build type only')),
+      trends.length ? h('div', { class: 'grid2' }, trends.map(trendCard)) : h('p', { class: 'muted small' }, 'A trend needs two finished runs of the same screen and recipe on the same device and build type.')));
+  }
+  fill($('#findings'), parts);
 }
 
 const VIEWS = {
   'device': drawDevice,
   'new-run': drawNewRun,
-  'live': () => coming('Live', 'live'),
-  'runs': () => coming('Runs', 'runs'),
-  'findings': () => coming('Findings', 'findings'),
+  'live': drawLive,
+  'runs': drawRuns,
+  'findings': drawFindings,
 };
 const place = () => {
-  const name = location.hash.replace('#', '');
+  const name = hashParts()[0];
   return PLACES.includes(name) ? name : 'device';
 };
 function drawPlace() {
