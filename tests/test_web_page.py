@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import strata
-from strata import cli
+from strata import cli, plan, recipes
 
 WEB = Path(strata.__file__).resolve().parent / "web"
 FILES = ("index.html", "app.js", "app.css")
@@ -154,23 +154,24 @@ class PlacesTest(unittest.TestCase):
         self.assertNotRegex(script, r"consent\s*:\s*true")
         start = re.search(r"async function startRun\(([^)]*)\) \{(.*?)\n\}", script, re.S)
         self.assertTrue(start)
-        self.assertEqual(start.group(1).strip(), "consented")
+        self.assertEqual(start.group(1).strip(), "consented, asked")
         self.assertRegex(start.group(2), r"if \(consented\) body\.consent = true;")
         # the repeat is the exact body the 409 answered, never rebuilt from the form as it is now
-        self.assertIn("const body = Object.assign({}, consented ? S.asked : requestBody());", start.group(2))
-        self.assertIn("if (consented && !S.asked) return;", start.group(2))
+        self.assertIn("const body = Object.assign({}, consented ? asked : requestBody());", start.group(2))
+        self.assertIn("if (consented && !asked) return;", start.group(2))
         self.assertEqual(len(re.findall(r"S\.asked = Object\.assign\(\{\}, body\);", start.group(2))), 1)
         self.assertLess(start.group(2).index("S.asked = Object.assign"), start.group(2).index("openConsent("))
         self.assertEqual(len(re.findall(r"requestBody\(\)", start.group(2))), 1)
         self.assertRegex(start.group(2), r"consentNeeded")  # a 409 opens the dialog, never a retry
         confirm = re.search(r"function confirmConsent\(\) \{(.*?)\n\}", script, re.S)
         self.assertTrue(confirm)
-        self.assertEqual(len(re.findall(r"startRun\(true\)", script)), 1)  # only the dialog's own button
-        self.assertIn("startRun(true)", confirm.group(1))
+        self.assertEqual(len(re.findall(r"startRun\(true,", script)), 1)  # only the dialog's own button
+        self.assertEqual(len(re.findall(r"startRun\(true\b", script)), 1)
+        steps = confirm.group(1)  # the body is copied before the dialog closes: no dependence on when `close` fires
+        self.assertLess(steps.index("const body = S.asked;"), steps.index(".close();"))
+        self.assertLess(steps.index(".close();"), steps.index("startRun(true, body);"))
         opened = re.search(r"function openConsent\(keys\) \{(.*?)\n\}", script, re.S).group(1)
-        for named in ("d.model", "d.serial"):  # the person sees which phone they agree for
-            self.assertIn(named, opened)
-        self.assertIn("const d = deviceFacts();", opened)
+        self.assertIn("phoneName(deviceFacts())", opened)  # the person sees which phone they agree for
         # Escape closes the dialog too: the kept body goes with it, whichever way it closes (set once, at the start)
         self.assertEqual(script.count("$('#consent').addEventListener('close', () => { S.asked = null; });"), 1)
         self.assertRegex(script, r"startRun\(false\)")  # the Start button asks without it
@@ -188,7 +189,7 @@ class PlansAndStateTest(unittest.TestCase):
 
     def test_the_acknowledgement_does_not_outlive_a_run_or_a_backend_class(self):  # FR-S3
         script = read("app.js")
-        start = re.search(r"async function startRun\(consented\) \{(.*?)\n\}", script, re.S).group(1)
+        start = re.search(r"async function startRun\(consented, asked\) \{(.*?)\n\}", script, re.S).group(1)
         done = start[start.index("S.lastRun = r.data.runId;"):]
         self.assertIn("S.sel.ack = false;", done)  # the next run needs its own tick
         refresh = re.search(r"async function refreshDevice\(launch\) \{(.*?)\n\}", script, re.S).group(1)
@@ -226,26 +227,35 @@ class PlansAndStateTest(unittest.TestCase):
         pending = re.search(r"function pendingSection\(\) \{(.*?)\n\}", script, re.S).group(1)
         self.assertIn("S.running.length ? 'While a run is going' : 'From a run that ended without restoring'", pending)
 
-    def test_a_number_that_is_not_whole_is_said_and_stops_start(self):  # FR-U2
+    def test_a_number_that_is_not_in_range_is_said_and_stops_start(self):  # FR-U2
         script = read("app.js")
-        self.assertIn("Use a whole number above 0.", script)
-        self.assertIn("Use a whole number.", script)
+        for hint in ("'Use a whole number from 1 to ' + MAX_EVENTS + '.'", "'Use a whole number from 0 to ' + MAX_SEED + '.'",
+                     "'Use a number above 0, at most ' + MAX_MINUTES + '.'"):
+            self.assertIn(hint, script)  # said with the bound the plan and the recipes use
         reasons = re.search(r"function startReasons\(\) \{(.*?)\n\}", script, re.S).group(1)
-        self.assertIn("\n  if (badNumbers()) why.push('Events and the time limit need whole numbers above 0, the seed a whole number.');", "\n" + reasons)
-        self.assertEqual(snippet(script, "badNumbers"),
-                         "function badNumbers() {\n  return !eventsOk(S.sel.events) || !seedOk(S.sel.seed) || !eventsOk(S.sel.limit);\n}")
-        self.assertIn("    const ok = key === 'seed' ? seedOk : eventsOk;\n    const bad = !ok(S.sel[key]);\n", script)
-        self.assertEqual(len(re.findall(r"\[0-9\]", script)), 1)  # one rule for a whole number
+        self.assertIn("\n  if (badNumbers()) why.push('Events, seed and time limit need numbers in range: see the hints under them.');", "\n" + reasons)
+        self.assertEqual(snippet(script, "badNumbers"), "function badNumbers() {\n  return !eventsOk(S.sel.events) || !seedOk(S.sel.seed) || !limitOk(S.sel.limit);\n}")
+        self.assertIn("    const ok = key === 'seed' ? seedOk : key === 'limit' ? limitOk : eventsOk;\n    const bad = !ok(S.sel[key]);\n", script)
+        # the bounds are the plan's and the recipes' own
+        self.assertIn("const MAX_SEED = %d;" % (2 ** 53 - 1), script)
+        self.assertIn("const MAX_EVENTS = %d;" % recipes.MAX_EVENTS, script)
+        self.assertIn("const MAX_MINUTES = %d;" % recipes.MAX_MINUTES, script)
+        self.assertEqual(plan.MAX_SEED, 2 ** 53 - 1)
         self.assertNotIn("1e9", script)
-        self.assertNotIn("isNumberText", script)
+        for name in ("wholeNumber", "minutesValue", "eventsValue", "seedValue"):  # the command and the request read the number
+            self.assertIn(name, script)
+        self.assertNotIn("Number(S.sel.limit)", script)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
-    def test_one_rule_for_whole_numbers_and_a_loaded_plan_fills_only_what_it_has(self):  # FR-U6, FR-U2
-        names = ["wholeNumber", "eventsOk", "seedOk", "planFields"]
-        rules = in_node(names, "[wholeNumber('000000001'), wholeNumber('0000000001'), eventsOk('0'), eventsOk(''), eventsOk('000000001'), "
-                               "eventsOk('0000000001'), seedOk('0'), seedOk('1.5'), seedOk('1234567890'), eventsOk('12a')]")
-        # one rule: up to nine digits; the same text is taken or refused by the field, the command and the request
-        self.assertEqual(rules, [1, None, False, True, True, False, True, False, False, False])
+    def test_one_rule_for_numbers_and_a_loaded_plan_fills_only_what_it_has(self):  # FR-U6, FR-U2
+        names = ["MAX_SEED", "MAX_EVENTS", "MAX_MINUTES", "wholeNumber", "eventsValue", "seedValue", "minutesValue", "eventsOk", "seedOk",
+                 "limitOk", "planFields"]
+        rules = in_node(names, "[eventsValue('0000000001'), eventsValue('0'), eventsValue('1000000'), eventsValue('1000001'), eventsOk(''), "
+                               "seedValue('0'), seedValue('1834567123'), seedValue('9007199254740991'), seedValue('9007199254740992'), "
+                               "seedValue('12345678901234567'), seedValue('1.5'), seedValue('-1'), "
+                               "minutesValue('2.5'), minutesValue('0'), minutesValue('10080'), minutesValue('10081'), minutesValue('.5'), minutesValue('1.2.3'), limitOk('')]")
+        self.assertEqual(rules, [1, None, 1000000, None, True, 0, 1834567123, 9007199254740991, None, None, None, None,
+                                 2.5, None, 10080, None, 0.5, None, True])
         bare = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'taps'}, {screen: 'B', recipe: 'taps'}]}, null)")
         self.assertEqual((bare["events"], bare["seed"], bare["limit"], bare["differ"]), ("", "", "", False))
         shared = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'x', events: 100, seed: 7}, {screen: 'B', recipe: 'x', events: 100, seed: 7}]}, 20)")
@@ -254,8 +264,35 @@ class PlansAndStateTest(unittest.TestCase):
         self.assertEqual((mixed["events"], mixed["seed"], mixed["differ"]), ("", "", True))
         planned = in_node(names, "planFields({seed: 42, tests: [{screen: 'A', recipe: 'x'}]}, null)")
         self.assertEqual(planned["seed"], "42")
-        wide = in_node(names, "planFields({seed: 4503599627370495, tests: [{screen: 'A', recipe: 'x', seed: -3, events: 0}]}, null)")
-        self.assertEqual((wide["seed"], wide["events"]), ("", ""))  # not a number the field takes: drawn again
+        # a plan-level seed is for tests that have none; tests that all carry their own seed keep theirs
+        own = in_node(names, "planFields({seed: 5, tests: [{screen: 'A', recipe: 'x', seed: 1}, {screen: 'B', recipe: 'x', seed: 2}]}, null)")
+        self.assertEqual((own["seed"], own["differ"]), ("", True))
+        half = in_node(names, "planFields({seed: 5, tests: [{screen: 'A', recipe: 'x', seed: 1}, {screen: 'B', recipe: 'x'}]}, null)")
+        self.assertEqual(half["seed"], "5")
+        drawn = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'x', seed: 1834567123, events: 1000000}]}, 2.5)")
+        self.assertEqual((drawn["seed"], drawn["events"], drawn["limit"]), ("1834567123", "1000000", "2.5"))
+        top = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'x', seed: 9007199254740991, events: 0}]}, 10081)")
+        self.assertEqual((top["seed"], top["events"], top["limit"]), ("9007199254740991", "", ""))
+        past = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'x', seed: 9007199254740992, events: 1000001}]}, 0)")
+        self.assertEqual((past["seed"], past["events"], past["limit"]), ("", "", ""))
+        negative = in_node(names, "planFields({tests: [{screen: 'A', recipe: 'x', seed: -3, events: 1.5}]}, null)")
+        self.assertEqual((negative["seed"], negative["events"]), ("", ""))
+        minutes = in_node(names, "[planFields({tests: [{screen: 'A', recipe: 'x'}]}, null).perTestMinutes, "
+                                 "planFields({tests: [{screen: 'A', recipe: 'x', maxMinutes: 3}]}, null).perTestMinutes]")
+        self.assertEqual(minutes, [False, True])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_phone_is_named_even_when_the_device_has_no_model(self):  # FR-S14
+        names = ["phoneName"]
+        got = in_node(names, "[phoneName({model: 'Pixel 7', serial: 'R58M'}), phoneName({model: null, serial: 'R58M'}), "
+                             "phoneName({model: '', serial: ''}), phoneName({model: 'Pixel 7'}), phoneName(null)]")
+        self.assertEqual(got, ["Pixel 7 (R58M)", "(R58M)", "the connected phone", "Pixel 7", "the connected phone"])
+
+    def test_a_loaded_plan_names_a_time_limit_on_single_tests(self):  # FR-U6
+        script = read("app.js")
+        load = re.search(r"async function loadPlan\(\) \{(.*?)\n\}", script, re.S).group(1)
+        self.assertIn("fields.perTestMinutes", load)
+        self.assertIn("time limits on single tests", load)
 
 
 class HelperTest(unittest.TestCase):

@@ -338,16 +338,28 @@ function defaultRecipes() {
 function chosenRecipes() {
   return (S.sel.recipes || defaultRecipes()).map(recipeBy).filter(r => r && !refused(r)).map(r => r.name);
 }
-const wholeNumber = text => (/^[0-9]{1,9}$/.test(text) ? Number(text) : null);
-const eventsOk = text => text === '' || wholeNumber(text) > 0;
-const seedOk = text => text === '' || wholeNumber(text) !== null;
+const MAX_SEED = 9007199254740991;
+const MAX_EVENTS = 1000000;
+const MAX_MINUTES = 10080;
+// One rule for each number the form takes; the same text is read the same way by the field, the command and the request.
+const wholeNumber = (text, low, high) => (/^[0-9]{1,16}$/.test(text) && Number(text) >= low && Number(text) <= high ? Number(text) : null);
+const eventsValue = text => wholeNumber(text, 1, MAX_EVENTS);
+const seedValue = text => wholeNumber(text, 0, MAX_SEED);
+const minutesValue = text => (/^([0-9]+\.?[0-9]*|\.[0-9]+)$/.test(text) && Number(text) > 0 && Number(text) <= MAX_MINUTES ? Number(text) : null);
+const eventsOk = text => text === '' || eventsValue(text) !== null;
+const seedOk = text => text === '' || seedValue(text) !== null;
+const limitOk = text => text === '' || minutesValue(text) !== null;
+const RANGE_HINT = {
+  events: 'Use a whole number from 1 to ' + MAX_EVENTS + '.', seed: 'Use a whole number from 0 to ' + MAX_SEED + '.',
+  limit: 'Use a number above 0, at most ' + MAX_MINUTES + '.',
+};
 
 function customRecipe() {
   const stressors = {};
   for (const [key] of STRESSORS) if (S.sel.custom[key]) stressors[key] = S.sel.custom[key];
   const quiet = restricted();
   return {
-    name: 'custom', description: 'Stressors chosen on the page.', noTap: quiet, events: wholeNumber(S.sel.events) || 600, burst: 60, throttleMs: 250,
+    name: 'custom', description: 'Stressors chosen on the page.', noTap: quiet, events: eventsValue(S.sel.events) || 600, burst: 60, throttleMs: 250,
     mix: quiet ? { scroll: 85, back: 15 } : { tap: 60, scroll: 30, back: 10 }, stressors,
   };
 }
@@ -361,11 +373,11 @@ function buildCommand() {
   for (const id of S.sel.screens) parts.push('--screen ' + quote(id));
   for (const name of chosenRecipes()) parts.push('--recipe ' + quote(name));
   if (customOn()) parts.push('--recipe custom.json');
-  const events = wholeNumber(S.sel.events);
+  const events = eventsValue(S.sel.events);
   if (events) parts.push('--events ' + events);
-  if (wholeNumber(S.sel.seed) !== null) parts.push('--seed ' + wholeNumber(S.sel.seed));
-  const limit = wholeNumber(S.sel.limit);
-  if (limit > 0) parts.push('--max-minutes ' + limit);
+  if (seedValue(S.sel.seed) !== null) parts.push('--seed ' + seedValue(S.sel.seed));
+  const limit = minutesValue(S.sel.limit);
+  if (limit) parts.push('--max-minutes ' + limit);
   if (S.sel.captures === 'none') parts.push('--no-captures');
   if (restricted() && S.sel.ack) parts.push('--allow-production-backend');
   return parts.join(' ');
@@ -376,16 +388,16 @@ function requestBody() {
     screens: S.sel.screens.slice(), recipes: chosenRecipes(), noCaptures: S.sel.captures === 'none',
     allowProductionBackend: restricted() && S.sel.ack,
   };
-  const events = wholeNumber(S.sel.events);
+  const events = eventsValue(S.sel.events);
   if (events) body.events = events;
-  if (wholeNumber(S.sel.seed) !== null) body.seed = wholeNumber(S.sel.seed);
-  const limit = wholeNumber(S.sel.limit);
-  if (limit > 0) body.maxMinutes = limit;
+  if (seedValue(S.sel.seed) !== null) body.seed = seedValue(S.sel.seed);
+  const limit = minutesValue(S.sel.limit);
+  if (limit) body.maxMinutes = limit;
   return body;
 }
 
 function badNumbers() {
-  return !eventsOk(S.sel.events) || !seedOk(S.sel.seed) || !eventsOk(S.sel.limit);
+  return !eventsOk(S.sel.events) || !seedOk(S.sel.seed) || !limitOk(S.sel.limit);
 }
 
 function startReasons() {
@@ -394,7 +406,7 @@ function startReasons() {
   else if (!appFacts()) why.push('The app is not on the device.');
   else if (appFacts().debuggable === false) why.push('The app is not debuggable.');
   if (S.running.length) why.push('A run is going on this device.');
-  if (badNumbers()) why.push('Events and the time limit need whole numbers above 0, the seed a whole number.');
+  if (badNumbers()) why.push('Events, seed and time limit need numbers in range: see the hints under them.');
   if (!S.sel.screens.length) why.push('Pick at least one screen.');
   else if (!chosenRecipes().length && !customOn()) why.push('Pick at least one recipe.');
   if (customOn()) why.push('A custom recipe is not sent by the page yet: save it as a file and use the command.');
@@ -490,7 +502,7 @@ function drawCustom() {
 
 function planLines() {
   const lines = [];
-  const events = wholeNumber(S.sel.events);
+  const events = eventsValue(S.sel.events);
   for (const id of S.sel.screens) {
     for (const name of chosenRecipes()) {
       const r = recipeBy(name);
@@ -588,16 +600,21 @@ function changed() {
 function field(label, hint, input) {
   return h('label', { class: 'st-field' }, h('span', { class: 'st-label' }, label), input, h('span', { class: 'st-field-hint' }, hint));
 }
+function decimalText(text) {
+  const cleaned = text.replace(/[^0-9.]/g, '');
+  const dot = cleaned.indexOf('.');
+  return dot < 0 ? cleaned : cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, '');
+}
 function digits(key, id, label, hint) {
   const note = h('span', { class: 'st-field-hint' }, hint);
   const show = () => {
-    const ok = key === 'seed' ? seedOk : eventsOk;
+    const ok = key === 'seed' ? seedOk : key === 'limit' ? limitOk : eventsOk;
     const bad = !ok(S.sel[key]);
-    note.textContent = bad ? (key === 'seed' ? 'Use a whole number.' : 'Use a whole number above 0.') : hint;
+    note.textContent = bad ? own(RANGE_HINT, key, 'Use a number in range.') : hint;
     note.className = bad ? 'st-field-hint error-line' : 'st-field-hint';
   };
   const input = h('input', { class: 'st-input st-input-mono', id, inputmode: 'numeric', value: S.sel[key], on: { input: e => {
-    S.sel[key] = e.target.value.replace(/\D/g, '');
+    S.sel[key] = key === 'limit' ? decimalText(e.target.value) : e.target.value.replace(/\D/g, '');
     if (e.target.value !== S.sel[key]) e.target.value = S.sel[key];
     show();
     drawSide();
@@ -667,17 +684,19 @@ async function savePlan() {
 // What a plan file gives the Limits fields: only a whole number the field takes, else the field stays empty.
 function planFields(plan, maxMinutes) {
   const tests = plan.tests;
-  const same = (key, low) => {
+  const same = (key, parse) => {
     const v = tests.length ? tests[0][key] : undefined;
-    const ok = typeof v === 'number' && Number.isInteger(v) && wholeNumber(String(v)) !== null && v >= low;
-    return ok && tests.every(x => x[key] === v) ? String(v) : '';
+    const text = typeof v === 'number' ? String(v) : '';
+    return parse(text) !== null && tests.every(x => x[key] === v) ? text : '';
   };
   const uniform = key => tests.every(x => x[key] === tests[0][key]);
-  const planSeed = typeof plan.seed === 'number' && Number.isInteger(plan.seed) && wholeNumber(String(plan.seed)) !== null ? String(plan.seed) : '';
+  const someWithoutSeed = tests.some(x => !Object.prototype.hasOwnProperty.call(x, 'seed'));
+  const planSeed = someWithoutSeed && typeof plan.seed === 'number' && seedValue(String(plan.seed)) !== null ? String(plan.seed) : '';
   return {
-    events: same('events', 1), seed: same('seed', 0) || planSeed,
-    limit: typeof maxMinutes === 'number' && Number.isInteger(maxMinutes) && maxMinutes > 0 ? String(maxMinutes) : '',
+    events: same('events', eventsValue), seed: same('seed', seedValue) || planSeed,
+    limit: typeof maxMinutes === 'number' && minutesValue(String(maxMinutes)) !== null ? String(maxMinutes) : '',
     differ: !uniform('events') || !uniform('seed'),
+    perTestMinutes: tests.some(x => x.maxMinutes != null),
   };
 }
 async function loadPlan() {
@@ -718,7 +737,10 @@ async function loadPlan() {
     'is not a plain grid of screens and recipes; the page runs every screen with every recipe.');
   if (leftOut.length) notes.push('Recipes left out: ' + leftOut.join(', ') + ' (not a built-in recipe name, or not allowed on this backend).');
   if (inline) notes.push(plural(inline, 'test', 'tests') + ' with a recipe written inside the plan left out; run the plan file from the command line for those.');
-  if (fields.differ) notes.push('Events and seeds that differ per test do not carry over.');
+  const lost = [];
+  if (fields.differ) lost.push('events and seeds that differ per test');
+  if (fields.perTestMinutes) lost.push('time limits on single tests');
+  if (lost.length) notes.push(lost.join(' and ').replace(/^./, c => c.toUpperCase()) + ' do not carry over.');
   if (!fields.seed) notes.push('Seeds are drawn again unless you type one.');
   S.planNote = notes.join(' ');
   drawPlans();
@@ -751,10 +773,10 @@ async function runEstimate() {
   drawSide();
 }
 
-async function startRun(consented) {
+async function startRun(consented, asked) {
   if (S.starting) return;
-  if (consented && !S.asked) return;
-  const body = Object.assign({}, consented ? S.asked : requestBody());
+  if (consented && !asked) return;
+  const body = Object.assign({}, consented ? asked : requestBody());
   if (consented) body.consent = true;
   S.starting = true;
   S.startError = null;
@@ -782,11 +804,13 @@ async function startRun(consented) {
   drawPlace();
 }
 
+function phoneName(d) {
+  return (d && [d.model, d.serial && '(' + d.serial + ')'].filter(Boolean).join(' ')) || 'the connected phone';
+}
 function openConsent(keys) {
   const dialog = $('#consent');
-  const d = deviceFacts();
   fill(dialog, h('h2', { id: 'consent-title' }, 'First run on this phone'),
-    h('p', null, h('b', null, 'Phone: '), mono(d ? d.model + ' (' + d.serial + ')' : 'the connected phone')),
+    h('p', null, h('b', null, 'Phone: '), mono(phoneName(deviceFacts()))),
     h('p', null, 'Strata changes these settings during a run and puts each one back afterwards. It asks once for each phone.'),
     h('ul', null, keys.length ? keys.map(k => h('li', { class: 'mono' }, k)) : h('li', null, 'No setting is changed by this plan.')),
     h('p', { class: 'small muted' }, 'If a run is cut short, the Device place shows what is waiting to be put back.'),
@@ -796,8 +820,9 @@ function openConsent(keys) {
   if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
 }
 function confirmConsent() {
+  const body = S.asked;
   $('#consent').close();
-  startRun(true);
+  startRun(true, body);
 }
 
 // -- the places ----------------------------------------------------------------------------------
