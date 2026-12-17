@@ -11,9 +11,11 @@ Moved to tasks/archive/<same file name> (appended; nothing is deleted):
 - all but the last N entries of "## Progress Log" (default 20).
 - with --handoff: every "## Handoff" entry that starts "- Step <id>" or "- <date> Step <id>" for a merged step
   (a builder's report, "done, waits for review"). An entry stays when anything in it says work is open
-  ("left", "leftover", "gap", "for the lead", "for T-003", a check id like "T5-5", "not done", "open") or when it
+  ("left", "leftover", "gap", "for the lead", "for T-003", a check id like "T5-5", "not done", "not tested",
+  "untested", "later", "open") or when it
   names a step that is still open: one with a "#### Step" heading that stays, or one named in a group heading
-  that stays ("#### Cleanup steps 7z1 to 7z12" names 7z1 to 7z12). When in doubt it stays.
+  that stays ("#### Cleanup steps 7z1 to 7z12" names 7z1 to 7z12; a "Gate and Definition of Done" or "Builder
+  brief" heading names none: it never moves). When in doubt it stays.
 The rest of the Handoff is not touched: which of its items are still open is a judgement, not a rule.
 Run it on the task branch when no step is in flight (a step branch cut earlier still carries the old file).
 It refuses a task file with uncommitted changes: another agent may be writing it.
@@ -29,7 +31,10 @@ import sys
 STEP_ID = r"(\d+[a-z]*\d*(?:-\d+)?)\b"
 STEP_HEADING = re.compile("#### Step " + STEP_ID)
 HANDOFF_ENTRY = re.compile(r"- (?:\d{4}-\d\d-\d\d )?Step " + STEP_ID)
-STILL_OPEN = re.compile(r"\b(leftovers?|left|gaps?|for the lead|notes? for|for T-\d+|T\d+-\d+|not done|open|todo)\b", re.IGNORECASE)
+STILL_OPEN = re.compile(
+    r"\b(leftovers?|left|gaps?|for the lead|notes? for|for T-\d+|T\d+-\d+|not done|not tested|untested|later|open|todo)\b",
+    re.IGNORECASE)
+NAMES_NO_STEP = ("#### Gate and Definition of Done", "#### Builder brief")
 NAMED_STEP = re.compile(r"(?<![\w-])(?P<name>\d+[a-z]+)(?P<n>\d*)(?:-(?P<part>\d+))?(?: to (?P<name2>\d+[a-z]+)(?P<n2>\d+))?(?![\w-])")
 
 
@@ -66,6 +71,18 @@ def names(heading, block):
     return heading == block or (heading.startswith(block) and heading[len(block)] in " :,(")
 
 
+def entry_end(lines, start, limit):
+    """Where the bullet at start ends: at the next line that is not indented. A blank line belongs to the entry
+    only when indented text follows it."""
+    end = start + 1
+    for j in range(start + 1, limit):
+        if lines[j][:1] in (" ", "\t"):
+            end = j + 1
+        elif lines[j].strip():
+            break
+    return end
+
+
 def split(text, is_merged, blocks=(), keep_log=20, handoff=False):
     """(kept lines, moved Contract lines, moved Log lines, moved Handoff lines). Every input line lands in exactly one."""
     lines = text.split("\n")
@@ -99,14 +116,14 @@ def split(text, is_merged, blocks=(), keep_log=20, handoff=False):
     if notes:
         open_steps = set()
         for i in range(*(contract or (0, 0))):
-            if i not in drop and level(lines[i]) == 4:
+            if i not in drop and level(lines[i]) == 4 and not lines[i].startswith(NAMES_NO_STEP):
                 open_steps |= steps_named(lines[i])
         names_open = re.compile(r"(?<![\w-])(?:" + "|".join(sorted(map(re.escape, open_steps))) + r")(?![\w-])") if open_steps else None
         for i in range(notes[0] + 1, notes[1]):
             entry = HANDOFF_ENTRY.match(lines[i])
             if not entry or not is_merged(entry.group(1).replace("-", "")):
                 continue
-            end = next((j for j in range(i + 1, notes[1]) if lines[j][:1] not in (" ", "\t")), notes[1])
+            end = entry_end(lines, i, notes[1])
             body = "\n".join(lines[i:end])
             if not STILL_OPEN.search(body) and not (names_open and names_open.search(body)):
                 done.update(range(i, end))
@@ -136,6 +153,7 @@ def check():
         "# T", "## Contract", "intro", "### Step 3 (old)", "old", "### Step 7", "shared names",
         "#### Step 7a: x", "a1", "#### Step 7c-2 (leftovers)", "c1", "#### Step 7e, round 3 Contract", "e1",
         "#### Step 7s: page", "s1", "#### Cleanup steps 7z1 to 7z2", "z", "#### Cleanup steps 7z13 to 7z22", "zz",
+        "#### Gate and Definition of Done (each of 5a to 5g)", "gate",
         "## Progress Log (append-only)",
         "- one", "  more", "- two", "- three", "## Handoff", "- keep",
         "- 2026-01-02 Step 7a round 2 (builder): did it", "  second line", "",
@@ -144,11 +162,15 @@ def check():
         "- 2026-01-02 Step 7a round 3 (builder): fixed. Gaps for the lead, no code here: R10 no lock",
         "- Step 7e done. Left for the lead: the T-003 device check", "- Step 7a done; 7z2 after 7z9 merges",
         "- Step 7a done, see T5-5", "- Step 7e done too", "a paragraph that is not part of the entry above",
+        "- Step 7a R5 (not tested): the Windows path", "- Step 7e: the path is untested", "- Step 7a: drop it later",
+        "- Step 7e done on 5a's base", "", "  still the same entry", "", "- keep too",
     ])
+    assert entry_end(["- a", "", "  b", "", "- c"], 0, 5) == 3 and entry_end(["- a", "", "- c"], 0, 3) == 1
     assert steps_named("#### Cleanup steps 7z1 to 7z3 and 7m-2 (about 6 tests)") == {"7z1", "7z2", "7z3", "7m-2", "7m2"}
     assert steps_named("#### Step 7s: page, FR-U1, 16 tests") == {"7s"}
     assert split(text, {"7a", "7c2", "7e"}.__contains__, handoff=True)[3] == [
-        "- 2026-01-02 Step 7a round 2 (builder): did it", "  second line", "- Step 7e done on its branch", "- Step 7e done too"]
+        "- 2026-01-02 Step 7a round 2 (builder): did it", "  second line", "- Step 7e done on its branch", "- Step 7e done too",
+        "- Step 7e done on 5a's base", "", "  still the same entry"]
     kept, contracts, log, notes = split(text, {"7a", "7c2", "7e"}.__contains__, blocks=["### Step 3", "### Step 7", "#### Cleanup steps 7z1"], keep_log=2)
     assert contracts == ["### Step 3 (old)", "old", "#### Step 7a: x", "a1", "#### Step 7c-2 (leftovers)", "c1",
                          "#### Step 7e, round 3 Contract", "e1", "#### Cleanup steps 7z1 to 7z2", "z"], contracts
