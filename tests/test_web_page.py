@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 import strata
-from strata import cli, plan, recipes
+from strata import cli, history, plan, recipes
 
 WEB = Path(strata.__file__).resolve().parent / "web"
 FILES = ("index.html", "app.js", "app.css")
@@ -43,13 +43,43 @@ def snippet(script, name):
     return found.group(1)
 
 
-def in_node(names, expression):
-    """Run the named top-level pieces of app.js in node and print the JSON of `expression`."""
+def pieces(names):
+    """The named top-level pieces of app.js, in the order the file has them (a const needs the ones before it)."""
     script = read("app.js")
-    program = "\n".join(snippet(script, name) for name in names) + "\nconsole.log(JSON.stringify(%s));" % expression
+    found = [snippet(script, name) for name in names]
+    return "\n".join(sorted(set(found), key=script.index))
+
+
+def run_node(program):
     done = subprocess.run(["node", "-e", program], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
+
+
+def in_node(names, expression):
+    """Run the named top-level pieces of app.js in node and print the JSON of `expression`."""
+    return run_node(pieces(names) + "\nconsole.log(JSON.stringify(%s));" % expression)
+
+
+def in_node_async(names, body, before=""):
+    """As `in_node`, for a body of statements that awaits and ends in `return value`; `before` sets up stubs first."""
+    return run_node(before + "\n" + pieces(names) + "\n(async () => {\n%s\n})().then(v => console.log(JSON.stringify(v)), e => { console.error(e); process.exit(1); });" % body)
+
+
+# A page of plain objects: enough of the DOM for `h()` to build elements whose text can be read back.
+FAKE_DOM = """
+class Node {}
+class El extends Node {
+  constructor(tag) { super(); this.tag = tag; this.kids = []; this.attrs = {}; this.style = {}; this.className = ''; }
+  append(...kids) { this.kids.push(...kids); }
+  replaceChildren() { this.kids = []; }
+  setAttribute(key, value) { this.attrs[key] = value; }
+  addEventListener() {}
+  get text() { return this.kids.map(k => (typeof k === 'string' ? k : k.text)).join(' '); }
+}
+globalThis.Node = Node;
+globalThis.document = { createElement: tag => new El(tag), createTextNode: text => String(text) };
+"""
 
 
 def tags(name="index.html"):
@@ -438,8 +468,8 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((got["findings"], got["marked"]), (["F-0001"], ["F-0001"]))
 
     def test_every_status_state_and_history_word_has_a_label(self):  # FR-R9, FR-K6, FR-R5
-        names = ["own", "RUN_STATUS", "TEST_STATE", "HISTORY_WORD", "LOOKS", "labelOf"]
-        got = in_node(names, "%s.concat(['running', 'toString', 'constructor', 'x']).map(labelOf)" % json.dumps(STATE_WORDS))
+        names = ["own", "said", "RUN_STATUS", "TEST_STATE", "HISTORY_WORD", "LOOKS", "labelOf"]
+        got = in_node(names, "%s.concat(['running', 'toString', 'constructor', 'x', undefined, null, '']).map(labelOf)" % json.dumps(STATE_WORDS))
         css = read("app.css")
         labels = []
         for word, (kind, look, label) in zip(STATE_WORDS, got):
@@ -456,6 +486,10 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(running[:2], ["status", "running"])
         for word, (kind, look, label) in zip(("toString", "constructor", "x"), odd):  # a word nobody listed: shown as it came
             self.assertEqual((kind, look, label), ("status", "unknown", word))
+        for kind, look, label in odd[3:]:  # a state the file did not give is said in words, never 'undefined' or 'null'
+            self.assertEqual((kind, look, label), ("status", "unknown", "Not known"))
+        looks = [look for kind, look, label in got[:len(STATE_WORDS)] if kind == "history"]
+        self.assertEqual(len(set(looks)), len(looks))  # `uncovered` has its own shape, not the one of `quiet`
         self.assertIn(".st-glyph-unknown", css)
         script = read("app.js")
         for table in ("TEST_STATE", "HISTORY_WORD", "LOOKS"):
@@ -484,15 +518,198 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(in_node(LIVE_NAMES, "runPath('a b/c')"), "api/runs/a%20b%2Fc")
 
 
-    def test_a_trend_needs_two_runs_of_the_same_screen_recipe_device_and_build(self):  # FR-U5
-        def run(model, build, *tests):
-            return {"device": {"model": model}, "app": {"buildType": build},
-                    "tests": [{"screen": {"id": s}, "recipe": {"name": r}, "metrics": {"frames": {"jankyPct": j}}} for s, r, j in tests]}
-        runs = [run("Pixel", "debug", ("Home", "taps", 5.5), ("Cart", "taps", 9)), run("Pixel", "debug", ("Home", "taps", 7.25)),
-                run("Other", "debug", ("Home", "taps", 30)), run("Pixel", "release", ("Home", "taps", 1)), {"tests": "odd"}, None]
-        got = in_node(["trendsOf"], "trendsOf(%s)" % json.dumps(runs))
-        self.assertEqual([(g["screen"], g["recipe"], g["device"], g["build"], g["jankyPct"]) for g in got],
-                         [("Home", "taps", "Pixel", "debug", [5.5, 7.25])])  # one device and one build type only
+    def test_a_trend_follows_the_history_index_rules(self):  # FR-U5: as history._update_trends
+        def test(screen, digest, state="passed", jank=None, cpu=None, rss=None):
+            metrics = {"frames": {"jankyPct": jank}, "cpu": {"per1kEvents": cpu}, "memory": {"rssPeakMb": rss}}
+            return {"screen": {"id": screen}, "recipe": {"name": "taps", "digest": digest}, "state": state, "metrics": metrics}
+
+        def run(run_id, model, build, *tests):
+            return {"runId": run_id, "device": {"model": model}, "app": {"buildType": build}, "tests": list(tests)}
+        runs = [run("run-20261216-100000-2", "Pixel", "debug", test("Home", "d1", jank=7.25, cpu=1.5, rss=230)),
+                run("run-20261216-100000", "Pixel", "debug", test("Home", "d1", jank=5.5, cpu=1.25, rss=220), test("Cart", "d1", jank=9),
+                    test("Home", "d2", jank=40), test("Home", "d1", state="aborted", jank=99)),
+                run("run-20261215-090000", "Pixel", "debug", test("Home", "d1", state="found", jank=5)),
+                run("run-20261217-090000", "Other", "debug", test("Home", "d1", jank=30)),
+                run("run-20261217-090000", "Pixel", "release", test("Home", "d1", jank=1)), {"tests": "odd"}, None]
+        got = in_node(["said", "COVERING_STATES", "RUN_KEY", "runKey", "compareRuns", "finite", "trendsOf"], "trendsOf(%s)" % json.dumps(runs))
+        self.assertEqual([(g["screen"], g["digest"], g["device"], g["build"], [p["runId"] for p in g["points"]]) for g in got],
+                         [("Home", "d1", "Pixel", "debug", ["run-20261215-090000", "run-20261216-100000", "run-20261216-100000-2"])])
+        series = got[0]["points"]  # ordered by run key, not by the order given; the aborted test and the other recipe are out
+        self.assertEqual([p["jankyPct"] for p in series], [5, 5.5, 7.25])
+        self.assertEqual([p["cpuPer1k"] for p in series], [None, 1.25, 1.5])
+        self.assertEqual([p["rssPeakMb"] for p in series], [None, 220, 230])
+        key = in_node(["RUN_KEY", "runKey", "compareRuns"], "['run-20261216-100000-2', 'run-20261216-100000', 'bad', 'run-20261216-100000-10', 'run-20261216-090000'].sort(compareRuns)")
+        self.assertEqual(key, ["bad", "run-20261216-090000", "run-20261216-100000", "run-20261216-100000-2", "run-20261216-100000-10"])
+        script = read("app.js")
+        load = snippet(script, "loadFindings")
+        self.assertIn(".sort(compareRuns).slice(-8)", load)  # bounded, and ordered by run key
+        self.assertNotIn("startedAt", load)
+        self.assertIn("const COVERING_STATES = ['passed', 'found'];", script)
+        for state in history.COVERING_STATES:
+            self.assertIn(state, in_node(["COVERING_STATES"], "COVERING_STATES"))
+
+    POLL = ["own", "MAX_ROWS", "LIVE_POLL_MS", "newModel", "testOf", "burstOf", "foldEvents", "takeEvents", "runPath", "eventsPath", "LV",
+            "captureState", "detailSignature", "waitingForDevice", "pollLive"]
+    # Stubs for what pollLive reads: `answers` for the two reads and `where` for the page; `calls` records what it did.
+    POLL_STUBS = """
+const calls = [], timers = [], draws = [];
+let here = 'live', reads = 0, onDraw = null, answers = {};
+const place = () => here;
+const errorText = r => 'error ' + r.status;
+const keepFocus = draw => draw();
+const drawLive = () => { draws.push(LV.next); if (onDraw) onDraw(); };
+const setTimeout = (fn, ms) => { timers.push(ms); };
+const api = async path => {
+  calls.push(path);
+  if (answers.beforeAnswer) answers.beforeAnswer();
+  if (path.includes('/events')) { const n = reads++; return { ok: true, status: 200, data: answers.events[Math.min(n, answers.events.length - 1)] }; }
+  return { ok: true, status: 200, data: { status: { status: answers.status, stopRequested: 0 }, results: null } };
+};
+"""
+
+    def poll(self, body):
+        return in_node_async(self.POLL, "LV.id = 'run-1'; const seq = LV.seq;\n" + body, before=self.POLL_STUBS)
+
+    def test_the_poll_stops_when_the_page_leaves_live_and_a_stale_loop_does_nothing(self):  # FR-U3, FR-U7
+        out = {"seq": "LV.seq", "polling": "LV.polling", "done": "LV.done", "next": "LV.next", "timers": "timers", "draws": "draws",
+               "calls": "calls"}
+        state = "({" + ", ".join("%s: %s" % item for item in out.items()) + "})"
+        running = "answers = {status: 'running', events: [{events: [{type: 'run-started', t: 0, tests: 1}], next: 1}]};\n"
+        left = self.poll(running + "here = 'runs'; await pollLive(seq); return " + state)
+        self.assertEqual((left["polling"], left["timers"], left["draws"]), (False, [], []))  # left Live: no draw, no next read
+        stale = self.poll(running + "answers.beforeAnswer = () => { LV.seq += 1; }; await pollLive(seq); return " + state)
+        self.assertEqual((stale["next"], stale["timers"], stale["draws"], stale["done"]), (0, [], [], False))  # a newer run owns the state
+        replaced = self.poll(running + "onDraw = () => { LV.seq += 1; LV.polling = false; }; await pollLive(seq); return " + state)
+        self.assertEqual((replaced["draws"], replaced["timers"], replaced["done"]), ([1], [], False))  # drawing may start a newer watch
+        going = self.poll(running + "await pollLive(seq); return " + state)
+        self.assertEqual((going["polling"], going["timers"], going["next"], going["done"]), (True, [1000], 1, False))
+
+    def test_the_poll_reads_events_once_more_after_the_run_ended_and_then_stops(self):  # FR-U3
+        both = "answers = {status: 'completed', events: [{events: [{type: 'test-started', t: 1, test: 't1', screen: 'Home', recipe: 'taps', bursts: 1}], next: 1}, " \
+               "{events: [{type: 'run-ended', t: 9, status: 'completed', exitCode: 0}], next: 2}]};\n"
+        got = self.poll(both + "await pollLive(seq); return {calls, next: LV.next, ended: LV.model.ended, done: LV.done, polling: LV.polling, timers, draws}")
+        self.assertEqual(got["calls"], ["api/runs/run-1", "api/runs/run-1/events?from=0", "api/runs/run-1/events?from=1"])  # one more, from the new index
+        self.assertEqual((got["next"], got["done"], got["polling"], got["timers"]), (2, True, False, []))
+        self.assertEqual(got["ended"]["status"], "completed")  # nothing written after the first read is lost
+        self.assertEqual(got["draws"], [2])  # drawn once, with everything
+        self.assertEqual(self.poll(both + "here = 'runs'; await pollLive(seq); return calls")[-1], "api/runs/run-1/events?from=0")  # not on another place
+        late = self.poll(both + "answers.beforeAnswer = () => { if (calls.filter(c => c.includes('/events')).length === 2) LV.seq += 1; };\n"
+                         "await pollLive(seq); return {done: LV.done, draws, next: LV.next}")
+        self.assertEqual(late, {"done": False, "draws": [], "next": 1})  # a newer watch began during the last read: nothing of this loop is kept
+
+    def test_a_replay_that_fails_after_the_dialog_is_shown_as_a_toast(self):  # FR-S14
+        script = read("app.js")
+        start = snippet(script, "startRun")
+        self.assertIn("if (body.target) {\n      toast(errorText(r));", start)
+        self.assertIn("toast((body.target ? 'Replay ' : 'Run ') + r.data.runId + ' started');", start)
+        stubs = """
+const toasts = [], sides = [];
+const S = {starting: false, startError: null, asked: null, sel: {ack: true}, lastRun: null};
+const requestBody = () => ({screens: ['A']});
+const drawSide = () => sides.push(S.startError);
+const toast = text => toasts.push(text);
+const errorText = r => r.data.error;
+const openConsent = () => {};
+const refreshRuns = async () => {};
+const drawPlace = () => {};
+const location = {hash: ''};
+let answer = null, sent = [];
+const api = async (path, body) => { sent.push(path); return answer; };
+"""
+        body = ("answer = {ok: false, status: 409, data: {error: 'The phone is busy.'}};\n"
+                "await startRun(true, {run: 'run-1', target: 'F-0001', untilFirst: true});\n"
+                "const failed = {toasts: toasts.slice(), startError: S.startError, sent: sent.slice()};\n"
+                "answer = {ok: true, status: 200, data: {runId: 'run-2'}};\n"
+                "await startRun(true, {run: 'run-1', target: 'F-0001', untilFirst: true});\n"
+                "const replayed = toasts.slice();\n"
+                "answer = {ok: false, status: 409, data: {error: 'No device.'}};\n"
+                "await startRun(false);\n"
+                "return {failed, replayed, form: {toasts: toasts.slice(), startError: S.startError}, sent};")
+        got = in_node_async(["startRun"], body, before=stubs)
+        self.assertEqual(got["failed"], {"toasts": ["The phone is busy."], "startError": None, "sent": ["api/replay"]})  # seen, not drawn on a hidden form
+        self.assertEqual(got["replayed"], ["The phone is busy.", "Replay run-2 started"])
+        self.assertEqual(got["form"], {"toasts": ["The phone is busy.", "Replay run-2 started"], "startError": "No device."})  # a run keeps its form
+        self.assertEqual(got["sent"], ["api/replay", "api/replay", "api/runs"])
+
+    def test_a_part_a_file_did_not_give_is_said_in_words(self):  # FR-S10
+        names = ["own", "said", "RUN_STATUS", "TEST_STATE", "HISTORY_WORD", "LOOKS", "labelOf", "PROPS", "append", "h", "glyph", "badge",
+                 "stateBadge", "mono", "fmt", "plural", "cmd", "BACKEND_WORD", "backendBadge", "S", "SEVERE_KINDS", "KIND_ORDER", "HISTORY_ORDER",
+                 "REPLAY_UNTIL", "untilFlag", "REPLAY_CLASS", "safeId", "runPath", "runLink", "kindTag", "historyLine", "captureView", "replayBox",
+                 "findingDetail", "findingCard", "findingGroups", "quietRuns", "findingRow", "trendLine", "trendCard", "deviceLabel", "appLabel",
+                 "calloutBox", "newModel", "testOf", "burstOf", "foldEvents", "MAX_ROWS", "modelName", "waitingForDevice", "loggedOutLine",
+                 "WAIT_DEVICE_S", "LV", "liveNotices", "runRow", "finite"]
+        expression = """(() => {
+  const out = [];
+  const add = el => out.push(el.text);
+  out.push(labelOf(undefined)[2], labelOf(null)[2], deviceLabel({}), deviceLabel({model: 'Pixel'}), appLabel({}));
+  add(findingCard({}, 'run-1', true));
+  add(findingCard({kind: 'crash', replay: {reproduced: {}}, first: {}, evidence: {capture: {state: 'kept'}}}, 'run-1', true));
+  add(findingGroups('run-1', {findings: [{}, {kind: 'crash'}, {replay: {reproduced: {times: 1}}}]}));
+  add(findingRow({})); add(quietRuns({quiet: [{}, {runId: 'run-2', device: 'Pixel', build: 'app 1.2'}]})); add(runLink(null)); add(runLink(undefined));
+  add(trendCard({points: [{runId: 'a', jankyPct: null, cpuPer1k: 1, rssPeakMb: null}, {runId: 'b', jankyPct: null, cpuPer1k: 2, rssPeakMb: null}]}));
+  add(runRow({}));
+  foldEvents(LV.model, [{type: 'strata-error'}, {type: 'strata-error', detail: ''}, {type: 'test-started', test: 't1', bursts: 1}, {type: 'test-ended', test: 't1', state: 'aborted', reason: 'logged out'}]);
+  LV.error = null;
+  liveNotices(true).forEach(add);
+  return out;
+})()"""
+        got = run_node(FAKE_DOM + "\n" + pieces(names) + "\nconsole.log(JSON.stringify(%s));" % expression)
+        for text in got:
+            self.assertNotRegex(text, r"undefined|null|NaN|\[object|\bnull\b", text)
+        self.assertEqual(got[:5], ["Not known", "Not known", "phone", "Pixel · phone", ""])
+        self.assertTrue(any("Pixel, app 1.2" in text for text in got))  # the build beside the device
+        self.assertTrue(any("no detail given" in text for text in got))
+        self.assertTrue(any("that test ended because the app was logged out." in text for text in got))
+
+    def test_the_wait_and_logged_out_notices_claim_nothing_the_events_did_not_say(self):  # FR-K7
+        script = read("app.js")
+        notices = snippet(script, "liveNotices")
+        self.assertIn("Strata waits up to ' + WAIT_DEVICE_S + ' s for the device.", notices)
+        self.assertNotIn("Date.now", script)  # no countdown: no event says the device is back
+        self.assertNotIn("waitSince", script)
+        self.assertNotRegex(notices, r"(?i)log in|start again|come back")
+        names = ["own", "said", "RUN_STATUS", "TEST_STATE", "HISTORY_WORD", "LOOKS", "labelOf", "modelName", "loggedOutLine"]
+        got = in_node(names, "(() => { const t = {id: 't1', screen: 'Home', recipe: 'taps'}, next = {id: 't2'};"
+                             "return [loggedOutLine({tests: [t], ended: null}, t), loggedOutLine({tests: [t, next], ended: null}, t),"
+                             "loggedOutLine({tests: [t], ended: {status: 'completed', reason: null}}, t),"
+                             "loggedOutLine({tests: [t], ended: {status: 'interrupted', reason: 'device lost'}}, t)]; })()")
+        self.assertEqual(got, ["Home · taps: that test ended because the app was logged out.",
+                               "Home · taps: that test ended because the app was logged out. The run went on with the next test.",
+                               "Home · taps: that test ended because the app was logged out. The run then ended as completed.",
+                               "Home · taps: that test ended because the app was logged out. The run then ended as interrupted: device lost."])
+
+    def test_the_watched_run_stays_until_another_one_goes_and_stop_needs_a_run_that_is_known_to_go(self):  # FR-U7, FR-U3
+        names = ["safeId", "hashParts", "watched"]
+        stubs = "const S = {running: [], lastRun: null}; const LV = {id: null}; const location = {hash: '#live'};"
+        def pick(setup):
+            return run_node(stubs + "\n" + pieces(names) + "\n" + setup + "\nconsole.log(JSON.stringify(watched()));")
+        self.assertEqual(pick("S.lastRun = 'run-old'; LV.id = 'run-seen';"), "run-seen")  # a watched run is not replaced by the last started
+        self.assertEqual(pick("S.running = [{runId: 'run-b'}]; S.lastRun = 'run-a'; LV.id = 'run-seen';"), "run-b")
+        self.assertEqual(pick("S.running = [{runId: 'run-seen'}, {runId: 'run-b'}]; LV.id = 'run-seen';"), "run-seen")
+        self.assertEqual(pick("location.hash = '#live/run-x'; LV.id = 'run-seen';"), "run-x")
+        self.assertEqual(pick("S.lastRun = 'run-old';"), "run-old")
+        script = read("app.js")
+        self.assertIn("going && status ? h('button', { class: 'st-btn st-btn-stop'", script)  # no Stop before the status says running
+
+    def test_replay_choices_are_kept_for_each_finding_and_replay_waits_for_its_request(self):  # FR-F3
+        script = read("app.js")
+        box = snippet(script, "replayBox")
+        self.assertIn("S.untilBy[f.id] !== false", box)
+        self.assertIn("S.untilBy[f.id] = event.target.checked;", box)
+        self.assertNotIn("S.untilFirst", script)
+        self.assertIn("const going = S.running.length > 0 || S.starting;", box)  # off while a request is on its way
+        replay = snippet(script, "replayRun")
+        self.assertLess(replay.index("S.starting = true;"), replay.index("keepFocus(drawPlace);"))
+        self.assertLess(replay.index("keepFocus(drawPlace);"), replay.index("await api("))
+
+    def test_the_run_page_is_read_once_for_each_change_of_the_runs_list(self):  # FR-U4
+        script = read("app.js")
+        load = snippet(script, "loadRun")
+        self.assertIn("RV.key = runsKey();", load)
+        view = snippet(script, "drawRunView")
+        self.assertIn("const moved = RV.key !== runsKey();", view)
+        self.assertIn("const stale = moved && (", view)  # a run that stays `running` is not read again and again
+        self.assertIn("if (!RV.loading && (RV.id !== id || stale)) loadRun(id);", view)
 
 
 class ReportTest(unittest.TestCase):

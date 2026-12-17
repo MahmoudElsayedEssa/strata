@@ -18,7 +18,7 @@ const TEST_STATE = {
   running: ['running', 'Running'], passed: ['passed', 'Passed'], found: ['found', 'Found a problem'], aborted: ['aborted', 'Aborted'],
   error: ['error', 'Error'], notrun: ['notrun', 'Not run'],
 };
-const HISTORY_WORD = { new: ['new', 'New'], seen: ['seen', 'Seen before'], quiet: ['quiet', 'Not seen lately'], uncovered: ['quiet', 'Not covered'] };
+const HISTORY_WORD = { new: ['new', 'New'], seen: ['seen', 'Seen before'], quiet: ['quiet', 'Not seen lately'], uncovered: ['uncovered', 'Not covered'] };
 const LOOKS = [['status', RUN_STATUS], ['status', TEST_STATE], ['history', HISTORY_WORD]];
 const BACKEND_WORD = { test: 'Test backend', production: 'Production', unknown: 'Unknown backend' };
 const RULE_WORD = {
@@ -28,13 +28,15 @@ const RULE_WORD = {
 };
 const MAX_SCREENS_SHOWN = 60;
 const own = (table, key, fallback) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : fallback);
+// A part a file did not give is said in words, never as the text 'undefined' or 'null'.
+const said = (value, fallback) => (value == null || value === '' ? fallback : String(value));
 // Every state word the files can hold (run status, test state, finding history) has a label and a shape; a word nobody listed is shown as it came.
 function labelOf(word) {
   for (const [kind, table] of LOOKS) {
     const found = own(table, word, null);
     if (found) return [kind, found[0], found[1]];
   }
-  return ['status', 'unknown', String(word)];
+  return ['status', 'unknown', said(word, 'Not known')];
 }
 
 const S = {
@@ -44,7 +46,7 @@ const S = {
   estimate: null, estimateError: null, estimating: false, estimateSeq: 0, estimateTimer: null,
   starting: false, asked: null, startError: null, restoreResult: null, restoring: false, showCommand: false,
   planNote: null, planError: null,
-  past: [], pastKey: null, pastLoaded: false, runsNote: null, untilFirst: true, opened: {},
+  past: [], pastKey: null, pastLoaded: false, runsNote: null, untilBy: {}, opened: {},
   findings: null, findingsError: null, findingsKey: null, findingsBusy: false, findingFilter: 'all', trends: null,
 };
 const N = {};
@@ -208,7 +210,7 @@ function drawTop() {
     chips.push(h('span', { class: 'st-chip', title: 'See the Device place for why' }, h('b', null, 'No device')));
   } else {
     chips.push(h('span', { class: 'st-chip', title: d.serial }, h('b', null, d.model),
-      h('span', { class: 'st-chip-meta' }, 'API ' + d.api + ' · ' + (d.emulator ? 'emulator' : 'phone'))));
+      h('span', { class: 'st-chip-meta' }, (d.api == null ? '' : 'API ' + d.api + ' · ') + (d.emulator ? 'emulator' : 'phone'))));
     const a = appFacts();
     if (a) {
       chips.push(h('span', { class: 'st-chip' }, h('b', { class: 'st-mono' }, a.package),
@@ -820,13 +822,17 @@ async function startRun(consented, asked) {
   }
   S.asked = null;
   if (!r.ok) {
-    S.startError = errorText(r);
-    drawSide();
+    if (body.target) {
+      toast(errorText(r));  // a replay has no New run form to show the error in
+    } else {
+      S.startError = errorText(r);
+      drawSide();
+    }
     return;
   }
   S.lastRun = r.data.runId;
   S.sel.ack = false;
-  toast('Run ' + r.data.runId + ' started');
+  toast((body.target ? 'Replay ' : 'Run ') + r.data.runId + ' started');
   await refreshRuns();
   location.hash = '#live';
   drawPlace();
@@ -866,7 +872,7 @@ const runPath = id => 'api/runs/' + encodeURIComponent(id);
 const eventsPath = (id, from) => runPath(id) + '/events?from=' + from;
 const reportPath = (id, shareable) => runPath(id) + '/report' + (shareable ? '?shareable=1' : '');
 const LV = { id: null, next: 0, model: newModel(), detail: null, error: null, seq: 0, polling: false, done: false,
-  stopBusy: false, stopLevel: 0, stopNote: null, waitSince: null, sig: '' };
+  stopBusy: false, stopLevel: 0, stopNote: null, sig: '' };
 
 function newModel() {
   return { tests: [], total: null, findings: [], errors: [], t: 0, last: null, ended: null };
@@ -918,7 +924,7 @@ function foldEvents(model, events) {
       t.state = e.state;
       t.reason = e.reason || null;
     } else if (e.type === 'strata-error') {
-      model.errors.push(String(e.detail));
+      model.errors.push(e.detail == null || e.detail === '' ? 'no detail given' : String(e.detail));
       if (model.errors.length > MAX_ROWS) model.errors.shift();
     } else if (e.type === 'run-ended') {
       model.ended = { status: e.status, exitCode: e.exitCode, reason: e.reason || null };
@@ -961,14 +967,14 @@ const hashParts = () => location.hash.replace('#', '').split('/').map(part => {
 function watched() {
   const named = hashParts()[1];
   if (named) return safeId(named) ? named : null;
-  const going = S.running.find(run => run.runId === S.lastRun) || S.running[0];
+  const going = S.running.find(run => run.runId === LV.id) || S.running.find(run => run.runId === S.lastRun) || S.running[0];
   if (going && safeId(going.runId)) return going.runId;
-  return S.lastRun || LV.id;
+  return LV.id || S.lastRun;
 }
 function watch(id) {
   LV.seq += 1;
   Object.assign(LV, { id, next: 0, model: newModel(), detail: null, error: null, polling: false, done: false, stopBusy: false,
-    stopLevel: 0, stopNote: null, waitSince: null, sig: '' });
+    stopLevel: 0, stopNote: null, sig: '' });
   if (id) pollLive(LV.seq);
 }
 const captureState = f => (f && f.evidence && f.evidence.capture && f.evidence.capture.state) || '';
@@ -988,19 +994,21 @@ async function pollLive(seq) {
   LV.error = known || more.ok ? null : errorText(detail);
   if (known) LV.detail = known;
   const ended = !!known && known.status.status !== 'running';
-  const waiting = !ended && waitingForDevice(LV.model);
-  if (waiting && LV.waitSince === null) LV.waitSince = Date.now();
-  if (!waiting) LV.waitSince = null;
-  const changed = got > 0 || signature !== LV.sig || was !== LV.error || waiting;
+  const changed = got > 0 || signature !== LV.sig || was !== LV.error;
   LV.sig = signature;
   if (place() !== 'live') { LV.polling = false; return; }
-  if (changed || ended) keepFocus(drawLive);
-  if (detail.status === 404) { LV.polling = false; return; }
   if (ended) {
-    if (got > 0) pollLive(seq);  // events were still arriving: read to the end once more
-    else { LV.polling = false; LV.done = true; }
+    const rest = await api(eventsPath(LV.id, LV.next));  // the run ended after the first read: take what was written since, once, then stop
+    if (seq !== LV.seq) return;
+    if (rest.ok) takeEvents(LV, rest.data);
+    LV.polling = false;
+    LV.done = true;
+    if (place() === 'live') keepFocus(drawLive);
     return;
   }
+  if (changed) keepFocus(drawLive);
+  if (seq !== LV.seq) return;
+  if (detail.status === 404) { LV.polling = false; return; }
   setTimeout(() => pollLive(seq), LIVE_POLL_MS);
 }
 
@@ -1086,7 +1094,7 @@ const REPLAY_CLASS = {
   'best-effort': ['Best effort', 'Something differs from the first time, listed below. The input is resent as recorded.'],
   unknown: ['Not known', 'Strata could not tell how close a replay would be.'],
 };
-const kindTag = kind => h('span', { class: 'st-kind' + (SEVERE_KINDS.includes(kind) ? ' st-kind-severe' : '') }, String(kind));
+const kindTag = kind => h('span', { class: 'st-kind' + (SEVERE_KINDS.includes(kind) ? ' st-kind-severe' : '') }, said(kind, 'kind not known'));
 function historyLine(history) {
   const hs = history || {};
   if (hs.state === 'new') return 'First seen in this run.';
@@ -1114,13 +1122,13 @@ function replayBox(f, runId) {
   const rp = f.replay || {};
   const [name, meaning] = own(REPLAY_CLASS, rp.class, REPLAY_CLASS.unknown);
   const differs = Array.isArray(rp.differs) ? rp.differs : [];
-  const until = S.untilFirst !== false;
+  const until = S.untilBy[f.id] !== false;  // each finding keeps its own choice
   const base = typeof rp.command === 'string' && rp.command.startsWith('strata replay') ? rp.command.split(untilFlag).join('') : null;
-  const going = S.running.length > 0;
+  const going = S.running.length > 0 || S.starting;
   const tick = h('input', { type: 'checkbox', id: 'until-' + f.id, class: 'st-check-box', checked: until,
-    on: { change: event => { S.untilFirst = event.target.checked; keepFocus(drawPlace); } } });
+    on: { change: event => { S.untilBy[f.id] = event.target.checked; keepFocus(drawPlace); } } });
   return h('section', { class: 'section' },
-    h('div', { class: 'sechead' }, h('h2', null, 'Replay'), rp.reproduced ? h('span', null, 'Came back ' + rp.reproduced.times + ' of ' + rp.reproduced.of + ' times') : null),
+    h('div', { class: 'sechead' }, h('h2', null, 'Replay'), rp.reproduced && Number.isInteger(rp.reproduced.times) && Number.isInteger(rp.reproduced.of) ? h('span', null, 'Came back ' + rp.reproduced.times + ' of ' + rp.reproduced.of + ' times') : null),
     h('div', { class: 'st-card st-card-body list' },
       h('div', { class: 'replayclass' }, h('b', null, name), h('span', { class: 'muted small' }, meaning + ' It repeats the input, not the data or the network timing of the app.'),
         differs.length ? h('span', { class: 'flag' }, glyph('aborted'), 'Differs: ' + differs.join(', ')) : null),
@@ -1129,7 +1137,7 @@ function replayBox(f, runId) {
       rp.commandNote ? h('p', { class: 'note-line' }, String(rp.commandNote)) : null,
       h('div', { class: 'row' },
         h('button', { class: 'st-btn st-btn-primary', type: 'button', id: 'replay-' + f.id, disabled: going || !safeId(f.id) || !safeId(runId), on: { click: () => replayRun(runId, f.id, until) } }, 'Replay'),
-        going ? h('span', { class: 'small muted' }, 'A run is going on this device.') : null)));
+        going ? h('span', { class: 'small muted' }, S.starting ? 'Starting the replay.' : 'A run is going on this device.') : null)));
 }
 function findingDetail(f, runId) {
   const stack = Array.isArray(f.stack) ? f.stack : [];
@@ -1145,14 +1153,14 @@ function findingDetail(f, runId) {
 }
 function findingCard(f, runId, full) {
   const first = f.first || {};
-  const state = f.history && f.history.state ? f.history.state : 'new';
+  const state = f.history ? f.history.state : null;
   const where = first.burst ? 'Test ' + String(first.test || '').replace(/^t/, '') + ' · burst ' + first.burst + (first.event != null ? ' · event about ' + first.event : '')
     : (first.approximate ? String(first.approximate) : 'Position not known');
   return h('article', { class: 'st-finding', id: 'finding-' + f.id },
     h('div', { class: 'st-finding-main' },
       h('div', { class: 'st-finding-top' }, kindTag(f.kind), stateBadge(state),
         f.count ? h('span', { class: 'small muted' }, plural(f.count, 'time', 'times') + ' in ' + plural((f.tests || []).length, 'test', 'tests')) : null),
-      h('div', { class: 'st-finding-sig' }, String(f.signature)),
+      h('div', { class: 'st-finding-sig' }, said(f.signature, 'No signature')),
       f.frame ? h('div', { class: 'st-finding-frame' }, String(f.frame)) : null,
       h('div', { class: 'st-finding-meta' }, h('span', null, where), first.after ? h('span', null, 'After: ' + first.after) : null),
       full ? findingDetail(f, runId) : null),
@@ -1161,7 +1169,7 @@ function findingCard(f, runId, full) {
 
 // -- Live: drawing ---------------------------------------------------------------------------------
 
-const deviceLabel = d => (d ? [d.model, 'API ' + d.api, d.emulator ? 'emulator' : 'phone'].join(' · ') : '');
+const deviceLabel = d => (d ? [d.model, d.api == null ? null : 'API ' + d.api, d.emulator ? 'emulator' : 'phone'].filter(Boolean).join(' · ') : '');
 const appLabel = a => (a ? [a.package, a.versionName, a.flavor ? a.flavor + ' ' + a.buildType : a.buildType].filter(Boolean).join(' · ') : '');
 const calloutBox = (kind, shape, title, ...rest) => h('div', { class: 'st-callout' + (kind ? ' st-callout-' + kind : ''), role: kind === 'danger' ? 'alert' : 'status' },
   glyph(shape), h('span', { class: 'st-callout-title' }, title), ...rest);
@@ -1193,23 +1201,31 @@ function liveHead(id, word, going) {
         h('span', null, secs(model.t) + (estimate ? ' of about ' + secs(estimate) + ' (from the progress so far)' : '')),
         device ? h('span', null, deviceLabel(device)) : null, app ? h('span', { class: 'mono' }, app.package) : null,
         backend ? backendBadge(backend) : null)),
-    h('div', { class: 'runhead-actions' }, going ? h('button', { class: 'st-btn st-btn-stop', type: 'button', id: 'live-stop', disabled: LV.stopBusy || step.disabled, on: { click: stopRun } }, step.label) : null),
+    h('div', { class: 'runhead-actions' }, going && status ? h('button', { class: 'st-btn st-btn-stop', type: 'button', id: 'live-stop', disabled: LV.stopBusy || step.disabled, on: { click: stopRun } }, step.label) : null),
     progressBar(parts));
+}
+// What the events say happened after a test ended because the app was logged out; nothing more than that is claimed.
+function loggedOutLine(model, t) {
+  const line = modelName(t) + ': that test ended because the app was logged out.';
+  if (model.tests.indexOf(t) < model.tests.length - 1) return line + ' The run went on with the next test.';
+  if (model.ended) return line + ' The run then ended as ' + labelOf(model.ended.status)[2].toLowerCase() + (model.ended.reason ? ': ' + said(model.ended.reason, '') : '') + '.';
+  return line;
 }
 function liveNotices(going) {
   const model = LV.model;
   const out = [];
   if (LV.error) out.push(calloutBox('danger', 'found', 'Strata could not read the run', h('span', null, LV.error)));
-  if (going && LV.waitSince !== null) {
-    const left = Math.max(0, WAIT_DEVICE_S - Math.round((Date.now() - LV.waitSince) / 1000));
-    out.push(calloutBox('warn', 'aborted', 'The device went away', h('span', null, 'Strata waits for it to come back: up to ' + left + ' s left. If it does not, the run is marked interrupted and the results so far are kept.')));
+  // No event says that the device is back, so there is no countdown and no claim about what happens next: the notice
+  // shows while the last event is the test that ended because the device went away, and goes with the next event.
+  if (going && waitingForDevice(model)) {
+    out.push(calloutBox('warn', 'aborted', 'The device went away', h('span', null, 'Strata waits up to ' + WAIT_DEVICE_S + ' s for the device.')));
   }
   for (const t of model.tests.filter(x => /logged out/i.test(x.reason || ''))) {
-    out.push(calloutBox('warn', 'aborted', 'Logged out', h('span', null, 'The app showed its login screen during ' + modelName(t) + ': that test ended. Strata does not sign in; log in on the device and start again.')));
+    out.push(calloutBox('warn', 'aborted', 'Logged out', h('span', null, loggedOutLine(model, t))));
   }
   if (model.errors.length) {
     out.push(calloutBox('warn', 'aborted', 'Strata reported ' + plural(model.errors.length, 'problem of its own', 'problems of its own'),
-      h('ul', { class: 'small' }, model.errors.slice(-5).map(text => h('li', null, text)))));
+      h('ul', { class: 'small' }, model.errors.slice(-5).map(text => h('li', null, said(text, 'no detail given'))))));
   }
   return out;
 }
@@ -1247,7 +1263,7 @@ function feedSection(results) {
   const known = results && Array.isArray(results.findings) ? results.findings : [];
   const items = LV.model.findings.slice().reverse().map(f => {
     const full = known.find(k => k.id === f.id);
-    return findingCard(full || { id: f.id, kind: f.kind, signature: f.signature, frame: f.frame, first: { test: f.test, burst: f.burst }, history: { state: 'new' }, evidence: {} }, LV.id, false);
+    return findingCard(full || { id: f.id, kind: f.kind, signature: f.signature, frame: f.frame, first: { test: f.test, burst: f.burst }, history: null, evidence: {} }, LV.id, false);
   });
   return h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Findings'), h('span', null, String(items.length))),
     h('div', { class: 'feed' }, items.length ? items : h('p', { class: 'muted small' }, 'Nothing has broken yet.')));
@@ -1268,7 +1284,7 @@ function drawLive() {
   const word = status ? status.status : 'running';
   const going = word === 'running';
   const parts = [liveHead(id, word, going)];
-  if (going) parts.push(h('p', { class: 'note-line' }, stopStep(Math.max(LV.stopLevel, (status && status.stopRequested) || 0)).note + (LV.stopNote ? ' ' + LV.stopNote : '')));
+  if (going && status) parts.push(h('p', { class: 'note-line' }, stopStep(Math.max(LV.stopLevel, (status && status.stopRequested) || 0)).note + (LV.stopNote ? ' ' + LV.stopNote : '')));
   if (!going) {
     const kept = results && Array.isArray(results.findings) ? results.findings.length : LV.model.findings.length;
     const restored = results ? results.restored : null;
@@ -1288,10 +1304,11 @@ function drawLive() {
 
 const EXIT_WORD = { 0: 'complete, all passed', 1: 'complete, with findings', 2: 'refused, nothing ran', 3: 'not complete', 4: 'device not put back' };
 const STRESSOR_NAME = Object.fromEntries(STRESSORS);
-const RV = { id: null, data: null, error: null, loading: false, open: {} };
+const RV = { id: null, data: null, error: null, loading: false, open: {}, key: null };
+const runsKey = () => S.pastKey + '|' + S.running.map(x => x.runId).join();
 const reportLink = id => h('a', { class: 'st-btn st-btn-sm', href: reportPath(id, false), target: '_blank', rel: 'noopener noreferrer' }, 'Open the report in a new tab');
 const shareableLink = id => h('a', { class: 'st-btn st-btn-sm', href: reportPath(id, true), download: 'report-shareable.html', rel: 'noopener noreferrer' }, 'Download the shareable report');
-const runLink = id => (safeId(id) ? h('a', { class: 'mono', href: '#runs/' + encodeURIComponent(id) }, id) : mono(String(id)));
+const runLink = id => (safeId(id) ? h('a', { class: 'mono', href: '#runs/' + encodeURIComponent(id) }, id) : mono(said(id, 'a run not known')));
 const plainText = x => (typeof x === 'string' ? x : (x && (x.detail || x.message || x.reason)) ? String(x.detail || x.message || x.reason) : JSON.stringify(x));
 
 function testSummary(tests) {
@@ -1306,7 +1323,7 @@ function runRow(r) {
   const tests = r.tests && typeof r.tests === 'object' ? Object.entries(r.tests).map(([state, n]) => ({ state, n })) : [];
   const summary = tests.length ? tests.map(x => labelOf(x.state)[2].toLowerCase() + ' ' + x.n).join(' · ') : (going ? 'in progress' : 'none ran');
   return h('tr', null,
-    h('td', { 'data-l': 'Run' }, link ? h('a', { class: 'mono', href: link }, String(r.folder || r.runId)) : mono(String(r.folder || r.runId))),
+    h('td', { 'data-l': 'Run' }, link ? h('a', { class: 'mono', href: link }, said(r.folder || r.runId, 'run not known')) : mono(said(r.folder || r.runId, 'run not known'))),
     h('td', { 'data-l': 'Status' }, stateBadge(r.status)),
     h('td', { class: 'small', 'data-l': 'Device' }, r.device == null ? '' : String(r.device)),
     h('td', { class: 'mono small', 'data-l': 'App' }, r.app == null ? '' : String(r.app)),
@@ -1330,6 +1347,7 @@ function drawRunList() {
 async function loadRun(id) {
   if (RV.id !== id) { RV.data = null; RV.open = {}; }
   RV.id = id;
+  RV.key = runsKey();  // one read for each change of the runs list: a run that stays `running` is not read again and again
   RV.loading = true;
   RV.error = null;
   const r = await api(runPath(id));
@@ -1379,7 +1397,7 @@ function findingGroups(id, r) {
   if (!list.length) return h('section', { class: 'section' }, h('h2', null, 'Findings'), h('p', { class: 'muted' }, 'Nothing broke in this run.'));
   const order = f => { const at = HISTORY_ORDER.indexOf(f.history && f.history.state); return at < 0 ? HISTORY_ORDER.length : at; };
   const kinds = [...new Set(list.map(f => f.kind))].sort((a, b) => (KIND_ORDER.indexOf(a) + 1 || 99) - (KIND_ORDER.indexOf(b) + 1 || 99));
-  const groups = kinds.map(kind => h('div', { class: 'list' }, h('h3', { class: 'small' }, kind + ' · ' + list.filter(f => f.kind === kind).length),
+  const groups = kinds.map(kind => h('div', { class: 'list' }, h('h3', { class: 'small' }, said(kind, 'kind not known') + ' · ' + list.filter(f => f.kind === kind).length),
     list.filter(f => f.kind === kind).sort((a, b) => order(a) - order(b)).map(f => findingCard(f, id, true))));
   return h('section', { class: 'section' }, h('div', { class: 'sechead' }, h('h2', null, 'Findings'), h('span', null, 'New first')), h('div', { class: 'list' }, groups));
 }
@@ -1438,7 +1456,8 @@ function drawRunView(id) {
   const root = $('#runs');
   const crumb = h('p', { class: 'small' }, h('a', { href: '#runs' }, 'Runs'), ' / ', mono(id));
   if (!safeId(id)) { fill(root, crumb, pagehead('Run not found')); return; }
-  const stale = RV.data && RV.data.status.status === 'running' && !S.running.some(x => x.runId === RV.data.status.runId);
+  const moved = RV.key !== runsKey();
+  const stale = moved && ((RV.data && RV.data.status.status === 'running' && !S.running.some(x => x.runId === RV.data.status.runId)) || !!RV.error);
   if (!RV.loading && (RV.id !== id || stale)) loadRun(id);
   if (RV.id !== id || (!RV.data && !RV.error)) { fill(root, crumb, h('p', { class: 'loading' }, 'Reading the run')); return; }
   if (RV.error) { fill(root, crumb, calloutBox('danger', 'found', 'The run could not be read', h('span', null, RV.error))); return; }
@@ -1476,8 +1495,10 @@ async function replayRun(run, target, untilFirst) {
   if (S.starting) return;
   const body = { run, target, untilFirst: untilFirst === true };
   S.starting = true;
+  keepFocus(drawPlace);  // Replay is off while the request is on its way
   const r = await api('api/replay', body);
   S.starting = false;
+  keepFocus(drawPlace);
   if (r.status === 409 && r.data && Array.isArray(r.data.consentNeeded)) {
     S.asked = Object.assign({}, body);
     openConsent(r.data.consentNeeded);
@@ -1497,21 +1518,41 @@ async function replayRun(run, target, untilFirst) {
 
 // -- Findings: every problem across runs, and the trends -------------------------------------------
 
+// The order and the grouping of `history._update_trends`: runs by run key, only tests that covered the screen, one series for each
+// screen, device, build type and recipe digest (never the recipe name), and the same run keeps one point.
+const COVERING_STATES = ['passed', 'found'];
+const RUN_KEY = /^run-([0-9]{8})-([0-9]{6})(?:-([0-9]+))?$/;
+function runKey(id) {
+  const found = typeof id === 'string' ? RUN_KEY.exec(id) : null;
+  return found ? [found[1], found[2], Number(found[3] || 1)] : ['', '', 0];
+}
+function compareRuns(a, b) {
+  const x = runKey(a), y = runKey(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (x[i] < y[i]) return -1;
+    if (x[i] > y[i]) return 1;
+  }
+  return String(a).localeCompare(String(b));
+}
+const finite = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 function trendsOf(list) {
   const groups = new Map();
-  for (const r of list) {
-    if (!r || !Array.isArray(r.tests)) continue;
-    const device = r.device && r.device.model;
-    const build = r.app && r.app.buildType;
+  for (const r of list.filter(x => x && Array.isArray(x.tests)).sort((a, b) => compareRuns(a.runId, b.runId))) {
+    const device = said(r.device && r.device.model, 'unknown model');
+    const build = r.app && r.app.buildType ? r.app.buildType : null;
     for (const t of r.tests) {
-      const jank = t && t.metrics && t.metrics.frames && t.metrics.frames.jankyPct;
-      if (typeof jank !== 'number' || !t.screen || !t.recipe) continue;
-      const key = [t.screen.id, t.recipe.name, device, build].join('|');
-      if (!groups.has(key)) groups.set(key, { screen: t.screen.id, recipe: t.recipe.name, device, build, jankyPct: [] });
-      groups.get(key).jankyPct.push(jank);
+      if (!t || !COVERING_STATES.includes(t.state) || !t.screen || t.screen.id == null) continue;
+      const m = t.metrics || {};
+      const point = { runId: r.runId, jankyPct: finite(m.frames && m.frames.jankyPct), cpuPer1k: finite(m.cpu && m.cpu.per1kEvents), rssPeakMb: finite(m.memory && m.memory.rssPeakMb) };
+      if (point.jankyPct === null && point.cpuPer1k === null && point.rssPeakMb === null) continue;
+      const digest = t.recipe && t.recipe.digest != null ? t.recipe.digest : null;
+      const key = JSON.stringify([t.screen.id, device, build, digest]);
+      if (!groups.has(key)) groups.set(key, { screen: t.screen.id, recipe: t.recipe ? t.recipe.name : null, digest, device, build, points: [] });
+      const group = groups.get(key);
+      group.points = group.points.filter(p => p.runId !== r.runId).concat([point]);
     }
   }
-  return [...groups.values()].filter(g => g.jankyPct.length >= 2);
+  return [...groups.values()].filter(g => g.points.length >= 2);
 }
 async function loadFindings() {
   const key = S.pastKey;
@@ -1520,30 +1561,36 @@ async function loadFindings() {
   const r = await api('api/findings');
   S.findingsBusy = false;
   if (r.ok && r.data && Array.isArray(r.data.findings)) { S.findings = r.data.findings; S.findingsError = null; } else S.findingsError = errorText(r);
-  const ids = S.past.filter(x => ['completed', 'stopped'].includes(x.status) && safeId(x.runId)).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt))).slice(-8).map(x => x.runId);
+  const ids = S.past.filter(x => ['completed', 'stopped'].includes(x.status) && safeId(x.runId)).map(x => x.runId).sort(compareRuns).slice(-8);
   const read = await Promise.all(ids.map(id => api(runPath(id))));
   S.trends = trendsOf(read.filter(x => x.ok && x.data && x.data.results).map(x => x.data.results));
   if (place() === 'findings') drawPlace();
 }
+function trendLine(label, unit, values) {
+  const shown = values.filter(v => v !== null).map(v => Math.round(v * 10) / 10);
+  if (!shown.length) return null;
+  const before = shown.slice(0, -1);
+  return label + ' ' + shown[shown.length - 1] + unit + (before.length ? ' · before ' + Math.min(...before) + ' to ' + Math.max(...before) + unit : '');
+}
 function trendCard(g) {
-  const values = g.jankyPct.map(v => Math.round(v * 10) / 10);
-  const last = values[values.length - 1];
-  const before = values.slice(0, -1);
-  const top = Math.max(...values, 1);
-  const bars = h('span', { class: 'trend-bars', 'aria-hidden': 'true' }, values.map(v => { const bar = h('i'); bar.style.height = Math.max(2, Math.round(v / top * 28)) + 'px'; return bar; }));
-  return h('div', { class: 'st-card st-card-body' }, h('h3', { class: 'mono' }, g.screen + ' · ' + g.recipe),
+  const jank = g.points.map(p => p.jankyPct).filter(v => v !== null);
+  const top = Math.max(...jank, 1);
+  const bars = jank.length >= 2 ? h('span', { class: 'trend-bars', 'aria-hidden': 'true' }, jank.map(v => { const bar = h('i'); bar.style.height = Math.max(2, Math.round(v / top * 28)) + 'px'; return bar; })) : null;
+  const lines = [trendLine('janky', '%', g.points.map(p => p.jankyPct)), trendLine('CPU per 1000 events', ' s', g.points.map(p => p.cpuPer1k)),
+    trendLine('memory peak', ' MB', g.points.map(p => p.rssPeakMb))].filter(Boolean);
+  return h('div', { class: 'st-card st-card-body' }, h('h3', { class: 'mono' }, said(g.screen, 'screen not known') + ' · ' + said(g.recipe, 'recipe not known')),
     h('p', { class: 'small muted' }, [g.device, g.build].filter(Boolean).join(' · ')),
-    h('span', { class: 'st-spark' }, bars, 'janky ' + last + '% · before ' + Math.min(...before) + ' to ' + Math.max(...before) + '%'));
+    h('span', { class: 'st-spark' }, bars), lines.map(text => h('p', { class: 'small' }, text)));
 }
 function quietRuns(row) {
   const shown = (row.quiet || []).slice(0, 5);
   if (!shown.length) return null;
-  return h('p', { class: 'small muted' }, 'Covered since by: ', shown.map((q, i) => [i ? ', ' : '', runLink(q.runId), q.device ? ' (' + q.device + ')' : '']));
+  return h('p', { class: 'small muted' }, 'Covered since by: ', shown.map((q, i) => [i ? ', ' : '', runLink(q.runId), [q.device, q.build].filter(Boolean).length ? ' (' + [q.device, q.build].filter(Boolean).join(', ') + ')' : '']));
 }
 function findingRow(row) {
   return h('article', { class: 'st-finding' }, h('div', { class: 'st-finding-main' },
-    h('div', { class: 'st-finding-top' }, kindTag(row.kind), stateBadge(row.state || 'new'), h('span', { class: 'small muted' }, 'Seen in ' + plural(row.seenCount || 0, 'run', 'runs'))),
-    h('div', { class: 'st-finding-sig' }, String(row.signature)),
+    h('div', { class: 'st-finding-top' }, kindTag(row.kind), stateBadge(row.state), h('span', { class: 'small muted' }, 'Seen in ' + plural(row.seenCount || 0, 'run', 'runs'))),
+    h('div', { class: 'st-finding-sig' }, said(row.signature, 'No signature')),
     h('div', { class: 'st-finding-meta' }, row.screen ? h('span', null, 'Screen: ' + row.screen) : null, h('span', null, 'First in ', runLink(row.firstRun)), h('span', null, 'Last in ', runLink(row.lastRun))),
     h('p', { class: 'small muted' }, historyLine({ state: row.state, seenCount: row.seenCount, firstRun: row.firstRun, quietRuns: row.quietRuns, since: row.since })),
     quietRuns(row)));
