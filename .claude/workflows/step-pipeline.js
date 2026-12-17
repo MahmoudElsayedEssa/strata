@@ -18,7 +18,11 @@ const { task, step, base, branch } = args || {}
 if (!task || !step || !base || !branch) throw new Error('args needs task, step, base and branch')
 // A second run after the planner wrote the fix: start from the fix list and end with one delta review.
 const isSha = (v) => typeof v === 'string' && /^[0-9a-f]{7,40}$/.test(v)
-const resume = isSha(args.reviewedSha) ? { sha: args.reviewedSha, findings: Array.isArray(args.findings) ? args.findings : [] } : null
+const givenSha = typeof args.reviewedSha === 'string' ? args.reviewedSha.trim().toLowerCase() : args.reviewedSha
+if (givenSha !== undefined && !isSha(givenSha)) throw new Error('reviewedSha must be a commit sha (7 to 40 hex digits): the REVIEWED_SHA of the last review')
+const givenFindings = Array.isArray(args.findings) && args.findings.length > 0 && args.findings.every((f) => typeof f === 'string')
+if ((givenSha !== undefined || args.findings !== undefined) && !(givenSha && givenFindings)) throw new Error('reviewedSha and findings go together: the last REVIEWED_SHA and the list of open finding lines')
+const resume = givenSha ? { sha: givenSha, findings: args.findings } : null
 const worktree = `../${(args && args.repo) || 'repo'}-${branch.replace(/[^A-Za-z0-9._-]/g, '-')}`
 
 const BUILD = {
@@ -58,11 +62,14 @@ const where = `Task file: tasks/${task}-*.md, step ${step}. Base branch: ${base}
 const ownTests = 'Run only your own tests (TEST_SOME_CMD with their names); the next stage runs the gate, once. Commit everything before you return.'
 
 let rescued = false
+let plannerFixTold = false
 const flaky = new Set()
 
 function build(feedback) {
+  const plannerFix = resume && !plannerFixTold ? ` The planner wrote the exact fix for step ${step} in the task file: apply it first, as written.` : ''
+  plannerFixTold = true
   const start = feedback
-    ? `Continue in the existing worktree. Fix every item below in this one run and rerun only the tests they touch. An item about a test and code this step did not touch is not yours: leave it and return BLOCKED with kind environment and the evidence.\n${feedback.join('\n')}`
+    ? `Continue in the existing worktree.${plannerFix} Fix every item below in this one run and rerun only the tests they touch. An item about a test and code this step did not touch is not yours: leave it and return BLOCKED with kind environment and the evidence.\n${feedback.join('\n')}`
     : `Create the worktree if it does not exist: git worktree add -b ${branch} ${worktree} ${base} (or without -b if the branch exists). Then implement the step.`
   return agent(`${where}\n${start}\n${ownTests}\nReturn status, the step branch HEAD sha and a short summary; when BLOCKED, its kind.`, {
     agentType: 'implementer', phase: 'Build', label: feedback ? `fix ${task}/${step}` : `build ${task}/${step}`, schema: BUILD,
@@ -95,7 +102,7 @@ const isBlocking = (finding) => /\[blocking\]/i.test(finding)
 function review(round, open, since) {
   const delta = isSha(since)
   const what = delta
-    ? `Review round ${round}, a delta review: the step was reviewed in full at ${since}. Read only the fixes: git diff ${since}..${branch}. Mark each finding below FIXED or STILL OPEN at its path:line, then look in that diff for anything the fixes broke. Do not review again what did not change. If ${since} is not an ancestor of ${branch} (git merge-base --is-ancestor), the history was rewritten: review git diff ${base}...${branch} in full and say so.`
+    ? `Review round ${round}, a delta review: the step was reviewed in full at ${since}. Read only the fixes: git diff ${since}..${branch}. Mark each finding below FIXED or STILL OPEN at its path:line, then look in that diff for anything the fixes broke. Do not review again what did not change. If ${since} is not an ancestor of ${branch} (git merge-base --is-ancestor), the history was rewritten: review git diff ${base}...${branch} in full and say so. If the fixes include a merge of ${base}, what came in from ${base} is not part of the step: leave it out.${resume ? ` First confirm that ${since} is written as this step's REVIEWED_SHA in the task file (Progress Log or Handoff); if it is not, review git diff ${base}...${branch} in full and say so.` : ''}`
     : `Review round ${round}, the full review. Diff: git diff ${base}...${branch}.`
   return agent(
     `${where}\n${what}\n${BOUNCE_RULE}` + (open.length ? `\nEarlier findings:\n${open.join('\n')}` : ''),
@@ -122,7 +129,7 @@ async function buildUntilGreen(feedback) {
   }
 }
 
-let { built, gate } = await buildUntilGreen(resume && resume.findings.length ? resume.findings : null)
+let { built, gate } = await buildUntilGreen(resume ? resume.findings : null)
 let verdict = null
 let findings = resume ? resume.findings : []
 let reviewedAt = resume ? resume.sha : null
@@ -143,10 +150,12 @@ for (let round = firstRound; built?.status === 'DONE' && gate?.green && round <=
 // The builder's sha is its own claim. Merge only the commit the verifier read from the worktree and the reviewer reviewed.
 const same = (a, b) => !!a && !!b && a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a))
 const verifiedSha = gate?.sha
-const mergeReady = verdict?.verdict === 'merge-ready' && !!gate?.green && same(verdict.reviewedSha, verifiedSha) && same(built?.sha, verifiedSha)
+// A merge-ready verdict that lists a blocking finding contradicts itself: not merged, the lead reads the findings.
+const inconsistent = verdict?.verdict === 'merge-ready' && (verdict.findings || []).some(isBlocking)
+const mergeReady = verdict?.verdict === 'merge-ready' && !inconsistent && !!gate?.green && same(verdict.reviewedSha, verifiedSha) && same(built?.sha, verifiedSha)
 return {
   task, step, branch, worktree,
-  outcome: mergeReady ? 'merge-ready' : built?.status !== 'DONE' ? built?.status || 'FAILED' : !gate?.green ? 'gate-red' : verdict?.verdict || 'not-reviewed',
+  outcome: mergeReady ? 'merge-ready' : built?.status !== 'DONE' ? built?.status || 'FAILED' : !gate?.green ? 'gate-red' : inconsistent ? 'review-inconsistent' : verdict?.verdict || 'not-reviewed',
   sha: mergeReady ? verifiedSha : built?.sha,
   summary: built?.summary,
   kind: verdict?.verdict === 'blocked' ? verdict.kind : built?.kind,
@@ -160,5 +169,5 @@ return {
   leftovers: mergeReady ? (verdict.findings || []).filter((finding) => !isBlocking(finding)) : [],
   // The commit of the last review: pass it as reviewedSha when the planner's fix goes through this workflow again.
   reviewedSha: verdict?.reviewedSha || reviewedAt || '',
-  next: verdict?.verdict === 'bounced' ? 'planner writes the exact fix in the task file; then this workflow again with reviewedSha and findings (one delta review)' : '',
+  next: verdict?.verdict !== 'bounced' ? '' : resume ? 'the lead: BLOCKED needs-decision. The planner\'s fix did not pass its delta review; no further run of this workflow for this step until a person decides' : 'planner writes the exact fix in the task file; then this workflow again with reviewedSha and findings (one delta review)',
 }
