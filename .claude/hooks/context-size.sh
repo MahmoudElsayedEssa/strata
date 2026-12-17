@@ -20,6 +20,8 @@ if [ "${1:-}" = "--check" ]; then
   compacted=$(printf '{"transcript_path":"%s"}' "$t" | sh "$0")
   rm -f "$t"
   case "$loud" in *252k*) ;; *) echo "context-size self-check FAILED: 252k context gave: $loud"; exit 1 ;; esac
+  case "$loud" in *"hand over for size"*"continue with /autopilot in a new session"*) ;; *) echo "context-size self-check FAILED: the message does not tell the lead to hand over: $loud"; exit 1 ;; esac
+  case "$loud" in *"do not stop"*) echo "context-size self-check FAILED: the message still tells the lead not to stop: $loud"; exit 1 ;; esac
   [ -z "$quiet" ] || { echo "context-size self-check FAILED: 92k context gave: $quiet"; exit 1; }
   [ -z "$compacted" ] || { echo "context-size self-check FAILED: just compacted gave: $compacted"; exit 1; }
   [ "$pre" = "rc=0" ] || { echo "context-size self-check FAILED: a 252k session was refused a build: $pre"; exit 1; }
@@ -45,4 +47,4 @@ for key in input_tokens cache_creation_input_tokens cache_read_input_tokens; do
 done
 k=$((n / 1000))
 [ "$n" -ge "$limit" ] || exit 0
-printf '{"systemMessage":"This session now sends about %sk tokens with every call. A new topic is cheaper in a new session.","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Context check: this session re-sends about %sk tokens on every call. If this prompt starts a new topic, say so in one line and suggest a new session. If it continues the current work (the autopilot included), carry on and do not stop or hand over for size: keep big reads in subagents and keep STATE.md and the task Log current so work survives a compaction."}}\n' "$k" "$k"
+printf '{"systemMessage":"This session now sends about %sk tokens with every call. A new topic is cheaper in a new session.","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Context check: this session re-sends about %sk tokens on every call. If this prompt starts a new topic, say so in one line and suggest a new session. If it continues other work, carry on and keep big reads in subagents. If you are the autopilot lead, hand over for size: finish the merge you are on, start no new step, update STATE.md and the task Handoff, then stop with one line: continue with /autopilot in a new session."}}\n' "$k" "$k"

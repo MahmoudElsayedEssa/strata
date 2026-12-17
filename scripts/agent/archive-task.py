@@ -10,8 +10,10 @@ Moved to tasks/archive/<same file name> (appended; nothing is deleted):
   A named block that holds a "#### Step <id>" not yet merged stays; only its merged steps move,
 - all but the last N entries of "## Progress Log" (default 20).
 - with --handoff: every "## Handoff" entry that starts "- Step <id>" or "- <date> Step <id>" for a merged step
-  (a builder's report, "done, waits for review"). An entry stays when its first words say "leftover", or when
-  it names a step whose Contract stays ("For 7s/7t: ..."): the next builder still needs it.
+  (a builder's report, "done, waits for review"). An entry stays when anything in it says work is open
+  ("left", "leftover", "gap", "for the lead", "for T-003", a check id like "T5-5", "not done", "open") or when it
+  names a step that is still open: one with a "#### Step" heading that stays, or one named in a group heading
+  that stays ("#### Cleanup steps 7z1 to 7z12" names 7z1 to 7z12). When in doubt it stays.
 The rest of the Handoff is not touched: which of its items are still open is a judgement, not a rule.
 Run it on the task branch when no step is in flight (a step branch cut earlier still carries the old file).
 It refuses a task file with uncommitted changes: another agent may be writing it.
@@ -27,6 +29,21 @@ import sys
 STEP_ID = r"(\d+[a-z]*\d*(?:-\d+)?)\b"
 STEP_HEADING = re.compile("#### Step " + STEP_ID)
 HANDOFF_ENTRY = re.compile(r"- (?:\d{4}-\d\d-\d\d )?Step " + STEP_ID)
+STILL_OPEN = re.compile(r"\b(leftovers?|left|gaps?|for the lead|notes? for|for T-\d+|T\d+-\d+|not done|open|todo)\b", re.IGNORECASE)
+NAMED_STEP = re.compile(r"(?<![\w-])(?P<name>\d+[a-z]+)(?P<n>\d*)(?:-(?P<part>\d+))?(?: to (?P<name2>\d+[a-z]+)(?P<n2>\d+))?(?![\w-])")
+
+
+def steps_named(heading):
+    """The step ids a heading names: 'Cleanup steps 7z1 to 7z3 and 7m-2' gives 7z1, 7z2, 7z3, 7m2 (and '7m-2')."""
+    found = set()
+    for match in NAMED_STEP.finditer(heading):
+        name, n, part = match.group("name"), match.group("n"), match.group("part") or ""
+        found.update({match.group(0).split(" to ")[0], name + n + part})
+        if match.group("name2") == name and n:
+            found.update(f"{name}{i}" for i in range(int(n), int(match.group("n2")) + 1))
+        elif match.group("name2"):
+            found.add(match.group("name2") + match.group("n2"))
+    return found
 POINTER = "Contracts, Progress Log lines and Handoff entries of merged steps are in `{}` (moved by `scripts/agent/archive-task.py`); search there by step name."
 
 
@@ -80,15 +97,18 @@ def split(text, is_merged, blocks=(), keep_log=20, handoff=False):
     done = set()
     notes = section(lines, "Handoff") if handoff else None
     if notes:
-        open_steps = [match.group(1) for i, line in enumerate(lines) if i not in drop for match in [STEP_HEADING.match(line)] if match]
-        names_open = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(step) for step in open_steps) + r")(?![\w-])") if open_steps else None
-        starts = [i for i in range(notes[0] + 1, notes[1]) if lines[i].startswith("- ")] + [notes[1]]
-        for i, end in zip(starts, starts[1:]):
-            while end > i + 1 and not lines[end - 1].strip():
-                end -= 1
-            entry, body = HANDOFF_ENTRY.match(lines[i]), "\n".join(lines[i:end])
-            if entry and is_merged(entry.group(1).replace("-", "")) and "leftover" not in lines[i][:100].lower() \
-                    and not (names_open and names_open.search(body)):
+        open_steps = set()
+        for i in range(*(contract or (0, 0))):
+            if i not in drop and level(lines[i]) == 4:
+                open_steps |= steps_named(lines[i])
+        names_open = re.compile(r"(?<![\w-])(?:" + "|".join(sorted(map(re.escape, open_steps))) + r")(?![\w-])") if open_steps else None
+        for i in range(notes[0] + 1, notes[1]):
+            entry = HANDOFF_ENTRY.match(lines[i])
+            if not entry or not is_merged(entry.group(1).replace("-", "")):
+                continue
+            end = next((j for j in range(i + 1, notes[1]) if lines[j][:1] not in (" ", "\t")), notes[1])
+            body = "\n".join(lines[i:end])
+            if not STILL_OPEN.search(body) and not (names_open and names_open.search(body)):
                 done.update(range(i, end))
     gone = drop | old_log | done
     kept = [line for i, line in enumerate(lines) if i not in gone]
@@ -119,11 +139,16 @@ def check():
         "## Progress Log (append-only)",
         "- one", "  more", "- two", "- three", "## Handoff", "- keep",
         "- 2026-01-02 Step 7a round 2 (builder): did it", "  second line", "",
-        "- Step 7c-2 done, waits for review. For 7s/7t: the shape is decided", "- Step 7e review leftovers: (a) open",
+        "- Step 7c-2 done, waits for review. For 7s/7t: the shape is decided", "- Step 7e review leftovers: (a) x",
         "- Step 7s done, waits for review", "- Step 7e done on its branch",
+        "- 2026-01-02 Step 7a round 3 (builder): fixed. Gaps for the lead, no code here: R10 no lock",
+        "- Step 7e done. Left for the lead: the T-003 device check", "- Step 7a done; 7z2 after 7z9 merges",
+        "- Step 7a done, see T5-5", "- Step 7e done too", "a paragraph that is not part of the entry above",
     ])
+    assert steps_named("#### Cleanup steps 7z1 to 7z3 and 7m-2 (about 6 tests)") == {"7z1", "7z2", "7z3", "7m-2", "7m2"}
+    assert steps_named("#### Step 7s: page, FR-U1, 16 tests") == {"7s"}
     assert split(text, {"7a", "7c2", "7e"}.__contains__, handoff=True)[3] == [
-        "- 2026-01-02 Step 7a round 2 (builder): did it", "  second line", "- Step 7e done on its branch"]
+        "- 2026-01-02 Step 7a round 2 (builder): did it", "  second line", "- Step 7e done on its branch", "- Step 7e done too"]
     kept, contracts, log, notes = split(text, {"7a", "7c2", "7e"}.__contains__, blocks=["### Step 3", "### Step 7", "#### Cleanup steps 7z1"], keep_log=2)
     assert contracts == ["### Step 3 (old)", "old", "#### Step 7a: x", "a1", "#### Step 7c-2 (leftovers)", "c1",
                          "#### Step 7e, round 3 Contract", "e1", "#### Cleanup steps 7z1 to 7z2", "z"], contracts
