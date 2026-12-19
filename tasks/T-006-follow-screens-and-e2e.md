@@ -169,6 +169,10 @@ Tests are `unittest`, run by the builder with `python3 -m unittest <module>`; fa
 - Contract: when a burst is cut because a tapped element (its `via` label or resource id) took the front out of the app's tested screen (a `cut` move with `by` tap), that element is remembered for the rest of the TEST and no longer aimed at (counted as `aim.outside` or a new `aim.learned`; pick the least invasive and say which in schema.md). Never remembered across tests or runs. No new taps are ever added.
 - Tests (tests/test_bursts.py): `test_a_tap_that_cut_the_burst_is_not_aimed_again_in_the_test` (two bursts, the cutting element is absent from the second burst's targets and the second burst is not cut by it); `test_the_learned_label_is_forgotten_with_the_next_test`; `test_a_cut_without_a_tap_learns_nothing`. Files: strata/bursts.py (and elements.py if needed), tests, docs/schema.md. DoD: own tests green; verifier runs the gate.
 
+### Step F5: web page burst layers (M3d finding, `strata ui` on the M2 run)
+- Cause: strata/web/app.js ~1051 `b.findings.join(', ')` prints `[object Object]` because burst findings are objects `{kind,id,signature}`; ~1053 `if (b.escaped)` is true for an empty array `[]`, so every burst reads "Input escaped". The cut text is also not shown as a cut band label.
+- Contract: tooltip shows the finding ids (`F-0001`); "Input escaped" only when `escaped` has items; a burst with `cut` is marked as cut (tip text "Cut: ..." already exists: keep). Tests in tests/test_web_page.py: `test_burst_tip_names_finding_ids`, `test_empty_escaped_is_not_input_escaped`, `test_nonempty_escaped_is_input_escaped`. Only app.js, tests. DoD: own tests green.
+
 ### Step 5: replay stays honest with followed screens (D09; hard review)
 - `tests/test_replay.py::FollowReplayTest::test_a_recorded_followed_burst_is_cut_at_the_first_followed_screen` (lead R1): through BurstRunner with the fake device: cut at the first followed screen, no tap beyond the recording, differences say cut, class best-effort.
 - `::test_a_step_sent_on_another_screen_is_best_effort` — `differs`: `burst 1: step 2 was sent on ConsumptionActivity, recorded on MobileInternetActivity`.
