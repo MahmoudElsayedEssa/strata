@@ -1275,6 +1275,26 @@ class EndTest(unittest.TestCase):
         found = r.burst(2, [line("10:00:03.000", "tick", pid=PID + 1)], pids=(PID + 1,), now="10:00:04.000")
         self.assertEqual([f["kind"] for f in found], ["process-death"])
 
+    def test_socket_closed_at_event_1_after_a_killing_stressor_is_not_a_finding_but_later_is(self):
+        def failed(time, tid):
+            return [line(time, "--> GET https://staging.example.test/api/a", "okhttp.OkHttpClient", level="D", tid=tid),
+                    line(time, "<-- HTTP FAILED: java.net.SocketException: Socket closed", "okhttp.OkHttpClient", level="D", tid=tid)]
+        for kill, late, expected, killed in ((True, False, [], 1), (True, True, ["http-error"], 0),
+                                             (False, False, ["http-error"], 0)):
+            with self.subTest(kill=kill, late=late):
+                r = Rig(self)
+                r.start()
+                r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+                if kill:
+                    r.observer.on_event({"type": "stressor", "test": "t1", "burst": 2, "name": "process_death",
+                                         "label": "x", "effect": "applied", "detail": "", "values": {}})
+                rows = [marker("10:00:03.000", "t1b2e1")] + (failed("10:00:03.100", 7) if not late else [])
+                if late:
+                    rows += [marker("10:00:03.200", "t1b2e2")] + failed("10:00:03.300", 7)
+                found = r.burst(2, rows, pids=(PID + 1,), now="10:00:04.000")
+                self.assertEqual([f["kind"] for f in found if f["kind"] == "http-error"], expected)
+                self.assertEqual(r.end()["metrics"]["http"]["killedByStress"], killed)
+
     def test_end_run_adds_nothing_in_this_step(self):
         r = Rig(self)
         self.assertEqual(r.observer.end_run(), [])

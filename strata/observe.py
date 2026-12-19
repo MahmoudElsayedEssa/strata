@@ -253,6 +253,8 @@ class _Test:
         self.crash_seen = False        # a crash or an ANR of the app began in the log since the last boundary
         self.tombstones = set()        # process ids of the debuggerd that began a tombstone whose owner is not read yet
         self.label = None              # the stressor applied last (a finding happened after it)
+        self.kill_burst = None         # the burst a kill was recorded in; event 2 of it or later ends the first-event window
+        self.past_first = False        # a marker of event 2 or later has been read since the kill
         self.killed = False            # the process was taken away on purpose (a stressor, or a recovery's force-stop)
         self.activity = None           # the activity in front at the last boundary (or when the screen opened)
         self.pending = []              # findings whose log window is not complete: (id, time, capture, ui dump, window)
@@ -482,14 +484,22 @@ class Observer:
         if not isinstance(record, dict) or t is None or record.get("test") != t.id:
             return
         if record.get("type") == "recovery":  # its force-stop takes the process away: the next boundary expects it
-            t.killed = True
+            self._kill(t, record)
             return
         if record.get("type") != "stressor":
             return
         if str(record.get("detail") or "").startswith("undo:"):  # taking a stressor back is not a new one
             return
         t.label = record.get("label")
-        t.killed = t.killed or (record.get("name") in KILLING_STRESSORS and record.get("effect") == "applied")
+        if record.get("name") in KILLING_STRESSORS and record.get("effect") == "applied":
+            self._kill(t, record)
+
+    @staticmethod
+    def _kill(t, record):
+        t.killed = True
+        t.past_first = False
+        burst = record.get("burst")
+        t.kill_burst = burst if isinstance(burst, int) else t.burst
 
     # -- the backend ----------------------------------------------------------------------------
 
@@ -598,6 +608,7 @@ class Observer:
 
             collect(step("scanner", lambda: t.scanner.feed(row)))
             if own:
+                t.tracker.killed_by_stress = t.killed and not t.past_first  # event 1 after a kill by Strata (F1)
                 collect(step("http", lambda: t.tracker.feed(row)))
             added = found[mark:]
             good = [detection for detection in added if isinstance(detection, detectors.Detection)]
@@ -750,6 +761,8 @@ class Observer:
         found = _MARKER.match(parsed.msg.strip())
         if found and found.group("test") == t.id:
             t.markers.append((detectors.seconds(parsed.time), int(found.group("burst")), int(found.group("event"))))
+            if t.killed and int(found.group("event")) >= 2 and int(found.group("burst")) >= (t.kill_burst or 0):
+                t.past_first = True
 
     def _ours(self, process):
         return process == self.package or process.startswith(self.package + ":")

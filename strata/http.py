@@ -148,6 +148,9 @@ def _percentile(values, percent):
     return ordered[max(rank, 1) - 1]
 
 
+KILL_CAUSED = "SocketException: Socket closed"  # what the run 18-46-33 showed after the process_death stressor
+
+
 class HttpTracker:
     def __init__(self, patterns, loop_count=LOOP_COUNT, loop_seconds=LOOP_SECONDS, start=None, end=None):
         self._request = re.compile(patterns["request"])
@@ -162,9 +165,10 @@ class HttpTracker:
         self._looping = set()
         self._stats = {}
         self._durations = {}
-        self._requests = self._errors = self._loops = self._cancelled = 0
+        self._requests = self._errors = self._loops = self._cancelled = self._killed = 0
         self._tracked = set()  # endpoints with their own entry (at most MAX_ENDPOINTS)
         self._overflow = False
+        self.killed_by_stress = False  # set by the observer: event 1 of a burst after a stressor that killed the app
 
     def feed(self, line) -> List[Detection]:
         parsed = detectors.parse_line(line)
@@ -199,7 +203,7 @@ class HttpTracker:
         return OTHER
 
     def _entry(self, name):
-        return self._stats.setdefault(self._slot(name), {"requests": 0, "errors": 0, "loops": 0, "cancelled": 0})
+        return self._stats.setdefault(self._slot(name), {"requests": 0, "errors": 0, "loops": 0, "cancelled": 0, "killedByStress": 0})
 
     def _on_request(self, line, groups):
         method = (groups.get("method") or "?").upper()
@@ -281,6 +285,11 @@ class HttpTracker:
             if pending:
                 self._entry(pending["name"])["cancelled"] += 1
             return []
+        if self.killed_by_stress and error.rstrip().endswith(KILL_CAUSED):  # Strata killed the app itself
+            self._killed += 1
+            if pending:
+                self._entry(pending["name"])["killedByStress"] += 1
+            return []
         self._errors += 1
         detail = "request failed: " + error
         if not pending:
@@ -300,6 +309,7 @@ class HttpTracker:
             "errors": self._errors,
             "loops": self._loops,
             "cancelled": self._cancelled,
+            "killedByStress": self._killed,
             "timed": len(every),
             "latencyP50Ms": _percentile(every, 50),
             "latencyP90Ms": _percentile(every, 90),
