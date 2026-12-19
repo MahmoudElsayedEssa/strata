@@ -66,6 +66,36 @@ class CancelledTest(unittest.TestCase):
         self.assertEqual(tracker.stats()["errors"], 0)
 
 
+class KilledByStressTest(unittest.TestCase):
+    FAILED = "<-- HTTP FAILED: java.net.SocketException: Socket closed"
+
+    def feed(self, killed):
+        tracker = HttpTracker(PATTERNS)
+        tracker.killed_by_stress = killed
+        found = []
+        for text in (request("12-16 10:00:01.000", "GET", "/v1/a", tid=7), line("12-16 10:00:01.100", self.FAILED, tid=7)):
+            found += tracker.feed(text)
+        return found, tracker.stats()
+
+    def test_socket_closed_right_after_a_killing_stressor_is_counted_not_an_error(self):
+        found, stats = self.feed(True)
+        self.assertEqual(found, [])
+        self.assertEqual((stats["errors"], stats["cancelled"], stats["killedByStress"]), (0, 0, 1))
+        self.assertEqual(stats["endpoints"]["GET /v1/a"]["killedByStress"], 1)
+        self.assertEqual(stats["endpoints"]["GET /v1/a"]["errors"], 0)
+
+    def test_socket_closed_in_any_other_situation_stays_a_finding(self):
+        found, stats = self.feed(False)
+        self.assertEqual([d.kind for d in found], ["http-error"])
+        self.assertEqual((stats["errors"], stats["killedByStress"]), (1, 0))
+
+    def test_another_failure_after_a_kill_stays_a_finding(self):
+        tracker = HttpTracker(PATTERNS)
+        tracker.killed_by_stress = True
+        found = tracker.feed(line("12-16 10:00:01.100", "<-- HTTP FAILED: java.net.UnknownHostException: no host", tid=7))
+        self.assertEqual([d.kind for d in found], ["http-error"])
+
+
 class HttpTest(unittest.TestCase):
     def test_endpoint_is_method_and_path_with_ids_replaced(self):
         self.assertEqual(endpoint("GET", "/v1/users/42/orders"), "GET /v1/users/{id}/orders")
@@ -98,7 +128,7 @@ class HttpTest(unittest.TestCase):
                          {"endpoint": "GET /Saytar/rest/servicemanagement/getGenericConsumptionsV2", "p90Ms": 1413})
         self.assertEqual(stats["slowest"][1]["p90Ms"], 1151)
         self.assertEqual(stats["endpoints"]["POST /Saytar/rest/quickAccess/refreshSession"],
-                         {"requests": 1, "errors": 0, "loops": 0, "cancelled": 0})
+                         {"requests": 1, "errors": 0, "loops": 0, "cancelled": 0, "killedByStress": 0})
 
     def test_4xx_and_5xx_are_errors_per_endpoint(self):
         lines = [
@@ -117,7 +147,7 @@ class HttpTest(unittest.TestCase):
         self.assertFalse(found[0].approximate)
         stats = tracker.stats()
         self.assertEqual(stats["errors"], 3)
-        self.assertEqual(stats["endpoints"]["GET /v1/a"], {"requests": 2, "errors": 1, "loops": 0, "cancelled": 0})
+        self.assertEqual(stats["endpoints"]["GET /v1/a"], {"requests": 2, "errors": 1, "loops": 0, "cancelled": 0, "killedByStress": 0})
         self.assertEqual(stats["endpoints"]["POST /v1/b/{id}"]["errors"], 1)
 
     def test_failed_call_is_paired_with_the_request_on_the_same_thread(self):
@@ -313,7 +343,7 @@ class HttpTest(unittest.TestCase):
         found, tracker = run(lines)
         self.assertEqual(found[0].signature, "GET /v1/a 500")
         self.assertEqual(list(tracker.stats()["endpoints"]), ["GET /v1/a"])
-        self.assertEqual(tracker.stats()["endpoints"]["GET /v1/a"], {"requests": 1, "errors": 1, "loops": 0, "cancelled": 0})
+        self.assertEqual(tracker.stats()["endpoints"]["GET /v1/a"], {"requests": 1, "errors": 1, "loops": 0, "cancelled": 0, "killedByStress": 0})
         # two entries with that path (two methods): the method stays unknown
         lines = [request("12-16 10:00:01.000", "GET", "/v1/a"), response("12-16 10:00:01.100", 200, "/v1/a"),
                  request("12-16 10:00:01.500", "POST", "/v1/a", tid=2), response("12-16 10:00:01.600", 200, "/v1/a", tid=2),
