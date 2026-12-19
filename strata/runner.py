@@ -485,6 +485,20 @@ def _end_observer(observer, recording, errors, ending):
     return ending["answer"]
 
 
+def _taps_at_the_end(options, context, tests, summary):
+    """A backend change found only at the end of the run (R12): the backend flag is recorded when it was given, the
+    taps flag too when both flags were given and a tap test ran (any test not `notrun`). When unsure, over-report."""
+    if options.allow_production_backend is not True:
+        return
+    ran = {t.get("id") for t in summary.get("tests") or [] if isinstance(t, dict) and t.get("state") != "notrun"}
+    taps = any(t["id"] in ran and not (isinstance(t.get("recipe"), dict) and t["recipe"].get("noTap") is True)
+               for t in tests)
+    if options.allow_production_taps is True and taps:
+        context["acknowledged"] = rules.ACK_FLAG + " " + rules.TAPS_FLAG
+    else:
+        context.setdefault("acknowledged", rules.ACK_FLAG)
+
+
 def _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, results_writer,
            ending):
     """The end of a run that has a summary (b to h): the observer's end ran before `run-ended` (`_end_observer`;
@@ -504,6 +518,7 @@ def _close(options, env, recording, folder, run_id, context, tests, started_at, 
             context.setdefault("notes", []).append(
                 "backend changed: %s (seen at the end of the run; no test was left to stop)" % host)
             summary["reason"] = summary.get("reason") or "backend changed: %s" % host
+            _taps_at_the_end(options, context, tests, summary)
         notes = context.setdefault("notes", [])
         for text in ending.get("notes") or []:  # what the end of the run left out (a stop, the wait's limit)
             if text not in notes:

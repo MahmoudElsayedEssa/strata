@@ -607,8 +607,34 @@ class RunTest(RunCase):
         _, data, _ = self.switched_run(profile_without="login_activities", allow_production_backend=True,
                                        allow_production_taps=True)
         self.assertEqual([t["state"] for t in data["tests"] if t["recipe"]["name"] == "taps"][1:], ["notrun"])
-        # t1, a tap test, ended with the switch: it may have tapped, so the opt-in is recorded (over-report)
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
+
+    def test_a_backend_change_found_only_at_the_end_of_the_run_records_the_opt_in(self):
+        change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        cases = (("both flags", dict(allow_production_backend=True, allow_production_taps=True),
+                  "--allow-production-backend --allow-production-taps", "random taps were sent"),
+                 ("backend flag only", dict(allow_production_backend=True), "--allow-production-backend", None),
+                 ("no flag", {}, None, None))
+        for name, flags, expected, line in cases:
+            with self.subTest(name):
+                self.ready_profile()
+                self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+                with mock.patch.object(observe.Observer, "end_run", return_value=change):
+                    outcome = runner.run(self.run_options(recipes=("taps",), **flags),
+                                         self.env(run_test=self.fake_test()))
+                data = self.results_of(outcome)
+                page = (outcome.folder / "report.html").read_text(encoding="utf-8")
+                self.assertEqual(data.get("acknowledged"), expected)
+                self.assertEqual("random taps were sent" in page, line is not None)
+
+    def test_a_backend_change_at_the_end_with_no_tap_test_run_records_no_taps(self):
+        change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+        with mock.patch.object(observe.Observer, "end_run", return_value=change):
+            outcome = runner.run(self.run_options(recipes=("sweep",), allow_production_backend=True,
+                                                  allow_production_taps=True), self.env(run_test=self.fake_test()))
+        self.assertEqual(self.results_of(outcome).get("acknowledged"), "--allow-production-backend")
 
     def test_a_run_refused_for_the_profile_says_no_taps_were_sent(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
