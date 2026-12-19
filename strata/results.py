@@ -197,7 +197,7 @@ class ResultsWriter:
             "seed": test.get("seed"), "events": {"planned": test.get("events"), "sent": sum(b["events"] or 0 for b in bursts)},
             "state": state, "reason": reason, "findingIds": ids, "metrics": None, "bursts": bursts,
             "stressors": copy.deepcopy(seen.get("stressors", [])), "recoveries": copy.deepcopy(seen.get("recoveries", [])),
-            "reopens": 0, "signal": None,
+            "reopens": 0, "signal": None, "flow": {"screens": [], "moves": [], "maxLevel": 0},
         }
 
     def _write(self):

@@ -55,7 +55,8 @@ def entry_for(catalogue, activity):
     return None
 
 
-def label(element):
+def label(element, patterns=()):
+    """The text of a tap target: redacted with `patterns` over the whole text first, then whitespace collapsed and cut."""
     text = (getattr(element, "text", "") or "").strip()
     desc = (getattr(element, "desc", "") or "").strip()
     rid = getattr(element, "resource_id", "") or ""
@@ -68,6 +69,9 @@ def label(element):
     else:
         x, y = element.centre
         out = f"{x},{y}"
+    if patterns:
+        from strata import redact
+        out = redact.redact(out, patterns)
     return " ".join(out.split())[:LABEL_MAX]
 
 

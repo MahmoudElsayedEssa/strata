@@ -1858,6 +1858,40 @@ class FlowRecordTest(unittest.TestCase):
                           "by": "tap", "via": []})
         self.assertIn("level", found[0])
 
+    def test_a_number_crossing_the_cut_leaks_no_digits(self):
+        profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"], "redact_patterns": ["[0-9]{8,}"]}
+        r = rig(self, recipe={**AIMED, "stay": "stay"}, events_planned=40, profile=profile)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml").replace(
+            "بطاقة 1", "Mobile number linked to account: 01012345678")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK]
+        via = r.run()["flow"]["moves"][0]["via"]
+        self.assertNotRegex(via[0], r"[0-9]{3}")
+
+    def test_a_stay_test_without_an_expected_activity_calls_a_move_roam(self):
+        entry = main_entry()
+        del entry["expectedActivity"]
+        r = rig(self, recipe={**STEP_RECIPE, "stay": "stay"}, events_planned=45, test_extra={"screen": entry})
+        r.device.task_answers = [MAIN_TASK, HOME_TASK, MAIN_TASK]
+        moves = r.run()["flow"]["moves"]
+        self.assertTrue(moves)
+        self.assertNotIn("followed", [m["outcome"] for m in moves])
+        self.assertEqual(moves[0]["outcome"], "roam")
+
+    def test_the_tested_screen_carries_its_id(self):
+        r, result = self.run_steps([MAIN_TASK, HOME_TASK, MAIN_TASK], recipe={"stay": "roam"})
+        screens_ = {s["activity"]: s for s in result["flow"]["screens"]}
+        self.assertEqual(screens_["MainActivity"]["screen"], "Main")
+        self.assertIsNone(screens_["HomeActivity"]["screen"])
+
+    def test_a_move_found_by_the_read_after_the_dump_has_no_by(self):
+        r = rig(self, recipe={**AIMED, "stay": "roam"}, events_planned=40)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MAIN_TASK, HOME_TASK]
+        r.device.on(CAT_DUMP, lambda: None)
+        result = r.run()
+        by = {(m["from"], m["to"]): m["by"] for m in result["flow"]["moves"]}
+        self.assertEqual(by.get(("MainActivity", "HomeActivity")), "none")
+
     def test_a_blank_flow_when_nothing_was_read(self):
         r = rig(self, events_planned=100)
         result = r.run()

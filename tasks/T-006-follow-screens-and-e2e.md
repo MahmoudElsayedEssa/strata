@@ -278,3 +278,4 @@ The lead creates branch `T-006` from `main`, starts 1a, 1b, 2 and 3 as parallel 
 
 ## Handoff (READ FIRST if resuming)
 - Step 4a done on branch T-006--s4a (see its Log line); awaits verifier. `activity` in `flow.to_dict()` is the simple name (display); the internal key is the full class name, not in the output. 4b needs `Flow.left`, `tree`, `flow.entry_for`; 4c still owns bursts `skipped`.
+- 2026-12-19 Step 4a review fixes: R1 `flow.label(element, patterns)` redacts the whole text first, then collapses and cuts to 40 (number crossing char 40 leaks no digits); R2 a stay test with no `expectedActivity` calls a non-cut move `roam`; R3 the in-run `results._entry` carries an empty `flow`; R4 `flow.seen` gets the test's screen id on the tested screen; R5 a move found by the read after the dump has `by` `none` and no `via`. Same 9 modules: 546 OK. No gate.

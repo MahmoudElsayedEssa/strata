@@ -257,6 +257,7 @@ class WriterTest(unittest.TestCase):
         self.assertEqual(entry["recipe"], {"name": "taps", "noTap": False, "digest": "aaaa1111aaaa1111"})
         self.assertEqual((entry["seed"], entry["events"]), (11, {"planned": 200, "sent": 200}))
         self.assertEqual(entry["findingIds"], ["F-0001"])
+        self.assertEqual(entry["flow"], {"screens": [], "moves": [], "maxLevel": 0})  # the final entry replaces it
         self.assertEqual([b["n"] for b in entry["bursts"]], [1, 2])
         self.assertEqual(entry["bursts"][0]["eventsFile"], "bursts/b001.mks")
         self.assertEqual(entry["stressors"][0]["name"], "darkmode")

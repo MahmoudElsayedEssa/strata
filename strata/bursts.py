@@ -456,7 +456,7 @@ class _Test:
         if not now or not now[0]:
             return "The front could not be read after a UI tree was read; the taps of that step were left out."
         cut = self._why_not(now)
-        self._front_seen(now, cut)
+        self._front_seen(now, cut, "none")  # found by the read after the dump: no step is known to have caused it
         if cut:
             self.dump_cut = cut
             return "While a UI tree was read, another app or a screen that is not tapped came to the front; the burst was cut."
@@ -481,18 +481,21 @@ class _Test:
             return "roam"
         if self.entry.get("expectedActivity") and self.boundary is not None and self.boundary._expected(activity):
             return "tested"
+        if not self.entry.get("expectedActivity"):
+            return "roam"  # a stay test that names no screen: 4b decides what following is
         return "followed"
 
-    def _front_seen(self, front, cut):
+    def _front_seen(self, front, cut, by=None):
         """Feed the flow from a front read: a change of activity since the last read is a move."""
         if not front or not front[1]:
             return
         package, activity, depth = front
         level = flow.level(depth, self.open_depth if self.open_depth is not None else (None if cut else depth))
         if self.last_screen is not None and flow.full(self.last_screen) != flow.full(activity):
-            self._move(self.last_screen, activity, level, self._outcome(activity, cut))
+            self._move(self.last_screen, activity, level, self._outcome(activity, cut), by)
         if package == self.package:
-            self.flow.seen(activity, level)
+            tested = bool(self.entry.get("expectedActivity")) and self.boundary is not None and self.boundary._expected(activity)
+            self.flow.seen(activity, level, self.entry.get("id") if tested else None)
         self.last_screen = activity
 
     def _cut_move(self, cut):
@@ -502,10 +505,12 @@ class _Test:
             self._move(self.last_screen, found.group(1), None, "blocked")
             self.last_screen = found.group(1)
 
-    def _move(self, frm, to, level, outcome):
-        self.flow.move(frm, to, level, outcome, self.last_by, self.last_via)
+    def _move(self, frm, to, level, outcome, by=None):
+        by = by or self.last_by
+        via = self.last_via if by == self.last_by else []
+        self.flow.move(frm, to, level, outcome, by, via)
         self._emit("screen", test=self.id, burst=self.burst_n, **{"from": flow.simple(frm)}, to=flow.simple(to),
-                   level=level, outcome=outcome, by=self.last_by, via=list(self.last_via))
+                   level=level, outcome=outcome, by=by, via=list(via))
 
     def _sent_by(self, sent):
         """How the step just sent can move the screen, and the labels it tapped (aimed steps only)."""
@@ -519,13 +524,13 @@ class _Test:
 
     def _via(self, step, targets):
         """Labels of the targets whose centres the step taps: redacted, at most 40 characters, at most 5."""
-        patterns = self.session.profile.get("redact_patterns") or ()
+        patterns = tuple(self.session.profile.get("redact_patterns") or ())
         by_centre = {element.centre: element for element in targets or ()}
         found = []
         for line in events._script_lines(step):
             point = _tap_point(line)
             if point in by_centre:
-                text = redact.redact(flow.label(by_centre[point]), patterns)[:flow.LABEL_MAX]
+                text = flow.label(by_centre[point], patterns)
                 if text not in found and len(found) < flow.VIA_MAX:
                     found.append(text)
         return found

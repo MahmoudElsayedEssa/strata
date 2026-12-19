@@ -117,6 +117,12 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(flow.label(el()), "5,10")
         self.assertEqual(len(flow.label(el(text="w" * 100))), 40)
 
+    def test_redaction_comes_before_the_cut(self):
+        text = "Mobile number linked to account: 01012345678"
+        shown = flow.label(elements.Element(0, (0, 0, 10, 20), text=text), ["[0-9]{8,}"])
+        self.assertNotRegex(shown, r"[0-9]{3}")
+        self.assertLessEqual(len(shown), 40)
+
 
 class FullNameTest(unittest.TestCase):
     """T-006 4a (1a R1, R2): screens and moves are keyed by the full class name; `activity` shows the simple name."""
