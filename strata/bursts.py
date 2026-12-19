@@ -67,6 +67,7 @@ class _Test:
         self.ended = False          # an end state (aborted or error) was set
         self.crashed = False        # Monkey reported a crash or an ANR
         self.failed_reopens = 0
+        self.open_depth = None      # task depth at the first front read after an open; None until then
         self.empty_cuts = 0         # cut bursts in a row that landed no input
         self.last_failure = ""
         self.undo = None            # (stressor table entry, its result record) of the last stressor that has an undo
@@ -120,6 +121,7 @@ class _Test:
 
     def _open(self):
         s = self.session
+        self.open_depth = None  # the first front read after each open (start, reopen, recovery) records it (G8)
         try:
             opened = screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, self.journal,
                                          s.policy, s.clock, s.sleep)
@@ -243,8 +245,10 @@ class _Test:
             cut = self._why_not(front)
             if cut:
                 break
+            if self.open_depth is None:
+                self.open_depth = front[2]  # the read that passed `_why_not` is the record; no extra device call
             sent, skipped = step, False
-            if events.ends_with_back(step) and front[2] < 2:  # Back would leave the app (G2); the file on disk is unchanged
+            if events.ends_with_back(step) and not self._back_allowed(front[2]):  # Back could leave the app; the file on disk is unchanged
                 sent, skipped = events.drop_last_back(step), True
                 burst["backSkipped"] = burst.get("backSkipped", 0) + 1
             if carry:
@@ -286,6 +290,13 @@ class _Test:
             final = self._hook("burst_cut", self.id, n)  # ends the watcher; the observer's own cut wins
             final = final if isinstance(final, str) and final else None
         return reached, landed, last or monkey.MonkeyResult(0, True, None, None, None, ""), final or cut, stopped_by
+
+    def _back_allowed(self, depth):
+        """G2, G8: a roam test sends Back with two screens or more in the task; a stay test only above the depth the
+        screen was opened at (fail closed: no record, no Back)."""
+        if self.boundary is not None and self.boundary.stay:
+            return self.open_depth is not None and depth > self.open_depth
+        return depth >= 2
 
     def _steps_failed(self, n, detail, closed):
         if not closed:
