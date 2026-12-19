@@ -1911,5 +1911,190 @@ class FlowRecordTest(unittest.TestCase):
         self.assertEqual(set(result["flow"]), {"screens", "moves", "maxLevel"})
 
 
+PAY_TASK = task(PACKAGE, "com.etisalat.view.pay.PayBillActivity", 3)
+DEEP_TASK = task(PACKAGE, MI, 5)             # three above the depth the screen was opened at (2)
+BACKS = lambda r: r.device.log.count(BACK)   # Backs sent, the boundary's included
+FOLLOW_RECIPE = {"aim": "elements", "burst": 2, "mix": {"tap": 100}, "tapsPerStep": 1, "stay": "stay",
+                 "follow": {"depth": 2, "stepsPerScreen": 5}}
+
+
+class FollowTest(unittest.TestCase):
+    """T-006 step 4b (D01 to D06): a screen opened above the tested one is followed, left by Back, and fails closed."""
+
+    def follow(self, answers, events_planned=2, recipe=None, xml="ui-dump-card-list.xml", **kwargs):
+        r = rig(self, recipe={**FOLLOW_RECIPE, **(recipe or {})}, events_planned=events_planned, **kwargs)
+        r.device.answers[CAT_DUMP] = read(xml)
+        r.device.task_answers = list(answers)
+        return r, r.run()
+
+    def test_a_screen_opened_above_the_tested_one_is_followed(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK])
+        burst = result["bursts"][0]
+        self.assertNotIn("cut", burst)
+        self.assertEqual(r.device.runs, 2)
+        self.assertEqual(burst["stepsOn"], ["MainActivity", "MobileInternetActivity"])
+        self.assertEqual(burst["follow"]["steps"], 1)
+        moves = [(m["to"], m["outcome"]) for m in result["flow"]["moves"]]
+        self.assertEqual(moves[0], ("MobileInternetActivity", "followed"))
+
+    def test_a_followed_screen_is_left_by_back_after_its_steps(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK],
+                                events_planned=4, recipe={"burst": 4, "follow": {"depth": 2, "stepsPerScreen": 2}})
+        burst = result["bursts"][0]
+        self.assertEqual(burst["stepsOn"], ["MainActivity", "MobileInternetActivity", "MobileInternetActivity", "MainActivity"])
+        self.assertEqual(burst["follow"], {"steps": 2, "backs": 1, "left": {"budget": 1}})
+        self.assertEqual(BACKS(r), 1)
+        back = r.index(BACK)
+        self.assertEqual(r.device.log[back + 1], FRONT_TASK)  # the front is read again before anything else
+        self.assertNotIn("cut", burst)
+
+    def test_a_screen_deeper_than_the_depth_is_left_at_once(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, DEEP_TASK, MAIN_TASK, MAIN_TASK])
+        burst = result["bursts"][0]
+        self.assertEqual(burst["follow"]["left"], {"depth": 1})
+        self.assertEqual(burst["stepsOn"], ["MainActivity", "MainActivity"])
+        self.assertEqual((r.device.runs, BACKS(r)), (2, 1))
+
+    def test_a_money_named_screen_is_left_without_a_dump(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, PAY_TASK, MAIN_TASK, MAIN_TASK])
+        self.assertEqual(result["bursts"][0]["follow"]["left"], {"money": 1})
+        self.assertEqual(r.device.log.count(DUMP), 2)  # the two steps on the tested screen, none on PayBillActivity
+        self.assertEqual(result["bursts"][0]["stepsOn"], ["MainActivity", "MainActivity"])
+
+    def test_a_no_capture_screen_is_left_without_a_dump(self):
+        for name, setup in (("policy", lambda r: setattr(r.session, "policy", CapturePolicy([MI], False))),
+                            ("catalogue", lambda r: setattr(r.session, "catalogue", [
+                                {"id": "MI", "expectedActivity": MI, "noCapture": True}]))):
+            with self.subTest(name):
+                r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+                r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+                setup(r)
+                r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MAIN_TASK, MAIN_TASK]
+                burst = r.run()["bursts"][0]
+                self.assertEqual(burst["follow"]["left"], {"noCapture": 1})
+                self.assertEqual(r.device.log.count(DUMP), 2)
+
+    def test_a_followed_screen_showing_a_skip_word_is_left_at_once(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK], xml="ui-dump-pay.xml")
+        burst = result["bursts"][0]
+        self.assertEqual(burst["follow"]["left"], {"money": 1})
+        self.assertEqual(burst["stepsOn"], ["MainActivity", "MainActivity"])  # no step was sent on the followed screen
+        self.assertEqual(BACKS(r), 1)
+        self.assertEqual(burst["aim"]["dumps"], 3)  # the dump of the followed screen counts
+
+    def test_the_tested_screen_with_a_skip_word_is_still_tapped(self):
+        r, result = self.follow([], xml="ui-dump-pay.xml")
+        burst = result["bursts"][0]
+        self.assertEqual(r.device.runs, 2)
+        self.assertEqual(burst["follow"]["left"], {})
+        self.assertEqual(burst["aim"]["targets"] > 0, True)
+        self.assertTrue([t for t in r.device.scripts if "Tap(" in t])
+
+    def test_no_back_when_the_depth_is_unreadable_or_not_recorded(self):
+        today = f"input left the tested screen: {MI} is in front"
+        unreadable = task(PACKAGE, MI, 0)
+        for name, answers in (("not recorded", [MI_TASK]), ("unreadable", [MAIN_TASK, MAIN_TASK, unreadable])):
+            with self.subTest(name):
+                r, result = self.follow(answers)
+                burst = result["bursts"][0]
+                self.assertEqual(burst["cut"], today)
+                self.assertEqual(burst["follow"]["backs"], 0)
+                self.assertEqual(burst["stepsOn"].count("MobileInternetActivity"), 0)
+
+    def test_a_screen_under_the_tested_one_is_cut_and_reopened_as_today(self):
+        under = task(PACKAGE, "com.etisalat.view.home.HomeActivity", 1)
+        same_depth = task(PACKAGE, "com.etisalat.view.home.HomeActivity", 2)   # the tested screen was replaced
+        for name, answer in (("under", under), ("replaced", same_depth)):
+            with self.subTest(name):
+                r, result = self.follow([MAIN_TASK, MAIN_TASK, answer])
+                burst = result["bursts"][0]
+                self.assertTrue(burst["cut"].startswith("input left the tested screen"), burst)
+                self.assertEqual(burst["follow"]["backs"], 0)
+                self.assertEqual(burst["stepsOn"], ["MainActivity"])
+
+    def test_blocked_login_and_other_app_still_cut_with_follow_on(self):
+        login = task(PACKAGE, "com.etisalat.view.login.LoginActivity", 3)
+        profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"], "blocked_screens": [PIN_ACTIVITY]}
+        pin = task(PACKAGE, PIN_ACTIVITY, 3)
+        for name, answer, text in (("blocked", pin, "blocked screen"), ("login", login, "login screen"),
+                                   ("other app", LAUNCHER_TASK, "input left the app")):
+            with self.subTest(name):
+                r, result = self.follow([MAIN_TASK, MAIN_TASK, answer], profile=profile)
+                burst = result["bursts"][0]
+                self.assertTrue(burst["cut"].startswith(text), burst)
+                self.assertEqual(burst["follow"]["backs"], 0)
+
+    def test_leaving_is_bounded(self):
+        r = rig(self, recipe={**FOLLOW_RECIPE, "burst": 4, "follow": {"depth": 2, "stepsPerScreen": 1}}, events_planned=4)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.on(OPEN, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+        r.device.on(DUMP, lambda: r.device.answers.update({FRONT: activity(PACKAGE, MI)}))  # Back does not leave it
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK] + [MI_TASK] * 6
+        result = r.run()
+        burst = result["bursts"][0]
+        self.assertEqual(burst["follow"]["backs"], 3)  # depth + 1
+        self.assertEqual(burst["cut"], f"follow could not leave {MI}")
+        self.assertTrue(burst["reopened"])
+
+    def test_a_burst_ending_on_a_followed_screen_goes_back_before_the_boundary(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MAIN_TASK])
+        burst = result["bursts"][0]
+        self.assertEqual(burst["follow"]["left"], {"end": 1})
+        self.assertEqual((burst["follow"]["backs"], BACKS(r)), (1, 1))
+        self.assertFalse(burst["reopened"])
+        self.assertNotIn("cut", burst)
+        boundary = boundary_commands(r.device)
+        self.assertGreater(boundary[0], r.index(BACK))
+
+    def test_a_followed_screen_uses_its_catalogue_blocked_texts(self):
+        entry = {"id": "MI", "expectedActivity": MI, "blocked": {"texts": ["بطاقة 1"]}}
+        for name, catalogue, left in (("blocked", [entry], {"money": 1}), ("no entry", [], {})):
+            with self.subTest(name):
+                r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+                r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+                r.session.catalogue = catalogue
+                r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK]
+                burst = r.run()["bursts"][0]
+                self.assertEqual(burst["follow"]["left"].get("money"), left.get("money"))
+                self.assertEqual("MobileInternetActivity" in burst["stepsOn"], not left)  # the blocked label keeps every tap off the screen
+
+    def test_followed_steps_spend_the_test_budget(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK], events_planned=4,
+                                recipe={"burst": 4})
+        self.assertEqual(result["events"]["sent"], 4)
+        self.assertLessEqual(result["events"]["sent"], 4)
+        self.assertGreater(result["bursts"][0]["follow"]["steps"], 0)
+
+    def test_an_observer_cut_during_a_followed_step_stops_the_burst(self):
+        holder = {}
+        hooks = types.SimpleNamespace(burst_cut_seen=lambda test_id: CUT_PIN if holder["r"].device.runs >= 2 else None)
+        r = rig(self, recipe={**FOLLOW_RECIPE, "burst": 4}, events_planned=4, hooks=hooks)
+        holder["r"] = r
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK]
+        burst = r.run()["bursts"][0]
+        self.assertEqual(burst["cut"], CUT_PIN)
+        self.assertEqual(r.device.runs, 2)
+
+    def test_follow_off_keeps_todays_cut(self):
+        recipe = {k: v for k, v in FOLLOW_RECIPE.items() if k != "follow"}
+        r = rig(self, recipe=recipe, events_planned=2)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK]
+        burst = r.run()["bursts"][0]
+        self.assertEqual(burst["cut"], f"input left the tested screen: {MI} is in front")
+        self.assertNotIn("follow", burst)
+        self.assertEqual(burst["stepsOn"], ["MainActivity"])
+        self.assertEqual(burst["follow"] if "follow" in burst else None, None)
+
+    def test_a_roam_test_does_not_follow(self):
+        r = rig(self, recipe={**FOLLOW_RECIPE, "stay": "roam"}, events_planned=2)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK]
+        burst = r.run()["bursts"][0]
+        self.assertNotIn("follow", burst)
+        self.assertEqual(BACKS(r), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
