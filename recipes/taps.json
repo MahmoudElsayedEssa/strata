@@ -1,7 +1,8 @@
 {
   "name": "taps",
-  "description": "Random taps and swipes at a human pace.",
+  "description": "Taps at the buttons, fields and rows on screen, and swipes, at a human pace.",
   "noTap": false,
+  "aim": "elements",
   "events": 1000,
   "burst": 100,
   "throttleMs": 250,

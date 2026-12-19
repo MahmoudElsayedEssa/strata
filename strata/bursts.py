@@ -8,7 +8,7 @@ Strata ends only this test, in exactly one state (FR-K6); the plan goes on (the 
 """
 from pathlib import Path
 
-from strata import events, measure, monkey, ready, redact, screens
+from strata import elements, events, measure, monkey, ready, recipes, redact, screens
 from strata.adb import DeviceTimeout
 from strata.boundary import Boundary, _listed
 from strata.engine import blank_result
@@ -72,6 +72,7 @@ class _Test:
         self.last_failure = ""
         self.undo = None            # (stressor table entry, its result record) of the last stressor that has an undo
         self.notes = []
+        self.aimed = None           # the burst being made step by step (`"aim": "elements"`), else None
 
     # -- the test -------------------------------------------------------------------------------
 
@@ -193,7 +194,9 @@ class _Test:
                  "rssMb": None, "stressor": None, "findings": [], "recovery": False, "reopened": False,
                  "back": False, "escaped": []}
         self.result["bursts"].append(burst)
-        (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1)
+        if self.aimed is not None:
+            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0}
+        (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1); an aimed burst grows step by step
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
             self._end("aborted", str(answer["abort"]), answer.get("signal"))
@@ -236,7 +239,18 @@ class _Test:
         """
         reached, landed, cut, stopped_by, last, closed = 0, 0, None, None, None, False
         carry = []  # markers of a step that sent nothing: they go with the next step that is sent
-        for step in events.split_steps(script):
+        aimed = self.aimed
+        steps = iter(events.split_steps(script)) if aimed is None else None
+        while True:
+            plan = None
+            if aimed is None:
+                step = next(steps, None)
+                if step is None:
+                    break
+            else:
+                plan = aimed.plan()
+                if not plan:
+                    break
             seen = self._hook("burst_cut_seen", self.id)  # the observer stopped Monkey itself: no further step
             if isinstance(seen, str) and seen:
                 cut = seen
@@ -247,9 +261,12 @@ class _Test:
                 break
             if self.open_depth is None:
                 self.open_depth = front[2]  # the read that passed `_why_not` is the record; no extra device call
-            sent, skipped = step, False
+            left = 0
+            if plan is not None:  # the dump comes after the front read and before this step is put on the device (D4)
+                step, left = self._aim(aimed, plan, front, burst)
+            sent, skipped = step, left
             if events.ends_with_back(step) and not self._back_allowed(front[2]):  # Back could leave the app; the file on disk is unchanged
-                sent, skipped = events.drop_last_back(step), True
+                sent, skipped = events.drop_last_back(step), skipped + 1
                 burst["backSkipped"] = burst.get("backSkipped", 0) + 1
             if carry:
                 sent = events.HEADER + "".join(f"{line}\n" for line in carry + events._script_lines(sent))
@@ -290,6 +307,43 @@ class _Test:
             final = self._hook("burst_cut", self.id, n)  # ends the watcher; the observer's own cut wins
             final = final if isinstance(final, str) and final else None
         return reached, landed, last or monkey.MonkeyResult(0, True, None, None, None, ""), final or cut, stopped_by
+
+    def _aim(self, aimed, plan, front, burst):
+        """The next aimed step `(text, taps left out)`: one UI dump when the step holds a tap, then the step is
+        appended to the burst file (on disk before it is sent, FR-I1)."""
+        targets = self._targets(front, burst["aim"]) if events.holds_tap(plan) else None
+        step, left = aimed.build(plan, targets)
+        (self.folder / burst["eventsFile"]).write_bytes(aimed.text.encode("utf-8"))
+        return step, left
+
+    def _targets(self, front, counts):
+        """The elements a tap may go to on the screen in front, from one journaled dump; `[]` (a note, once) when the
+        screen is not captured (FR-S12) or the tree cannot be read: taps are then left out, never aimed at random points (G5)."""
+        activity = front[1]
+        if self.entry.get("noCapture") or not self.session.policy.may_take(activity, self.entry.get("id")):
+            return self._aim_note(f"Taps on {activity} were left out: its screen is not captured, so no UI tree was read to aim them.")
+        counts["dumps"] += 1
+        try:
+            items = elements.parse(screens._read_dump(self.device, self.journal))
+        except Exception as error:  # a dump that fails costs the taps of this step, not the test
+            items, problem = [], f"{type(error).__name__}: {error}"
+        else:
+            problem = "no elements in the answer"
+        if not items:
+            counts["failed"] += 1
+            return self._aim_note(f"The UI tree could not be read before a step ({problem}); its taps were left out.")
+        blocked = self.entry.get("blocked") or {}
+        found = elements.targets(items, self.area, blocked.get("texts") or (), blocked.get("ids") or ())
+        counts["targets"] += len(found)
+        counts["skipped"] += elements.clickable_in_area(items, self.area) - len(found)
+        if not found:
+            return self._aim_note(f"No element on {activity} may be tapped (none, or all on the skip list); its taps were left out.")
+        return found
+
+    def _aim_note(self, note):
+        if note not in self.notes:
+            self.notes.append(note)
+        return []
 
     def _back_allowed(self, depth):
         """G2, G8: a roam test sends Back with two screens or more in the task; a stay test only above the depth the
@@ -376,7 +430,9 @@ class _Test:
             self._end("aborted", f"blocked screen {found[1]} in front before a burst, after Back and a reopen")
 
     def _script(self, n, entry):
-        """`(text, seed, number of events)` of burst `n`: generated, or the recorded file's bytes unchanged."""
+        """`(text, seed, number of events)` of burst `n`: generated, or the recorded file's bytes unchanged.
+        An aimed burst starts as the header alone and `self.aimed` makes the rest (a replay always reads the file)."""
+        self.aimed = None
         if entry is not None:
             base = Path(self.replay.get("folder") or self.folder)
             path = Path(entry["eventsFile"])
@@ -386,6 +442,9 @@ class _Test:
             return text, seed, events.count_events(text)
         seed = events.burst_seed(self.test["seed"], n)
         count = min(self.burst_size, self.planned - self.sent)
+        if recipes.aim(self.recipe) == "elements":  # made step by step, each after its own look at the screen
+            self.aimed = events.AimedBurst(seed, self.recipe, self.area, count, f"{self.id}b{n}")
+            return events.HEADER, seed, count
         return events.make_burst(seed, self.recipe, self.area, count, f"{self.id}b{n}"), seed, count
 
     def _measure(self, reached, burst):

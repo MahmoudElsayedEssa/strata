@@ -196,6 +196,17 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((options.plan, options.yes, options.allow_production_backend, options.json, options.dry_run),
                          ("nightly", True, True, True, True))
 
+    def test_run_json_with_an_aimed_recipe(self):
+        """T-005 step 2b (D7): the `taps` recipe aims at elements and `run --recipe taps --json` needs no new flag."""
+        from strata import recipes
+        run = self.patch("strata.runner.run", return_value=runner.Outcome(0, "run-1", None))
+        code, _, err = call("run", "--screen", "A", "--recipe", "taps", "--json")
+        self.assertEqual(code, 0, err)
+        options = run.call_args[0][0]
+        self.assertEqual((options.recipes, options.json), (("taps",), True))
+        self.assertEqual(recipes.load_recipe(options.recipes[0])["aim"], "elements")
+        self.assertEqual(recipes.aim(recipes.load_recipe("fast")), "random")
+
     def test_allow_production_taps_reaches_the_runner(self):
         run = self.patch("strata.runner.run")
         call("run", "--allow-production-backend", "--allow-production-taps")

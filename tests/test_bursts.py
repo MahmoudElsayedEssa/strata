@@ -1506,5 +1506,143 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(r.journal.pending(), [])
 
 
+DUMP = f"uiautomator dump {screens.DUMP_FILE}"
+CAT_DUMP = f"cat {screens.DUMP_FILE}"
+AIMED = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "doubleTap": 10, "longPress": 10, "scroll": 30}, "stay": "roam"}
+
+
+def point(line):
+    x, y = line[line.index("(") + 1:line.index(")")].split(",")[:2]
+    return int(x), int(y)
+
+
+class AimedBurstTest(unittest.TestCase):
+    """T-005 step 2b (D4, G5, FR-S12): `"aim": "elements"` sends taps to the elements of one UI dump read before each
+    step that holds a tap, after the front read and never between a step's `put_script` and its Monkey run."""
+
+    def rig(self, xml="ui-dump-card-list.xml", **kwargs):
+        r = rig(self, **{"recipe": AIMED, "events_planned": 40, **kwargs})
+        if xml is not None:
+            r.device.answers[CAT_DUMP] = read(xml)
+        return r
+
+    def taps(self, r):
+        return [line for text in r.device.scripts for line in events._script_lines(text) if line.startswith(("Tap(", "PressAndHold("))]
+
+    def test_one_dump_before_each_step_that_holds_a_tap(self):
+        r = self.rig()
+        seen = []
+        r.device.on_script = lambda text: seen.append(
+            (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8").endswith(text.split("start data >>\n", 1)[1]))
+        result = r.run()
+        log = r.device.log
+        steps = r.device.scripts
+        self.assertGreaterEqual(len(steps), 2)
+        self.assertEqual(seen, [True] * len(steps))  # each step is the end of the file on disk when it is sent
+        holding = [s for s in steps if any(l.startswith(("Tap(", "PressAndHold(")) for l in events._script_lines(s))]
+        self.assertEqual(log.count(DUMP), len(holding))
+        self.assertEqual(log.count(CAT_DUMP), len(holding))
+        runs = [i for i, line in enumerate(log) if line == MONKEY]
+        self.assertEqual(len(runs), len(steps))
+        heredocs = [i for i, line in enumerate(log) if line.startswith(HEREDOC)]
+        for put, run in zip(heredocs, runs):
+            between = log[put + 1:run]
+            self.assertFalse([c for c in between if c == DUMP or c == CAT_DUMP], between)  # never between put_script and Monkey
+        for number, put in enumerate(heredocs):
+            before = log[(heredocs[number - 1] if number else 0):put]
+            if steps[number] in holding:
+                self.assertIn(DUMP, before)
+                self.assertLess(max(i for i, c in enumerate(before) if c == FRONT_TASK), before.index(DUMP))  # after the front read
+            else:
+                self.assertNotIn(DUMP, before)
+        self.assertTrue(self.taps(r))
+        for line in self.taps(r):
+            self.assertEqual(point(line), (540, 360), line)  # the one clickable row of the dump
+        self.assertEqual(result["bursts"][0]["aim"]["dumps"], len(holding))
+        self.assertEqual(result["events"]["sent"], 40)
+
+    def test_a_recipe_without_taps_reads_no_dump(self):
+        r = self.rig(recipe={**AIMED, "mix": {"scroll": 80, "back": 20}})
+        result = r.run()
+        self.assertEqual(r.device.log.count(DUMP), 0)
+        self.assertEqual(result["bursts"][0]["aim"], {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0})
+
+    def test_a_screen_not_captured_gets_no_taps_and_no_dump(self):
+        r = self.rig()
+        r.session.policy = CapturePolicy([], True)
+        result = r.run()
+        self.assertEqual(r.device.log.count(DUMP), 0)
+        self.assertEqual(r.device.log.count(CAT_DUMP), 0)
+        self.assertEqual(self.taps(r), [])
+        self.assertTrue(r.device.scripts)  # the other events still go
+        self.assertTrue(any("not captured" in note for note in result["notes"]), result["notes"])
+        self.assertEqual(result["bursts"][0]["aim"]["dumps"], 0)
+        self.assertEqual(result["events"]["sent"], 40)
+
+    def test_a_screen_listed_as_no_capture_gets_no_dump(self):
+        r = self.rig()
+        r.session.policy = CapturePolicy([MAIN], False)
+        r.run()
+        self.assertEqual(r.device.log.count(DUMP), 0)
+        self.assertEqual(self.taps(r), [])
+
+    def test_a_catalogue_no_capture_entry_gets_no_dump(self):
+        r = self.rig()
+        r.test["screen"] = main_entry(noCapture=True)
+        r.run()
+        self.assertEqual(r.device.log.count(DUMP), 0)
+        self.assertEqual(self.taps(r), [])
+
+    def test_a_failed_dump_leaves_the_taps_out_and_the_test_goes_on(self):
+        for label, prepare in (("empty", lambda r: r.device.answers.update({CAT_DUMP: ""})),
+                               ("broken", lambda r: r.device.answers.update({CAT_DUMP: "<hierarchy><node"})),
+                               ("timeout", lambda r: r.device.on(CAT_DUMP, lambda: (_ for _ in ()).throw(DeviceTimeout("uiautomator"))))):
+            with self.subTest(label):
+                r = self.rig()
+                prepare(r)
+                result = r.run()
+                self.assertEqual((result["state"], result["reason"]), ("passed", None))
+                self.assertEqual(self.taps(r), [])
+                self.assertTrue(r.device.scripts)
+                aim = result["bursts"][0]["aim"]
+                self.assertGreater(aim["failed"], 0)
+                self.assertEqual(aim["targets"], 0)
+                self.assertTrue(any("UI tree" in note for note in result["notes"]), result["notes"])
+                self.assertEqual(result["events"]["sent"], 40)
+
+    def test_burst_records_aim_counts(self):
+        r = self.rig(xml="ui-dump-pay.xml")
+        result = r.run()
+        aim = result["bursts"][0]["aim"]
+        self.assertGreater(aim["dumps"], 0)
+        self.assertEqual(aim["failed"], 0)
+        self.assertEqual(aim["targets"], aim["dumps"])      # only `Details` is a target on this screen
+        self.assertEqual(aim["skipped"], 8 * aim["dumps"])  # nine clickable elements are in the area; eight show a skip text
+        self.assertTrue(self.taps(r))
+        for line in self.taps(r):
+            self.assertEqual(point(line), (540, 820), line)
+
+    def test_a_random_recipe_has_no_aim_key_and_reads_no_dump(self):
+        r = self.rig(recipe={**AIMED, "aim": "random"})
+        result = r.run()
+        self.assertNotIn("aim", result["bursts"][0])
+        self.assertEqual(r.device.log.count(DUMP), 0)
+        r = self.rig(recipe={key: value for key, value in AIMED.items() if key != "aim"})
+        self.assertNotIn("aim", r.run()["bursts"][0])
+
+    def test_the_catalogue_entry_blocked_texts_are_left_out(self):
+        r = self.rig(xml="ui-dump-pay.xml")
+        r.test["screen"] = main_entry(blocked={"ids": [], "texts": ["details"]})
+        result = r.run()
+        self.assertEqual(self.taps(r), [])
+        self.assertEqual(result["bursts"][0]["aim"]["targets"], 0)
+
+    def test_the_burst_file_holds_the_whole_burst_and_splits_into_the_steps_sent(self):
+        r = self.rig()
+        r.run()
+        written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+        self.assertEqual(events.split_steps(written), r.device.scripts)
+
+
 if __name__ == "__main__":
     unittest.main()

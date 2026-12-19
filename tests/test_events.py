@@ -1,4 +1,5 @@
 import re
+import types
 import unittest
 from pathlib import Path
 
@@ -30,6 +31,10 @@ def body(script):
 def numbers(line):
     inside = line[line.index("(") + 1 : line.rindex(")")]
     return [int(p) for p in inside.split(",") if re.fullmatch(r"-?\d+", p)]
+
+
+def body_text(step):
+    return step.split("start data >>\n", 1)[1]
 
 
 def kind(line):
@@ -375,6 +380,105 @@ class SplitStepsTest(unittest.TestCase):
             steps = split_steps(script)
             self.assertEqual(sum(events.count_events(s) for s in steps), events.count_events(script))
             self.assertEqual(sum(position(s, 10 ** 6) for s in steps), position(script, 10 ** 6))
+
+
+class AimedStepTest(unittest.TestCase):
+    """T-005 step 2b (D4, G5, D6): a burst made step by step, its tap points taken from a list of targets."""
+
+    AREA = Area(64, 192, 1015, 2207)
+    MIX = {"tap": 20, "doubleTap": 15, "longPress": 15, "scroll": 20, "fling": 10, "pinch": 5, "back": 10, "text": 5}
+    CENTRES = [(100, 300), (540, 800), (900, 1500), (300, 2000)]
+
+    def targets(self):
+        return [types.SimpleNamespace(centre=c) for c in self.CENTRES]
+
+    def make(self, count=120, seed=5):
+        return events.AimedBurst(seed, {"mix": self.MIX}, self.AREA, count, "t1b1")
+
+    def steps(self, aimed, targets):
+        out, left = [], 0
+        while True:
+            plan = aimed.plan()
+            if not plan:
+                return out, left
+            text, lost = aimed.build(plan, targets)
+            out.append(text)
+            left += lost
+
+    def test_tap_points_are_target_centres(self):
+        aimed = self.make()
+        out, left = self.steps(aimed, self.targets())
+        self.assertEqual(left, 0)
+        lines = [l for step in out for l in body(step) if kind(l) != "RunCmd"]
+        kinds = {kind(l) for l in lines}
+        self.assertTrue({"Tap", "PressAndHold", "Drag", "PinchZoom", "DispatchString", "DispatchPress"} <= kinds, kinds)
+        for line in lines:
+            if kind(line) in ("Tap", "PressAndHold"):
+                self.assertIn(tuple(numbers(line)[:2]), self.CENTRES, line)
+        doubles = events.AimedBurst(3, {"mix": {"doubleTap": 1}}, self.AREA, 30, "m")
+        taps = [l for step in self.steps(doubles, self.targets())[0] for l in body(step) if kind(l) == "Tap"]
+        self.assertEqual(len(taps), 30)
+        self.assertEqual(taps[0::2], taps[1::2])  # both taps of a double tap at one centre
+        self.assertEqual(sum(events.count_events(s) for s in out), 120)
+
+    def test_other_kinds_are_as_a_random_burst_draws_them(self):
+        aimed = self.make()
+        out, _ = self.steps(aimed, self.targets())
+        for line in (l for step in out for l in body(step)):
+            if kind(line) == "Drag":
+                x1, y1, x2, y2, _ = numbers(line)
+                self.assertTrue(self.AREA.left <= x1 <= self.AREA.right and self.AREA.top <= min(y1, y2) and max(y1, y2) <= self.AREA.bottom, line)
+
+    def test_no_targets_leaves_the_taps_out(self):
+        for empty in ([], None):
+            with self.subTest(empty=empty):
+                aimed = self.make()
+                out, left = self.steps(aimed, empty)
+                lines = [l for step in out for l in body(step)]
+                self.assertFalse([l for l in lines if kind(l) in ("Tap", "PressAndHold")])
+                self.assertGreater(left, 0)
+                self.assertEqual(left + sum(events.count_events(s) for s in out), 120)  # a left-out tap still spends its place
+                self.assertTrue([l for l in lines if kind(l) == "Drag"])
+
+    def test_holds_tap_says_whether_a_step_needs_targets(self):
+        aimed = events.AimedBurst(1, {"mix": {"scroll": 50, "back": 50}}, self.AREA, 60, "m")
+        plans = []
+        while True:
+            plan = aimed.plan()
+            if not plan:
+                break
+            plans.append(plan)
+            aimed.build(plan, None)
+        self.assertTrue(plans)
+        self.assertFalse(any(events.holds_tap(p) for p in plans))
+        self.assertTrue(events.holds_tap(events.AimedBurst(1, {"mix": {"tap": 1}}, self.AREA, 5, "m").plan()))
+
+    def test_aimed_steps_join_into_a_burst_that_splits_the_same_way(self):
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                aimed = self.make(count=130, seed=seed)
+                out, _ = self.steps(aimed, self.targets())
+                joined = events.HEADER + "".join(body_text(step) for step in out)
+                self.assertEqual(aimed.text, joined)
+                self.assertEqual(split_steps(joined), out)
+                self.assertGreater(len(out), 2)
+
+    def test_the_same_seed_and_targets_give_the_same_burst(self):
+        first, second = self.make(), self.make()
+        self.steps(first, self.targets())
+        self.steps(second, self.targets())
+        self.assertEqual(first.text, second.text)
+        third = self.make(seed=6)
+        self.steps(third, self.targets())
+        self.assertNotEqual(first.text, third.text)
+
+    def test_a_step_holds_at_most_twenty_events_and_ends_after_a_back(self):
+        aimed = self.make(count=200)
+        out, _ = self.steps(aimed, self.targets())
+        for step in out:
+            self.assertLessEqual(events.count_events(step), 20)
+            inputs_ = inputs(step)
+            self.assertNotIn(events.BACK_LINE, inputs_[:-1])
 
 
 if __name__ == "__main__":

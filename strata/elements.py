@@ -144,3 +144,14 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
                 continue
         found.append(item)
     return sorted(found, key=lambda item: (item.bounds[1], item.bounds[0], item.index))
+
+
+def clickable_in_area(items: List[Element], area) -> int:
+    """How many clickable elements have a centre inside the area and a size: what `targets` starts from."""
+    count = 0
+    for item in items:
+        x, y = item.centre
+        if item.clickable and area.left <= x <= area.right and area.top <= y <= area.bottom \
+                and item.bounds[2] > item.bounds[0] and item.bounds[3] > item.bounds[1]:
+            count += 1
+    return count
