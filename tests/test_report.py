@@ -649,3 +649,65 @@ class ReportTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def flow_test(**changes):
+    flow = {
+        "maxLevel": 1,
+        "screens": [
+            {"activity": "Browser", "screen": None, "level": 1, "visits": 0, "steps": 0, "events": 0, "left": {}, "tree": None},
+            {"activity": "ConsumptionActivity", "screen": "MyUsage", "level": 0, "visits": 2, "steps": 5, "events": 40,
+             "left": {"budget": 1}, "tree": "trees/s1.xml"},
+            {"activity": "MobileInternetActivity", "screen": None, "level": 1, "visits": 1, "steps": 2, "events": 9,
+             "left": {}, "tree": None},
+        ],
+        "moves": [{"from": "ConsumptionActivity", "to": "MobileInternetActivity", "level": 1, "count": 3, "by": "tap",
+                   "via": ["Mobile Internet"], "outcome": "followed"}],
+    }
+    return one_test(flow=flow, **changes)
+
+
+class FlowSectionTest(unittest.TestCase):
+    def test_each_test_lists_screens_and_moves(self):
+        page = report.render(small(tests=[flow_test()]))
+        words = text_of(page)
+        self.assertIn("Screens reached", words)
+        self.assertIn("ConsumptionActivity MyUsage 0 2 5 40 budget 1", words)
+        self.assertIn("ConsumptionActivity \u2192 MobileInternetActivity tap Mobile Internet 3 1 followed", words)
+        self.assertIn('href="tests/t1/trees/s1.xml"', page)
+
+    def test_screens_never_visited_come_last_marked_passed_through(self):
+        words = text_of(report.render(small(tests=[flow_test()])))
+        self.assertLess(words.index("MobileInternetActivity 1 1 2"), words.index("Browser"))
+        self.assertIn("Browser passed through", words)
+
+    def test_results_without_flow_render(self):
+        for test in (one_test(), one_test(flow=None), one_test(flow={"screens": "x", "moves": [3]})):
+            page = report.render(small(tests=[test]))
+            self.assertNotIn("Screens reached", page)
+
+    def test_the_shareable_copy_leaves_labels_and_tree_links_out(self):
+        page = report.render(small(tests=[flow_test()]), shareable=True)
+        self.assertNotIn("Mobile Internet<", page)
+        self.assertNotIn("trees/s1.xml", page)
+        self.assertIn("MobileInternetActivity", page)
+
+    def test_flow_text_is_escaped(self):
+        test = flow_test()
+        test["flow"]["screens"][1]["activity"] = "<script>x</script>"
+        test["flow"]["moves"][0]["via"] = ["<b>y</b>"]
+        page = report.render(small(tests=[test]))
+        self.assertNotIn("<script>x", page)
+        self.assertNotIn("<b>y", page)
+        self.assertIn("&lt;b&gt;y", page)
+
+
+class CancelledTest(unittest.TestCase):
+    def test_cancelled_calls_are_shown(self):
+        metrics = full_metrics()
+        metrics["http"]["cancelled"] = 7
+        words = text_of(report.render(small(tests=[one_test(metrics=metrics)])))
+        self.assertIn("7 cancelled", words)
+
+    def test_no_cancelled_figure_when_absent(self):
+        self.assertNotIn("cancelled", text_of(report.render(small(tests=[one_test()]))))

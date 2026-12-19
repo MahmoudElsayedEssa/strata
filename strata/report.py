@@ -722,12 +722,54 @@ def _test_details(tests, shareable):
         capture_html = ""
         if capture and not shareable:
             capture_html = _capture_line("Capture", capture, _text(test.get("id")), "evidence/aborted.png", inline=True)
+        cancelled = _dict(_dict(test.get("metrics")).get("http")).get("cancelled")
+        if cancelled:
+            words.append("%s cancelled HTTP calls (not errors)" % _text(cancelled))
         if words or capture_html:
             items.append("<li><strong>%s</strong>: %s%s</li>" % (_e(test.get("id")), _e("; ".join(words)),
                                                                 capture_html))
+    flows = [part for test in tests for part in _flow(test, shareable)]
     if not items:
+        return flows
+    return ["<h3>Test details</h3>", "<ul>%s</ul>" % "".join(items)] + flows
+
+
+def _flow(test, shareable):
+    flow = _dict(test.get("flow"))
+    screens = _dicts(flow.get("screens"))
+    moves = _dicts(flow.get("moves"))
+    if not screens and not moves:
         return []
-    return ["<h3>Test details</h3>", "<ul>%s</ul>" % "".join(items)]
+    test_id = _text(test.get("id"))
+    # Screens that were seen come first; those with no visit (other apps' activities) come last.
+    screens = sorted(screens, key=lambda item: not (isinstance(item.get("visits"), int) and item["visits"] > 0))
+    rows = []
+    for item in screens:
+        visited = isinstance(item.get("visits"), int) and item["visits"] > 0
+        left = ", ".join("%s %s" % (_text(reason), _text(count)) for reason, count in _dict(item.get("left")).items())
+        name = _e(item.get("activity"))
+        tree = _text(item.get("tree"))
+        if tree and not shareable and not tree.startswith(("/", "..")) and ":" not in tree:
+            name = "<a href=\"tests/%s/%s\">%s</a>" % (_e(test_id), _e(tree), name)
+        if not visited:
+            name += " <span class=\"muted\">passed through</span>"
+        cells = [name, _e(item.get("screen")), _figure(item.get("level")), _figure(item.get("visits")),
+                 _figure(item.get("steps")), _figure(item.get("events")), _e(left)]
+        rows.append("<tr>%s</tr>" % "".join("<td>%s</td>" % cell for cell in cells))
+    out = ["<h3>Screens reached, %s</h3>" % _e(test_id)]
+    if rows:
+        head = "".join("<th scope=\"col\">%s</th>" % name for name in ("Screen", "Id", "Level", "Visits", "Steps", "Events", "Left"))
+        out.append("<div class=\"table-wrap\"><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>" % (head, "".join(rows)))
+    move_rows = []
+    for move in moves:
+        via = "" if shareable else ", ".join(_text(label) for label in _list(move.get("via")))
+        cells = ["%s \u2192 %s" % (_e(move.get("from")), _e(move.get("to"))), _e(move.get("by")), _e(via),
+                 _figure(move.get("count")), _figure(move.get("level")), _e(move.get("outcome"))]
+        move_rows.append("<tr>%s</tr>" % "".join("<td>%s</td>" % cell for cell in cells))
+    if move_rows:
+        head = "".join("<th scope=\"col\">%s</th>" % name for name in ("Move", "By", "Via", "Times", "Level", "Outcome"))
+        out.append("<div class=\"table-wrap\"><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>" % (head, "".join(move_rows)))
+    return out
 
 
 def _stressors(results):
