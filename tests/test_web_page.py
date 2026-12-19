@@ -917,7 +917,7 @@ console.log(JSON.stringify([shown, screenNow(m)]));""")
 class BurstTipTest(unittest.TestCase):
     def tip(self, burst):
         return run_node(FAKE_DOM + "\n" + pieces(["PROPS", "append", "h", "fmt", "escapedAny", "burstCell"])
-                       + "\nconsole.log(JSON.stringify(burstCell(%s).title));" % json.dumps(burst))
+                       + "\nconsole.log(JSON.stringify(burstCell(%s).attrs.title));" % json.dumps(burst))
 
     def burst(self, **more):
         return dict({"n": 1, "events": 10, "findings": [], "escaped": []}, **more)
