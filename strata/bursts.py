@@ -88,6 +88,7 @@ class _Test:
         self.folder = self.meter = self.boundary = self.area = None
         self.pids = []
         self.sent = 0
+        self._replay_left = 0
         self.ended = False          # an end state (aborted or error) was set
         self.crashed = False        # Monkey reported a crash or an ANR
         self.failed_reopens = 0
@@ -198,6 +199,7 @@ class _Test:
                 entry = recorded[index]
                 n = _whole(entry.get("n"), index + 1)
                 index += 1
+                self._replay_left = len(recorded) - index
             else:
                 if self.sent >= self.planned:
                     break
@@ -784,9 +786,15 @@ class _Test:
             return events.HEADER, seed, count
         return events.make_burst(seed, self.recipe, self.area, count, f"{self.id}b{n}"), seed, count
 
+    def _last_burst(self):
+        """True at the boundary after the last planned burst: the one place the end PSS is read (once, NFR-3)."""
+        if self.replay:
+            return self._replay_left <= 0
+        return self.sent >= self.planned
+
     def _measure(self, reached, burst):
         """The one reading of this boundary, before anything that could kill the process; the pids for the next one."""
-        burst["rssMb"] = self.meter.boundary(self.pids, reached)["rssMb"]
+        burst["rssMb"] = self.meter.boundary(self.pids, reached, pss=self._last_burst())["rssMb"]
         return self.meter.pids
 
     def _hooks(self, n, burst, run):

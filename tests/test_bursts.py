@@ -291,6 +291,13 @@ class BurstTest(unittest.TestCase):
         for written, run in zip(heredocs, monkeys):
             self.assertEqual([i for i in reads if written < i < run], [])
 
+    def test_the_end_pss_is_asked_at_the_last_boundary_only(self):
+        r = rig(self, events_planned=300)
+        r.run()
+        reads = [r.device.log[i] for i in boundary_commands(r.device)]
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(["dumpsys meminfo" in line for line in reads], [False, False, True])
+
     def test_monkeys_event_count_and_timeout_use_the_cost_of_the_list_not_its_lines(self):
         r = rig(self, events_planned=100)
         with mock.patch.object(monkey, "run", wraps=monkey.run) as spy:
@@ -305,7 +312,7 @@ class BurstTest(unittest.TestCase):
         r.run()
         self.assertIn(measure.start_command(PACKAGE, [4321]), r.device.log)
         self.assertLess(r.index(PS), r.index(measure.start_command(PACKAGE, [4321])))
-        self.assertIn(f"/proc/4321/stat", r.device.log[r.index(measure.boundary_command(PACKAGE, [4321]))])
+        self.assertIn(f"/proc/4321/stat", r.device.log[r.index(measure.boundary_command(PACKAGE, [4321], pss=True))])
 
 
 class StressorTest(unittest.TestCase):
@@ -348,7 +355,7 @@ class StressorTest(unittest.TestCase):
                 reads = [r.device.log[i] for i in boundary_commands(r.device)]
                 self.assertIn("/proc/4321/stat", reads[0])
                 self.assertNotIn("5555", reads[0])
-                self.assertEqual(reads[1], measure.boundary_command(PACKAGE, [4321, 5555]))
+                self.assertEqual(reads[1], measure.boundary_command(PACKAGE, [4321, 5555], pss=True))
 
     def test_stressor_the_device_cannot_do_is_never_applied(self):
         table = stressor()
