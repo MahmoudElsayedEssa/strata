@@ -118,8 +118,69 @@ class GuardTest(unittest.TestCase):
                     device.answers[COMMAND] = answer(*values)
                     escapes = guard.check()
                     self.assertEqual(device.log[2], expected)
+                    if (index, changed) == (4, "1"):  # Monkey's own auto-rotate on: put back, not an escape (D9)
+                        self.assertEqual(escapes, [])
+                        continue
                     self.assertEqual(escapes[0]["setting"], GUARD_SETTINGS[index])
                     self.assertEqual((escapes[0]["before"], escapes[0]["after"]), (base, changed))
+
+    def rotation_guard(self, baseline):
+        """A guard whose baseline reads auto-rotate `baseline`."""
+        values = list(BEFORE)
+        values[4] = baseline
+        self.device.answers[COMMAND] = answer(*values)
+        self.guard.baseline()
+        self.device.log.clear()
+
+    def with_rotation(self, value, **others):
+        values = list(BEFORE)
+        values[4] = value
+        for index, other in others.items():
+            values[int(index[1:])] = other
+        return answer(*values)
+
+    def test_monkeys_auto_rotate_on_is_put_back_without_an_escape(self):
+        # D9, R2-1: Monkey turns auto-rotate on when it ends
+        self.rotation_guard("0")
+        put_back = "settings put system accelerometer_rotation 0"
+        self.device.answers[COMMAND] = self.with_rotation("1")
+        self.device.on(put_back, lambda: self.device.answers.update({COMMAND: self.with_rotation("0")}))
+        self.assertEqual(self.guard.check(), [])
+        self.assertEqual(self.device.log, [COMMAND, put_back, COMMAND])
+        notes = self.guard.take_notes()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("Monkey turns auto-rotate on when it ends (system accelerometer_rotation 1)", notes[0])
+        self.assertIn("put it back to 0", notes[0])
+        self.assertIn("not an input escape", notes[0])
+        self.device.answers[COMMAND] = self.with_rotation("1")
+        self.device.log.clear()
+        self.assertEqual(self.guard.check(), [])
+        self.assertIn(put_back, self.device.log)
+        self.assertEqual(self.guard.take_notes(), [])
+
+    def test_auto_rotate_turned_off_is_still_an_escape(self):
+        self.rotation_guard("1")
+        self.device.answers[COMMAND] = self.with_rotation("0")
+        escapes = self.guard.check()
+        self.assertEqual([(e["setting"], e["before"], e["after"]) for e in escapes],
+                         [("system accelerometer_rotation", "1", "0")])
+        self.assertFalse(any("Monkey" in note for note in self.guard.take_notes()))
+
+    def test_a_monkey_put_back_that_does_not_take_is_held_and_not_an_escape(self):
+        self.rotation_guard("0")
+        self.device.answers[COMMAND] = self.with_rotation("1")
+        self.assertEqual(self.guard.check(), [])
+        self.device.log.clear()
+        self.assertEqual(self.guard.check(), [])
+        self.assertEqual(self.device.log, [COMMAND])
+
+    def test_other_settings_changed_with_it_are_still_escapes(self):
+        self.rotation_guard("0")
+        self.device.answers[COMMAND] = self.with_rotation("1", i0="0")
+        escapes = self.guard.check()
+        self.assertEqual([e["setting"] for e in escapes], ["global wifi_on"])
+        self.assertIn("svc wifi enable", self.device.log)
+        self.assertIn("settings put system accelerometer_rotation 0", self.device.log)
 
     def test_do_not_disturb_is_put_back_to_its_own_mode(self):
         # review R1: zen 0 off, 1 priority, 2 total silence, 3 alarms only; "on" would be total silence

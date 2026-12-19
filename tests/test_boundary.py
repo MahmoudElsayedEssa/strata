@@ -260,6 +260,19 @@ class BoundaryTest(unittest.TestCase):
         boundary.rebaseline()
         self.assertEqual(boundary.check(2)["escapes"], [])
 
+    def test_monkeys_auto_rotate_gives_no_escape_at_the_boundary(self):
+        # D9: Monkey's end of run turns auto-rotate on; the boundary reports no escape, only the note
+        self.device.answers[GUARD_COMMAND] = "---strata---\n1\n1\n0\n0\n0\n128\n0\n"
+        self.guard.baseline()
+        boundary = self.boundary()
+        self.device.answers[GUARD_COMMAND] = "---strata---\n1\n1\n0\n0\n1\n128\n0\n"
+        self.device.on("settings put system accelerometer_rotation 0", lambda: self.device.answers.update(
+            {GUARD_COMMAND: "---strata---\n1\n1\n0\n0\n0\n128\n0\n"}))
+        result = boundary.check(1)
+        self.assertEqual(result["escapes"], [])
+        self.assertEqual(len(result["notes"]), 1)
+        self.assertIn("Monkey turns auto-rotate on", result["notes"][0])
+
     def test_guard_notes_are_passed_on_once(self):
         self.device.answers[GUARD_COMMAND] = "---strata---\n1\n1\n0\nnull\n1\n128\n0\n"
         self.guard.baseline()

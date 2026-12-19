@@ -16,6 +16,11 @@ SEPARATOR = "---strata---"
 GUARD_SETTINGS = ("global wifi_on", "global mobile_data", "global airplane_mode_on", "global bluetooth_on",
                   "system accelerometer_rotation", "system screen_brightness", "global zen_mode")
 
+# Monkey turns auto-rotate on when it ends, whatever it was before: the Xiaomi's M1 run shows `input-escaped
+# system accelerometer_rotation 0->1` in every burst (tests/fixtures/device/xiaomi-25080RABDG-api37/probe-results.json
+# reads the setting as 1). Such a change is put back like any other but is not input, so it is not an escape.
+MONKEY_LEAVES = {"system accelerometer_rotation": "1"}
+
 _NUMBER = re.compile(r"-?\d+")
 
 
@@ -58,6 +63,7 @@ class Guard:
         self._held = {}  # setting Strata gave up on -> the value it was left at
         self._notes = []
         self._noted = set()
+        self._monkey_noted = False
 
     def baseline(self):
         """Read the settings once; a value that is not a number is not guarded (and gives a note)."""
@@ -158,5 +164,12 @@ class Guard:
             self._settle(rest, self._put_back_and_read(rest), reports)
         order = {name: index for index, name in enumerate(GUARD_SETTINGS)}
         reports.sort(key=lambda report: order[report[0]])
+        monkey = [r for r in reports if MONKEY_LEAVES.get(r[0]) == r[2]]
+        if monkey and not self._monkey_noted:
+            self._monkey_noted = True
+            name, before = monkey[0][0], monkey[0][1]
+            self._notes.append(f"Monkey turns auto-rotate on when it ends ({name} {MONKEY_LEAVES[name]}); Strata put it "
+                               f"back to {before} at each burst boundary; this is not an input escape.")
+        reports = [r for r in reports if r not in monkey]
         return [{"setting": name, "before": before, "after": after, "putBack": took}
                 for name, before, after, took in reports]
