@@ -1552,7 +1552,9 @@ class AimedBurstTest(unittest.TestCase):
             before = log[(heredocs[number - 1] if number else 0):put]
             if steps[number] in holding:
                 self.assertIn(DUMP, before)
-                self.assertLess(max(i for i, c in enumerate(before) if c == FRONT_TASK), before.index(DUMP))  # after the front read
+                at = before.index(DUMP)
+                self.assertLess(max(i for i, c in enumerate(before) if c == FRONT_TASK and i < at), at)  # after the front read
+                self.assertIn(FRONT_TASK, before[at:])  # and the front is read again after the dump
             else:
                 self.assertNotIn(DUMP, before)
         self.assertTrue(self.taps(r))
@@ -1565,7 +1567,7 @@ class AimedBurstTest(unittest.TestCase):
         r = self.rig(recipe={**AIMED, "mix": {"scroll": 80, "back": 20}})
         result = r.run()
         self.assertEqual(r.device.log.count(DUMP), 0)
-        self.assertEqual(result["bursts"][0]["aim"], {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0})
+        self.assertEqual(result["bursts"][0]["aim"], {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0})
 
     def test_a_screen_not_captured_gets_no_taps_and_no_dump(self):
         r = self.rig()
@@ -1577,6 +1579,7 @@ class AimedBurstTest(unittest.TestCase):
         self.assertTrue(r.device.scripts)  # the other events still go
         self.assertTrue(any("not captured" in note for note in result["notes"]), result["notes"])
         self.assertEqual(result["bursts"][0]["aim"]["dumps"], 0)
+        self.assertGreater(result["bursts"][0]["aim"]["leftOut"], 0)  # the taps left out are counted
         self.assertEqual(result["events"]["sent"], 40)
 
     def test_a_screen_listed_as_no_capture_gets_no_dump(self):
@@ -1636,6 +1639,84 @@ class AimedBurstTest(unittest.TestCase):
         result = r.run()
         self.assertEqual(self.taps(r), [])
         self.assertEqual(result["bursts"][0]["aim"]["targets"], 0)
+
+    def test_the_catalogue_entry_blocked_ids_alone_leave_the_tap_out(self):
+        r = self.rig(xml="ui-dump-pay.xml")
+        r.test["screen"] = main_entry(blocked={"ids": ["btn_details"], "texts": []})
+        result = r.run()
+        self.assertEqual(self.taps(r), [])
+        self.assertEqual(result["bursts"][0]["aim"]["targets"], 0)
+
+    def test_an_aimed_test_says_its_jank_and_cpu_include_the_dump_cost(self):
+        result = self.rig().run()
+        self.assertTrue(any("include the dump cost" in note for note in result["notes"]), result["notes"])
+        self.assertEqual(sum("include the dump cost" in note for note in result["notes"]), 1)
+        random = self.rig(recipe={**AIMED, "aim": "random"}).run()
+        self.assertFalse(any("dump cost" in note for note in random.get("notes", [])))
+
+    def moves_at_the_dump(self, front, **kwargs):
+        r = self.rig(**kwargs)
+        home = r.device.answers[FRONT]
+        # the screen changes while each tree is read: the front after the dump is never the one read before it
+        r.device.on(CAT_DUMP, lambda: r.device.answers.update({FRONT: front if r.device.answers[FRONT] == home else home}))
+        return r
+
+    def test_another_activity_of_the_app_after_the_dump_leaves_only_the_taps_out(self):
+        r = self.moves_at_the_dump(activity(PACKAGE, PIN_ACTIVITY))
+        result = r.run()
+        self.assertEqual(self.taps(r), [])
+        self.assertTrue(r.device.scripts)  # the burst goes on with the other events
+        burst = result["bursts"][0]
+        self.assertNotIn("cut", burst)
+        self.assertGreater(burst["aim"]["failed"], 0)
+        self.assertGreater(burst["aim"]["leftOut"], 0)
+        self.assertEqual(burst["aim"]["targets"], 0)
+        self.assertTrue(any("screen changed while a UI tree was read;" in note for note in result["notes"]), result["notes"])
+
+    def test_another_app_or_a_blocked_screen_after_the_dump_cuts_the_burst(self):
+        for label, front, blocked, cut in (
+                ("another app", activity("com.other.app", "com.other.app.Main"), (), "input left the app: com.other.app/com.other.app.Main came to the front"),
+                ("blocked screen", activity(PACKAGE, PIN_ACTIVITY), (PIN_ACTIVITY,), f"blocked screen {PIN_ACTIVITY} is in front")):
+            with self.subTest(label):
+                r = self.moves_at_the_dump(front)
+                r.session.profile["blocked_screens"] = list(blocked)
+                result = r.run()
+                burst = result["bursts"][0]
+                self.assertEqual(burst["cut"], cut)
+                self.assertEqual(self.taps(r), [])
+                self.assertFalse([c for c in r.device.log if "input tap" in c])
+                self.assertEqual(burst["aim"]["leftOut"], 0)
+                self.assertGreater(burst["aim"]["failed"], 0)
+                written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+                self.assertEqual(events.split_steps(written), r.device.scripts)  # nothing unsent on disk
+
+    def test_a_front_that_cannot_be_read_after_the_dump_leaves_the_taps_out(self):
+        r = self.rig()
+        r.device.on(CAT_DUMP, lambda: r.device.task_answers.append(DeviceTimeout("front")))
+        result = r.run()
+        self.assertEqual(self.taps(r), [])
+        aim = result["bursts"][0]["aim"]
+        self.assertGreater(aim["failed"], 0)
+        self.assertEqual(aim["targets"], 0)
+        self.assertEqual((result["state"], result["reason"]), ("passed", None))
+        self.assertTrue(any("could not be read after" in note for note in result["notes"]), result["notes"])
+
+    def test_the_observer_is_asked_again_after_the_dump(self):
+        cut = "blocked screen com.etisalat.view.pin.PinActivity opened"
+        log = []
+        hooks = types.SimpleNamespace(
+            burst_cut_seen=lambda test_id: (cut if log.count(DUMP) else None),
+            burst_cut=lambda test_id, n: None,
+            boundary=lambda test_id, n: [])
+        r = rig(self, recipe=AIMED, events_planned=40, hooks=hooks)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.on(DUMP, lambda: log.append(DUMP))
+        result = r.run()
+        self.assertEqual(result["bursts"][0]["cut"], cut)
+        self.assertEqual(self.taps(r), [])  # the step that held the tap was not sent
+        self.assertEqual(result["bursts"][0]["aim"]["leftOut"], 0)
+        written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+        self.assertEqual(events.split_steps(written), r.device.scripts)  # the cut step is not on disk
 
     def test_the_burst_file_holds_the_whole_burst_and_splits_into_the_steps_sent(self):
         r = self.rig()
