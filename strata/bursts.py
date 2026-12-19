@@ -118,6 +118,7 @@ class _Test:
         self.leaving = False        # the front read being fed to the flow is a followed screen that is left without a tap
         self.leave_reason = None    # why the dump of a followed screen sends no step (D05), else None
         self.moved_reason = None    # the leave reason the read after the dump found (the screen is no longer captured), else None
+        self.learned = set()        # labels of tapped elements that took the front off the tested screen: not aimed at again in this test (F4)
         self.trees = {}             # full class name -> the kept first tree of that screen, relative to the test folder (D12)
 
     # -- the test -------------------------------------------------------------------------------
@@ -248,7 +249,7 @@ class _Test:
         if self.follow and self.aimed is not None:
             burst["follow"] = {"steps": 0, "backs": 0, "left": {}}
         if self.aimed is not None or self.replay_aims:
-            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0, "outside": 0, "inner": 0}
+            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0, "outside": 0, "inner": 0, "learned": 0}
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1); an aimed burst grows step by step
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
@@ -320,6 +321,8 @@ class _Test:
                 self.visit = ["", 0]  # the tested screen, a cut or a reopen ends the visit
             self.leaving = bool(verdict and verdict[0] == "leave")
             self._front_seen(front, None if verdict else cut)
+            if cut and not verdict and cut.startswith(TESTED_CUT) and self.last_by == "tap":
+                self.learned.update(self.last_via)  # F4: what this tap opened is above the tested screen; never aimed at again here
             if verdict and verdict[0] == "leave":
                 backs, cut = self._leave_followed(front, verdict[1], burst, backs)
                 if cut:
@@ -550,6 +553,11 @@ class _Test:
             self.leave_reason = "money"  # D05: a skip word or blocked id on a followed screen: no tap is sent there
             return []
         found = elements.targets(items, self.area, texts, ids)
+        if self.learned:
+            patterns = tuple(self.session.profile.get("redact_patterns") or ())
+            kept = [item for item in found if flow.label(item, patterns) not in self.learned]
+            counts["learned"] = counts.get("learned", 0) + len(found) - len(kept)
+            found = kept
         counts["targets"] += len(found)
         counts["skipped"] += elements.withheld_count(items, self.area, texts, ids)  # inner points are copies, not clickable in the dump
         counts["outside"] += elements.outside_count(items, self.area)

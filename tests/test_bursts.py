@@ -1583,7 +1583,7 @@ class AimedBurstTest(unittest.TestCase):
         result = r.run()
         self.assertEqual(r.device.log.count(DUMP), 0)
         self.assertEqual(result["bursts"][0]["aim"], {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0,
-                                                         "outside": 0, "inner": 0})
+                                                         "outside": 0, "inner": 0, "learned": 0})
 
     def test_a_screen_not_captured_gets_no_taps_and_no_dump(self):
         r = self.rig()
@@ -1932,6 +1932,46 @@ DEEP_TASK = task(PACKAGE, MI, 5)             # three above the depth the screen 
 BACKS = lambda r: r.device.log.count(BACK)   # Backs sent, the boundary's included
 FOLLOW_RECIPE = {"aim": "elements", "burst": 2, "mix": {"tap": 100}, "tapsPerStep": 1, "stay": "stay",
                  "follow": {"depth": 2, "stepsPerScreen": 5}}
+
+
+class LearnedCutTest(unittest.TestCase):
+    """T-006 step F4 (M2 finding): a tapped element that took the front off the tested screen is not aimed at again in this test."""
+
+    def rig(self, answers, recipe=None):
+        r = rig(self, recipe={**AIMED, "stay": "stay", **(recipe or {})}, events_planned=80)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = list(answers)
+        return r
+
+    def taps(self, r):
+        return [line for text in r.device.scripts for line in events._script_lines(text) if line.startswith(("Tap(", "PressAndHold("))]
+
+    def test_a_tap_that_cut_the_burst_is_not_aimed_again_in_the_test(self):
+        r = self.rig([MAIN_TASK, MAIN_TASK, MI_TASK])  # burst 1: the one row opens another screen; then the default (Main)
+        result = r.run()
+        first, second = result["bursts"][0], result["bursts"][1]
+        self.assertIn(MI, first["cut"])
+        self.assertNotIn("cut", second)
+        self.assertEqual(second["aim"]["targets"], 0)
+        self.assertGreater(second["aim"]["learned"], 0)
+        sent_in_first = first["steps"]
+        taps_in_second = [t for t in r.device.scripts[len(sent_in_first):]
+                          for line in events._script_lines(t) if line.startswith(("Tap(", "PressAndHold("))]
+        self.assertEqual(taps_in_second, [])
+
+    def test_the_learned_label_is_forgotten_with_the_next_test(self):
+        first = self.rig([MAIN_TASK, MAIN_TASK, MI_TASK])
+        first.run()
+        again = self.rig([])  # a new test of the same run: nothing is remembered
+        result = again.run()
+        self.assertTrue(self.taps(again))
+        self.assertEqual(result["bursts"][0]["aim"]["learned"], 0)
+
+    def test_a_cut_without_a_tap_learns_nothing(self):
+        recipe = {"mix": {"back": 100}}  # no tap: the screen change cannot be blamed on an element
+        r = self.rig([MAIN_TASK, MAIN_TASK, MI_TASK], recipe=recipe)
+        result = r.run()
+        self.assertTrue(all(b["aim"]["learned"] == 0 for b in result["bursts"]))
 
 
 class FollowTest(unittest.TestCase):
