@@ -916,7 +916,7 @@ console.log(JSON.stringify([shown, screenNow(m)]));""")
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class BurstTipTest(unittest.TestCase):
     def tip(self, burst):
-        out = run_node(FAKE_DOM + "\n" + pieces(["h", "fmt", "burstCell"])
+        out = run_node(FAKE_DOM + "\n" + pieces(["h", "fmt", "escapedAny", "burstCell"])
                        + "\nconsole.log(JSON.stringify(burstCell(%s).attrs.title));" % json.dumps(burst))
         return json.loads(out)
 
