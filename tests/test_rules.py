@@ -118,6 +118,27 @@ class ProductionTapsTest(unittest.TestCase):
                     for key in keys:
                         self.assertIn(key, str(caught.exception))
 
+    def test_a_profile_key_counts_only_as_a_list_with_a_real_name(self):
+        for bad in ([" "], [""], "com.x.Pay", {"a": 1}, [1], None):
+            for key in ("blocked_screens", "login_activities"):
+                profile = dict(READY, **{key: bad})
+                with self.subTest(key=key, bad=bad):
+                    with self.assertRaises(Refused) as caught:
+                        allowed([MONKEY], "production", True, False, taps=True, profile=profile)
+                    self.assertIn(key, str(caught.exception))
+
+    def test_only_a_real_true_enables_taps(self):
+        for taps in ("false", "true", 1, [1]):
+            with self.subTest(taps=taps):
+                with self.assertRaises(Refused) as caught:
+                    allowed([MONKEY], "production", True, False, taps=taps, profile=READY)
+                self.assertIn(TAPS_FLAG, str(caught.exception))
+
+    def test_missing_acknowledgement_names_both_flags(self):
+        with self.assertRaises(Refused) as caught:
+            allowed([SWEEP], "production", False, False)
+        self.assertIn("recipes with taps also need --allow-production-taps", str(caught.exception))
+
     def test_profile_is_not_needed_when_no_tap_test_runs(self):
         self.assertEqual(allowed([SWEEP], "production", True, False, taps=True, profile={}), ([SWEEP], []))
 

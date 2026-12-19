@@ -14,10 +14,14 @@ NO_TYPING = "not run: typing is not allowed on this backend"
 TAPS_KEYS = ("blocked_screens", "login_activities")
 
 
+def _has_name(value) -> bool:
+    return isinstance(value, list) and any(isinstance(v, str) and v.strip() for v in value)
+
+
 def taps_missing(profile) -> list:
     """The profile keys that are empty or absent and that tap tests on production need (FR-S9)."""
     data = profile if isinstance(profile, dict) else {}
-    return [key for key in TAPS_KEYS if not data.get(key)]
+    return [key for key in TAPS_KEYS if not _has_name(data.get(key))]
 
 
 def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool, taps: bool = False,
@@ -27,20 +31,20 @@ def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool, taps:
         return list(tests), []
     if not acknowledged:
         raise Refused(
-            "The backend is %s: only no-tap recipes may run, and only with %s. "
-            "Add the flag if you know where you are." % (cls, ACK_FLAG)
+            "The backend is %s: nothing may run without %s; recipes with taps also need %s. "
+            "Add the flag if you know where you are." % (cls, ACK_FLAG, TAPS_FLAG)
         )
     to_run, not_run, typing, no_taps = [], [], [], []
     for t in tests:
         if t.get("types") is True:
             typing.append(t)
             not_run.append((t, NO_TYPING))
-        elif t.get("no_tap") is True or taps:
+        elif t.get("no_tap") is True or taps is True:
             to_run.append(t)
         else:
             no_taps.append(t)
             not_run.append((t, NOT_ALLOWED))
-    if taps and any(t.get("no_tap") is not True for t in to_run):
+    if taps is True and any(t.get("no_tap") is not True for t in to_run):
         missing = taps_missing(profile)
         if missing:
             raise Refused(
@@ -50,8 +54,7 @@ def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool, taps:
     if not not_run:
         return to_run, []
     if skip_refused and to_run:
-        order = {id(t): i for i, t in enumerate(tests)}
-        return to_run, sorted(not_run, key=lambda pair: order[id(pair[0])])
+        return to_run, not_run
     parts = []
     if no_taps:
         parts.append("Recipe with taps is not allowed on a %s backend without %s (and %s): %s." % (

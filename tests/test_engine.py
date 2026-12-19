@@ -523,15 +523,32 @@ class KeepGoingTest(unittest.TestCase):
     def test_tap_tests_continue_after_a_switch_to_production_only_with_both_flags(self):
         ready = {"blocked_screens": ["a.B"], "login_activities": ["a.L"]}
         switch = {"t1": lambda s, t: {"state": "aborted", "reason": "backend changed", "signal": "backend"}}
-        cases = [(dict(acknowledged=True, taps=True, profile=ready), ["t1", "t2", "t3", "t4"]),
-                 (dict(acknowledged=True, taps=False, profile=ready), ["t1", "t4"]),
-                 (dict(acknowledged=False, taps=True, profile=ready), ["t1", "t4"]),
-                 (dict(acknowledged=True, taps=True, profile={"login_activities": ["a.L"]}), ["t1", "t4"])]
-        for kwargs, called in cases:
-            with self.subTest(kwargs=kwargs):
-                r = rig(self, tests=make_tests(4, no_tap=(4,)))
+        both = ["t1", "t2", "t3", "t4"]
+        cases = [(dict(acknowledged=True, taps=True), ready, both),
+                 (dict(acknowledged=True, taps=False), ready, ["t1", "t4"]),
+                 (dict(acknowledged=False, taps=True), ready, ["t1", "t4"]),
+                 (dict(acknowledged=True, taps="false"), ready, ["t1", "t4"]),
+                 (dict(acknowledged=True, taps=1), ready, ["t1", "t4"]),
+                 (dict(acknowledged=1, taps=True), ready, ["t1", "t4"]),
+                 (dict(acknowledged=True, taps=True), {"login_activities": ["a.L"]}, ["t1", "t4"])]
+        for kwargs, profile, called in cases:
+            with self.subTest(kwargs=kwargs, profile=profile):
+                r = rig(self, tests=make_tests(4, no_tap=(4,)), profile=profile)
                 r.run(switch, **kwargs)
                 self.assertEqual([c["id"] for c in r.script.calls], called)
+
+    def test_a_typing_recipe_on_production_is_refused_or_marked_with_both_flags(self):
+        ready = {"blocked_screens": ["a.B"], "login_activities": ["a.L"]}
+        tests = make_tests(2)
+        tests[1]["recipe"] = {"name": "typer", "noTap": False, "mix": {"tap": 1, "text": 1}}
+        r = rig(self, tests=tests, profile=ready)
+        with self.assertRaises(Refused) as caught:
+            r.run(backend_class="production", acknowledged=True, taps=True)
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn("typer", str(caught.exception))
+        run = r.run(backend_class="production", acknowledged=True, taps=True, skip_refused=True)
+        self.assertEqual(r.states(run)["t2"], ("notrun", rules.NO_TYPING))
+        self.assertEqual(r.states(run)["t1"][0], "passed")
 
     def test_every_test_ends_in_exactly_one_state(self):
         r = rig(self, tests=make_tests(6))

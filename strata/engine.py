@@ -17,7 +17,7 @@ import types
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from strata import ready, rules
+from strata import ready, recipes, rules
 from strata.errors import NotRestored, Refused
 
 BOOT_ID = "cat /proc/sys/kernel/random/boot_id"
@@ -161,19 +161,14 @@ def blank_result(test, state, reason, confirmed="not-opened"):
     }
 
 
-def _types(recipe):
-    mix = recipe.get("mix")
-    return isinstance(mix, dict) and (mix.get("text") or 0) > 0
-
-
 def _items(tests):
     """The shape `rules.allowed` takes."""
     return [{"name": t["recipe"].get("name"), "no_tap": t["recipe"].get("noTap") is True,
-             "types": _types(t["recipe"]), "test": t} for t in tests]
+             "types": recipes.types_text(t["recipe"]), "test": t} for t in tests]
 
 
 def run_plan(session, tests, backend_class, acknowledged=False, skip_refused=False, max_minutes=None, run_id="run", run_test=None,
-             taps=False, profile=None):
+             taps=False):
     """Run the plan; always restore the device and end the log. `Refused` comes before any device call."""
     if run_test is None:
         from strata.bursts import run_test
@@ -183,7 +178,7 @@ def run_plan(session, tests, backend_class, acknowledged=False, skip_refused=Fal
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
         raise Refused("Two tests in the plan have the same id (%s); every test needs its own." % ", ".join(map(str, repeated)))
-    to_run, refused = rules.allowed(_items(tests), backend_class, acknowledged, skip_refused, taps=taps, profile=profile)
+    to_run, refused = rules.allowed(_items(tests), backend_class, acknowledged, skip_refused, taps=taps, profile=session.profile)
     try:
         ready.refuse_if_locked(session.device)
     except Refused:
@@ -192,13 +187,13 @@ def run_plan(session, tests, backend_class, acknowledged=False, skip_refused=Fal
         raise Refused("Reading the lock state failed (%s: %s); nothing was started." % (type(error).__name__, error))
     return _Run(session, tests, [item["test"] for item in to_run], [(item["test"], why) for item, why in refused],
                 max_minutes, run_id, run_test,
-                acknowledged, taps, profile).go()
+                acknowledged, taps).go()
 
 
 class _Run:
     def __init__(self, session, tests, pending, refused, max_minutes, run_id, run_test,
-                 acknowledged=False, taps=False, profile=None):
-        self.acknowledged, self.taps, self.profile = acknowledged, taps, profile
+                 acknowledged=False, taps=False):
+        self.acknowledged, self.taps = acknowledged, taps
         self.session, self.tests, self.pending, self.refused = session, tests, pending, refused
         self.max_minutes, self.run_id, self.run_test = max_minutes, run_id, run_test
         self.results = {}
@@ -432,10 +427,10 @@ class _Run:
     def _production_rest(self):
         """A production host was seen: what is left follows the production rules (FR-S2, FR-S3)."""
         items = _items(self.pending)
-        both = self.acknowledged and self.taps  # taps go on only when the run had both flags (FR-S3)
+        both = self.acknowledged is True and self.taps is True  # taps go on only when the run had both flags (FR-S3)
         try:
             try:
-                keep, dropped = rules.allowed(items, "production", True, True, taps=both, profile=self.profile)
+                keep, dropped = rules.allowed(items, "production", True, True, taps=both, profile=self.session.profile)
             except Refused:
                 if not both:
                     raise

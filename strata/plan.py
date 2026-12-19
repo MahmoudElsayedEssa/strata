@@ -247,7 +247,7 @@ def estimate(tests) -> dict:
 def _item(test):
     recipe = test["recipe"]
     return {"name": recipe.get("name", INLINE_NAME), "no_tap": recipe.get("noTap") is True,
-            "types": isinstance(recipe.get("mix"), dict) and (recipe["mix"].get("text") or 0) > 0, "test": test}
+            "types": recipes.types_text(recipe), "test": test}
 
 
 def dry_run(tests, backend_class, acknowledged, skipped, captures_off=False, taps=False, profile=None) -> dict:

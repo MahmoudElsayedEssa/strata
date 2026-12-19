@@ -137,6 +137,7 @@ Step 1: the lead edits spec, AGENTS.md and ADR 0005; then 2a.
 - 2026-12-19 Step 1 (lead): spec FR-S3, FR-S9, FR-I7, FR-I9, FR-C5, FR-U2, section 11 q6 and q7, section 12 row, P2 list line; AGENTS.md line 14; ADR 0005 line 19. Docs only; the code still refuses taps on production until 2a and 2b merge.
 - 2026-12-19 Plan (planner (Opus), ~20 calls): Intent, design options, Contract for steps 1 to 5 written; nothing built.
 - 2026-12-19 Step 2a (builder): rules.allowed(taps, profile), taps_missing, TAPS_FLAG, NO_TYPING; engine _items types, run_plan(taps, profile), _Run keeps acknowledged/taps/profile, _production_rest per guard 5; plan._item types, dry_run(taps, profile). Tests first (failed on missing names), then code. Ran tests.test_rules tests.test_engine tests.test_plan: 124 OK. Gate not run.
+- 2026-12-19 Step 2a round 2: guard 2 reads session.profile (run_plan/_Run lost profile=); taps_missing needs a list with a non-blank str; recipes.types_text shared by engine and plan; taps and acknowledged must be `is True`; refusal text names both flags; dropped no-op sort. Ran tests.test_rules tests.test_engine tests.test_plan: 128 OK.
 
 ## Handoff (READ FIRST if resuming)
 - Current Step: the owner confirms the Intent and answers P1 to P3.
@@ -145,3 +146,4 @@ Step 1: the lead edits spec, AGENTS.md and ADR 0005; then 2a.
 - What was tried and failed: nothing.
 - Next command: `sh scripts/agent/board.sh`
 - For 2b: run_plan and dry_run take `taps=` and `profile=` (profile dict with `blocked_screens`, `login_activities`); the runner must pass both. Refusal text names TAPS_FLAG. run_plan gained a `profile=None` param beyond the Plan line, needed for guard 5.
+- For 2b (R5): when `_production_rest` keeps tap tests after a test->production switch, the runner must record the taps opt-in in `acknowledged` (report Taps row; the page never says no taps), with a runner/report test. Also: run_plan no longer takes `profile=`; it reads `session.profile`.
