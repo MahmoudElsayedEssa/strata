@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example.app" content-desc="" clickable="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="Log out" resource-id="com.example.app:id/b0" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,200][1040,320]" />
+    <node index="1" text="Delete address" resource-id="com.example.app:id/b1" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,340][1040,460]" />
+    <node index="2" text="Remove device" resource-id="com.example.app:id/b2" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,480][1040,600]" />
+    <node index="3" text="Balance transfer" resource-id="com.example.app:id/b3" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,620][1040,740]" />
+    <node index="4" text="Redeem" resource-id="com.example.app:id/b4" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,760][1040,880]" />
+    <node index="5" text="تسجيل الخروج" resource-id="com.example.app:id/b5" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,900][1040,1020]" />
+    <node index="6" text="حذف" resource-id="com.example.app:id/b6" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,1040][1040,1160]" />
+    <node index="7" text="إزالة" resource-id="com.example.app:id/b7" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,1180][1040,1300]" />
+    <node index="8" text="تحويل الرصيد" resource-id="com.example.app:id/b8" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,1320][1040,1440]" />
+    <node index="9" text="استبدال النقاط" resource-id="com.example.app:id/b9" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,1460][1040,1580]" />
+    <node index="10" text="Details" resource-id="com.example.app:id/b10" class="android.widget.Button" package="com.example.app" content-desc="" clickable="true" bounds="[40,1600][1040,1720]" />
+  </node>
+</hierarchy>

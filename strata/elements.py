@@ -3,7 +3,7 @@
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, List, Optional, Tuple
 
 SKIP_TEXTS = (
@@ -11,6 +11,8 @@ SKIP_TEXTS = (
     "recharge", "top up", "topup", "renew", "activate",
     "ادفع", "دفع", "تأكيد", "أكد", "اشتر", "شراء", "اشترك", "اشتراك",
     "سداد", "شحن", "اشحن", "تجديد", "تفعيل",
+    "log out", "logout", "sign out", "delete", "remove", "transfer", "redeem", "unlink",  # change the account (T-006 D10)
+    "خروج", "حذف", "إزالة", "تحويل", "استبدال",
 )  # words that move money: matching too much is the safe side (a tap left out costs nothing)
 
 _BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
@@ -38,6 +40,7 @@ class Element:
     clickable: bool = False
     parent: Optional[int] = None
     children: List[int] = field(default_factory=list)
+    inner: bool = False  # an inner point of a big clickable container (a copy of a labelled descendant, see `targets`)
 
     @property
     def centre(self) -> Tuple[int, int]:
@@ -136,12 +139,53 @@ def _withheld(items: List[Element], item: Element, x: int, y: int, marked, cover
     return False
 
 
+MAX_INNER = 12  # inner points offered per big container
+
+
+def _is_big(item: Element, area) -> bool:
+    """A container worth more than its centre: at least 25% of the area, or at least a third of its height."""
+    width, height = item.bounds[2] - item.bounds[0], item.bounds[3] - item.bounds[1]
+    area_width, area_height = area.right - area.left, area.bottom - area.top
+    return 4 * width * height >= area_width * area_height or 3 * height >= area_height
+
+
+def _in_area(item: Element, area) -> bool:
+    x, y = item.centre
+    return area.left <= x <= area.right and area.top <= y <= area.bottom
+
+
+def _sized(item: Element) -> bool:
+    return item.bounds[2] > item.bounds[0] and item.bounds[3] > item.bounds[1]
+
+
+def _inner_points(items: List[Element], item: Element, area, marked, covers) -> List[Element]:
+    """Labelled, not clickable descendants of the big clickable `item` that may be tapped (D11), as copies marked `inner`."""
+    found = []
+    for index in sorted(other.index for other in _subtree(items, item) if other.index != item.index):
+        child = items[index]
+        if child.clickable or not _sized(child) or not (child.text.strip() or child.desc.strip()):
+            continue
+        x, y = child.centre
+        if not _in_area(child, area) or not _inside(item, x, y):
+            continue
+        if _withheld(items, child, x, y, marked, covers):
+            continue
+        if any(other.clickable and _inside(other, x, y) and _withheld(items, other, x, y, marked, covers)
+               for other in items):  # the point also sits on another clickable that is withheld
+            continue
+        found.append(replace(child, inner=True))
+        if len(found) >= MAX_INNER:
+            break
+    return found
+
+
 def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
             blocked_ids: Iterable[str] = ()) -> List[Element]:
     """Clickable elements with the centre inside the area, left out when
     - the element, any child or any parent shows a skip text or a blocked id,
     - its centre lies inside any element (clickable or not) that shows one (a Buy bar over a row),
     - no node in its own subtree shows text and a non-clickable sibling (or the sibling's children) does (an icon by a Pay label).
+    A big clickable container that is offered also offers the centres of its labelled descendants (`inner` True).
     Matching too much is the safe side. Sorted top to bottom, then left to right, then document order."""
     marked, covers = _marks(items, blocked_texts, blocked_ids)
     found = []
@@ -149,13 +193,13 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
         if not item.clickable:
             continue
         x, y = item.centre
-        if not (area.left <= x <= area.right and area.top <= y <= area.bottom):
-            continue
-        if item.bounds[2] <= item.bounds[0] or item.bounds[3] <= item.bounds[1]:
+        if not _in_area(item, area) or not _sized(item):
             continue
         if _withheld(items, item, x, y, marked, covers):
             continue
         found.append(item)
+        if _is_big(item, area):
+            found.extend(_inner_points(items, item, area, marked, covers))
     return sorted(found, key=lambda item: (item.bounds[1], item.bounds[0], item.index))
 
 
@@ -181,3 +225,22 @@ def clickable_in_area(items: List[Element], area) -> int:
                 and item.bounds[2] > item.bounds[0] and item.bounds[3] > item.bounds[1]:
             count += 1
     return count
+
+
+def withheld_count(items: List[Element], area, blocked_texts: Iterable[str] = (),
+                   blocked_ids: Iterable[str] = ()) -> int:
+    """Clickable elements with a size and a centre in the area that `targets` leaves out (skip text, blocked id, cover)."""
+    marked, covers = _marks(items, blocked_texts, blocked_ids)
+    return sum(1 for item in items if item.clickable and _sized(item) and _in_area(item, area)
+               and _withheld(items, item, item.centre[0], item.centre[1], marked, covers))
+
+
+def outside_count(items: List[Element], area) -> int:
+    """Clickable elements with a size whose centre is outside the area: what a dump holds that no tap can reach."""
+    return sum(1 for item in items if item.clickable and _sized(item) and not _in_area(item, area))
+
+
+def inner_count(items: List[Element], area, blocked_texts: Iterable[str] = (),
+                blocked_ids: Iterable[str] = ()) -> int:
+    """How many of the `targets` are inner points of a big container."""
+    return sum(1 for item in targets(items, area, blocked_texts, blocked_ids) if item.inner)

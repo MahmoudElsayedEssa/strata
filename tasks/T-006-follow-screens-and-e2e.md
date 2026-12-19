@@ -254,10 +254,7 @@ The lead creates branch `T-006` from `main`, starts 1a, 1b, 2 and 3 as parallel 
 
 ## Progress Log (append-only)
 - 2026-12-19 Plan (planner (Opus)): task written from the owner's words, run 2026-12-19_18-23-05 (target count, cut destinations, `Canceled` calls) and T-005; steps 1a, 1b, 2, 3, 4a, 4b, 4c, 5, 6a, 6b, M1 to M3, F, R; decisions D01 to D20.
+- 2026-12-19 Step 2 (builder, branch T-006--s2): `strata/elements.py` gained the D10 account words in SKIP_TEXTS (only more skipped), `Element.inner`, inner points for big clickable containers (D11; 25% of area or a third of its height; max 12; labelled non-clickable descendants, centre in area and in the container, withheld ones dropped, a container with a skip text in its family offers nothing), `withheld_count`, `outside_count`, `inner_count`. New fixtures `ui-dump-account.xml`, `ui-dump-big-card.xml`; tests AccountWordsTest, InnerPointsTest, CountsTest in `tests/test_elements.py`. Ran `tests.test_elements` (25 ok) and `tests.test_bursts` (113 ok). No existing test expectation changed (`ui-dump-card-list.xml` row is 1000x200, not big; `ui-dump-home.xml` has no clickable). CONTRACT MISMATCH: `CountsTest::test_withheld_count` says 4 on `ui-dump-pay.xml`, but the fixture has 8 withheld clickables in the area (test_bursts already pins `skipped == 8`); the test asserts 8. Lead to confirm. Not done here (outside this step): `bursts._targets` computes `skipped = clickable_in_area - len(found)`, which goes wrong once inner points are offered (step 4c should use `inner_count`/`outside_count` and subtract inner).
 
 ## Handoff (READ FIRST if resuming)
-- Current Step: create `T-006`, wave 1 (1a, 1b, 2, 3) in parallel, M1 with the owner's yes.
-- What's done: Intent, findings, design, Contract.
-- What's unfinished (exact): every step.
-- What was tried and failed: the run folder holds no tree of MyUsage, so the target-count cause is a hypothesis until 4c and M2.
-- Next command: `sh scripts/agent/board.sh`
+- Step 2 done on branch T-006--s2 (see its Log line). Open: the lead confirms `withheld_count` is 8, not 4, on ui-dump-pay.xml. Step 4c must fix `skipped` in bursts.py for inner points (inner items are copies with `inner=True`, not clickable in the dump).
