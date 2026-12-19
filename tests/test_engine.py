@@ -520,6 +520,19 @@ class KeepGoingTest(unittest.TestCase):
         self.assertTrue(run["reason"])
         self.assertEqual(r.events()[-1]["status"], "interrupted")
 
+    def test_tap_tests_continue_after_a_switch_to_production_only_with_both_flags(self):
+        ready = {"blocked_screens": ["a.B"], "login_activities": ["a.L"]}
+        switch = {"t1": lambda s, t: {"state": "aborted", "reason": "backend changed", "signal": "backend"}}
+        cases = [(dict(acknowledged=True, taps=True, profile=ready), ["t1", "t2", "t3", "t4"]),
+                 (dict(acknowledged=True, taps=False, profile=ready), ["t1", "t4"]),
+                 (dict(acknowledged=False, taps=True, profile=ready), ["t1", "t4"]),
+                 (dict(acknowledged=True, taps=True, profile={"login_activities": ["a.L"]}), ["t1", "t4"])]
+        for kwargs, called in cases:
+            with self.subTest(kwargs=kwargs):
+                r = rig(self, tests=make_tests(4, no_tap=(4,)))
+                r.run(switch, **kwargs)
+                self.assertEqual([c["id"] for c in r.script.calls], called)
+
     def test_every_test_ends_in_exactly_one_state(self):
         r = rig(self, tests=make_tests(6))
 

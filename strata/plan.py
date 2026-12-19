@@ -246,12 +246,14 @@ def estimate(tests) -> dict:
 
 def _item(test):
     recipe = test["recipe"]
-    return {"name": recipe.get("name", INLINE_NAME), "no_tap": recipe.get("noTap") is True, "test": test}
+    return {"name": recipe.get("name", INLINE_NAME), "no_tap": recipe.get("noTap") is True,
+            "types": isinstance(recipe.get("mix"), dict) and (recipe["mix"].get("text") or 0) > 0, "test": test}
 
 
-def dry_run(tests, backend_class, acknowledged, skipped, captures_off=False) -> dict:
+def dry_run(tests, backend_class, acknowledged, skipped, captures_off=False, taps=False, profile=None) -> dict:
     """What a run would do, without a device change. A refusal (FR-S3) is raised as in a run."""
-    to_run, refused = rules.allowed([_item(t) for t in tests], backend_class, acknowledged, True)
+    to_run, refused = rules.allowed([_item(t) for t in tests], backend_class, acknowledged, True,
+                                   taps=taps, profile=profile)
     running = [item["test"] for item in to_run]
     usable = {name for t in running for name, chance in t["recipe"]["stressors"].items() if recipes.chance_above_zero(chance)}
     needs, seen = [], set()
