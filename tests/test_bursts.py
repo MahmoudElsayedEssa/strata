@@ -1017,7 +1017,7 @@ class FrontBeforeBurstTest(unittest.TestCase):
         self.assertEqual(between, [])
         self.assertTrue([i for i in r.indexes(FRONT) if marks[0] <= i < r.index(MONKEY)])
 
-    def test_an_unreadable_front_before_a_burst_is_a_note_and_the_burst_runs(self):
+    def test_an_unreadable_front_before_a_burst_is_a_note(self):
         cases = (("timeout", DeviceTimeout("slow"), "The front activity before a burst could not be read (slow)."),
                  ("no activity", "nothing here", "The front activity before a burst could not be read (no activity in the answer)."))
         for name, value, note in cases:  # (the fake keeps the bad answer until the next read of the front: that burst's step is not sent)
@@ -1303,8 +1303,47 @@ class StepLoopTest(unittest.TestCase):
         first_step, second_step = r.device.scripts[:2]
         cost = sum(events._cost(line) for line in events._script_lines(first_step))
         self.assertEqual(first["injected"], cost + 7)
-        self.assertEqual(result["events"]["sent"] >= events.count_events(first_step) + events.position(second_step, 7), True)
+        reached = events.count_events(first_step) + events.position(second_step, 7)
+        self.assertEqual(result["bursts"][1]["events"], 45 - reached)  # the next burst holds exactly the rest
         self.assertEqual(r.events("burst")[0]["injected"], first["injected"])
+
+    def test_a_depth_of_zero_leaves_the_back_out(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r.device.answers[FRONT_TASK] = MAIN_TASK.replace("    * Hist", "    * Xist")  # a readable front, no record of its task
+        result = r.run()
+        sent = [line for text in r.device.scripts for line in events._script_lines(text)]
+        self.assertNotIn(events.BACK_LINE, sent)
+        self.assertGreater(result["bursts"][0]["backSkipped"], 0)
+
+    def test_a_skipped_back_does_not_hide_a_cut_step_from_the_empty_cut_count(self):
+        # Backs are left out (depth 1) and the watcher cuts every burst before a single event landed: three empty cuts
+        hooks = types.SimpleNamespace(burst_cut=lambda test_id, n: self.CUT, boundary=lambda test_id, n: [])
+        r = rig(self, recipe={"burst": 20, "mix": {"tap": 50, "back": 50}}, events_planned=1000, hooks=hooks)
+        r.device.depth = 1
+        r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
+        result = r.run()
+        self.assertEqual((result["state"], len(result["bursts"])), ("aborted", 3))
+        self.assertIn("3 times before any input landed", result["reason"])
+
+    def test_markers_of_a_skipped_back_only_step_go_with_the_next_step(self):
+        folder = r_folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "bursts").mkdir()
+        marker = "RunCmd(log -t STRATA t1b1e2)"
+        text = events.HEADER + f"Tap(1,1)\n{events.BACK_LINE}\n{marker}\n{events.BACK_LINE}\nTap(2,2)\n"
+        (Path(folder.name) / "bursts" / "b001.mks").write_text(text, encoding="utf-8")
+        replay = {"folder": folder.name, "bursts": [{"n": 1, "seed": None, "eventsFile": "bursts/b001.mks"}], "stressors": []}
+        r = rig(self, events_planned=3, test_extra={"replay": replay})
+        r.device.depth = 1
+        r.run()
+        self.assertEqual(r.device.scripts, [events.HEADER + "Tap(1,1)\n", events.HEADER + f"{marker}\nTap(2,2)\n"])
+
+    def test_the_app_own_login_screen_in_front_stops_the_burst(self):
+        r = rig(self, recipe={**STEP_RECIPE, "stay": "roam"}, events_planned=45)  # roam: only the login check can stop it
+        r.device.task_answers = [MAIN_TASK, task(PACKAGE, "com.etisalat.view.login.LoginActivity")]
+        result = r.run()
+        self.assertEqual(r.device.groups.count(r.device.groups[0]), 1)
+        self.assertIn("login", result["bursts"][0]["cut"])
 
     def test_three_bursts_that_left_before_any_input_abort_the_test(self):
         r = rig(self, recipe=STEP_RECIPE, events_planned=1000)
