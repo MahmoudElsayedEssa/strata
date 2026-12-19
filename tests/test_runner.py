@@ -607,8 +607,56 @@ class RunTest(RunCase):
         _, data, _ = self.switched_run(profile_without="login_activities", allow_production_backend=True,
                                        allow_production_taps=True)
         self.assertEqual([t["state"] for t in data["tests"] if t["recipe"]["name"] == "taps"][1:], ["notrun"])
-        # t1, a tap test, ended with the switch: it may have tapped, so the opt-in is recorded (over-report)
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
+
+    def test_a_backend_change_found_only_at_the_end_of_the_run_records_the_opt_in(self):
+        change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        cases = (("both flags", dict(allow_production_backend=True, allow_production_taps=True),
+                  "--allow-production-backend --allow-production-taps", "random taps were sent"),
+                 ("backend flag only", dict(allow_production_backend=True), "--allow-production-backend", None),
+                 ("no flag", {}, None, None))
+        for name, flags, expected, line in cases:
+            with self.subTest(name):
+                self.ready_profile()
+                self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+                with mock.patch.object(observe.Observer, "end_run", return_value=change):
+                    outcome = runner.run(self.run_options(recipes=("taps",), **flags),
+                                         self.env(run_test=self.fake_test()))
+                data = self.results_of(outcome)
+                page = (outcome.folder / "report.html").read_text(encoding="utf-8")
+                self.assertEqual(data.get("acknowledged"), expected)
+                self.assertEqual("random taps were sent" in page, line is not None)
+
+    def test_a_backend_change_at_the_end_with_no_tap_test_run_records_no_taps(self):
+        change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+        with mock.patch.object(observe.Observer, "end_run", return_value=change):
+            outcome = runner.run(self.run_options(recipes=("sweep",), allow_production_backend=True,
+                                                  allow_production_taps=True), self.env(run_test=self.fake_test()))
+        self.assertEqual(self.results_of(outcome).get("acknowledged"), "--allow-production-backend")
+        page = (outcome.folder / "report.html").read_text(encoding="utf-8")
+        self.assertNotIn("random taps were sent", page)
+        self.assertIn("mab.etisalat.com.eg", page)
+
+    def test_a_tap_test_cut_off_and_a_backend_change_at_the_end_still_records_the_taps(self):
+        """R14: `run_plan` fails after a tap test started; the end of the run finds the backend change."""
+        change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+
+        def cut(session, tests, *args, **kwargs):
+            test = tests[0]
+            session.runlog.emit("test-started", test=test["id"], screen=test["screen"]["id"],
+                                recipe=test["recipe"]["name"])
+            raise RuntimeError("boom")
+        options = self.run_options(allow_production_backend=True, allow_production_taps=True)
+        with mock.patch.object(engine, "run_plan", cut), \
+                mock.patch.object(observe.Observer, "end_run", return_value=change):
+            outcome = runner.run(options, self.env())
+        data = self.results_of(outcome)
+        self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
+        self.assertIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
 
     def test_a_run_refused_for_the_profile_says_no_taps_were_sent(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]

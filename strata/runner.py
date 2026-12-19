@@ -485,6 +485,22 @@ def _end_observer(observer, recording, errors, ending):
     return ending["answer"]
 
 
+def _taps_at_the_end(options, context, tests, summary, started=()):
+    """A backend change found only at the end of the run (R12): the backend flag is recorded when it was given, the
+    taps flag too when both flags were given and a tap test started (`started`: the ids of every `test-started`, or its
+    state is not `notrun`; a cut-off test has no end). When unsure, over-report."""
+    if options.allow_production_backend is not True:
+        return
+    ran = {t.get("id") for t in summary.get("tests") or [] if isinstance(t, dict) and t.get("state") != "notrun"}
+    ran |= set(started)
+    taps = any(t["id"] in ran and not (isinstance(t.get("recipe"), dict) and t["recipe"].get("noTap") is True)
+               for t in tests)
+    if options.allow_production_taps is True and taps:
+        context["acknowledged"] = rules.ACK_FLAG + " " + rules.TAPS_FLAG
+    else:
+        context.setdefault("acknowledged", rules.ACK_FLAG)
+
+
 def _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer, results_writer,
            ending):
     """The end of a run that has a summary (b to h): the observer's end ran before `run-ended` (`_end_observer`;
@@ -504,6 +520,7 @@ def _close(options, env, recording, folder, run_id, context, tests, started_at, 
             context.setdefault("notes", []).append(
                 "backend changed: %s (seen at the end of the run; no test was left to stop)" % host)
             summary["reason"] = summary.get("reason") or "backend changed: %s" % host
+            _taps_at_the_end(options, context, tests, summary, ending.get("started") or ())
         notes = context.setdefault("notes", [])
         for text in ending.get("notes") or []:  # what the end of the run left out (a stop, the wait's limit)
             if text not in notes:
@@ -700,6 +717,8 @@ def run(options, env=None, tests=None):
             recording.add(results_writer)
             recording.add(manifest_writer)
             recording.add(observer.on_event)
+            recording.add(lambda record: ending.setdefault("started", set()).add(record.get("test"))
+                          if record.get("type") == "test-started" else None)
             recording.add(lambda record: ended.update(
                 {record.get("test"): (record.get("state"), record.get("reason"))}) if record.get("type") == "test-ended" else None)
             hooks = recorder.Hooks(observer, manifest_writer, report=lambda test_id, detail: recording.emit(
