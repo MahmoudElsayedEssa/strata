@@ -327,6 +327,13 @@ def _tests_bursts(results, test_id):
     return {b["n"]: b for b in shown if isinstance(b, dict) and isinstance(b.get("n"), int)} if isinstance(shown, list) else {}
 
 
+def _follow_backs(burst):
+    """The Backs a burst sent to leave followed screens; 0 when it followed none."""
+    follow = burst.get("follow")
+    backs = follow.get("backs") if isinstance(follow, dict) else 0
+    return backs if isinstance(backs, int) and not isinstance(backs, bool) else 0
+
+
 def run_differences(found, new_results):
     """The sentences for what the replay sent that the recording did not (D6, G6): a recorded tap left out on the skip
     list, a Back left out or a burst cut that differs, steps cut another way. Compared burst by burst, with the
@@ -357,6 +364,19 @@ def run_differences(found, new_results):
         # themselves differ, that one sentence says it (a step left empty by a left-out Back shows as 0)
         if skipped != recorded_skips and (same_reach or not ended_early) and not moved:
             out.append("burst %d: Back left out %s time(s), %s when recorded" % (n, skipped, recorded_skips))
+        # D09: a step sent on another screen than the recording's, and a differing count of Backs that left followed
+        # screens; a recording without `stepsOn` or `follow` is not compared on it
+        on, recorded_on = burst.get("stepsOn"), then.get("stepsOn")
+        if isinstance(on, list) and isinstance(recorded_on, list):
+            for i in range(min(len(on), len(recorded_on))):
+                if on[i] != recorded_on[i]:
+                    out.append("burst %d: step %d was sent on %s, recorded on %s" % (n, i + 1, on[i], recorded_on[i]))
+                    break
+        if isinstance(then.get("stepsOn"), list) and (same_reach or not ended_early):
+            backs, recorded_backs = _follow_backs(burst), _follow_backs(then)
+            if backs != recorded_backs:
+                out.append("burst %d: %d Back%s sent to leave followed screens, %d when recorded" % (
+                    n, backs, "" if backs == 1 else "s", recorded_backs))
         if burst.get("cut") != then.get("cut"):
             out.append("burst %d: cut %s, %s when recorded" % (
                 n, "(%s)" % burst["cut"] if burst.get("cut") else "never", "(%s)" % then["cut"] if then.get("cut") else "never"))
