@@ -160,6 +160,10 @@ Tests are `unittest`, run by the builder with `python3 -m unittest <module>`; fa
 - `AimCountsTest::test_aim_counts_outside_and_inner`
 - Pins: `AimedBurstTest::test_burst_records_aim_counts` (exact `aim` keys). `docs/schema.md`: `aim` keys, `screens/` in the Files list.
 
+### Step CL: cleanup of review leftovers (Contract by the lead; items are in the Log lines "step 4b merged", "step 4c merged", "F1 merged")
+- Do all of: 4c R1 (tree file names unique case-insensitively, Windows reserved names avoided, created with O_EXCL) with tests R2/R3 (hostile activity names, built-in redaction with no profile patterns, name clash, no tree for a no-capture screen); 4b R4 (a screen left after its own dump records outcome `left`, not `followed`), R5 (`after[:2]==front[:2]`), R6 (reset/reword `changed`), R7 (inner_count from found); 6a R1 (tests above the `__main__` guard), R3 (refuse `..` segments in tree), R4 (no empty Via column in the shareable copy), R5 (hostile text in more fields); 6b R1 (Live clears model.screen on test-started; show `via` in Live; no empty moves ul; assert [None, None]); F1 R1-R5 (recovery-path and no-carry-over tests, real-shape test, document the window in comment and schema, report shows `killedByStress` like `cancelled`, schema clauses for cancelled/killedByStress).
+- Tests: each item gets one test that fails without the fix. Files: strata/bursts.py, flow.py, report.py, http/observe docs, web/app.js, docs/schema.md and their tests. DoD: own tests green; no gate (the verifier runs it).
+
 ### Step 5: replay stays honest with followed screens (D09; hard review)
 - `tests/test_replay.py::FollowReplayTest::test_a_recorded_followed_step_is_followed_again` — same fronts: every step sent, class as today.
 - `::test_a_step_sent_on_another_screen_is_best_effort` — `differs`: `burst 1: step 2 was sent on ConsumptionActivity, recorded on MobileInternetActivity`.
