@@ -16,7 +16,7 @@ Strata can only confirm a screen inside a single activity, avoid dangerous butto
 - Every Codesoul-backed feature has a no-Codesoul path with less detail; tests cover both.
 - Codesoul answers depend on its rules naming the right branch (`Production` for MyEtisalat); `doctor` checks it.
 - The tap shield costs a UI dump (about a second) every few bursts, so it is a recipe setting, not always on.
-- Production stays no-tap: the shield lowers risk on test backends only.
+- Production may tap only behind a second per-run opt-in (T-004, owner, 2026-12-19); the shield lowers risk, it never makes taps safe.
 
 ## Alternatives considered
 - **Make Codesoul required**: richer by default, but breaks "generic and light" and ties Strata to one repo layout.

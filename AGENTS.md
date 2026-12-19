@@ -11,7 +11,7 @@ For every agent: Codex and Copilot read this file, Claude Code through `CLAUDE.m
 ## The product
 
 - Strata stress-tests an Android app on one connected emulator or phone with the device's own tools, keeps going when the app breaks, and reports what broke. Spec: [docs/spec.md](docs/spec.md).
-- Debuggable builds only. On a production or unknown backend Strata never taps; unknown is never treated as test.
+- Debuggable builds only. On a production or unknown backend Strata taps only with a second opt-in for that run (`--allow-production-taps`); unknown is never treated as test.
 - Every device change goes through the recovery journal (read, save, apply, verify, restore, verify).
 - macOS, Windows, Linux; Python 3.9+; devices API 26+.
 - One engine, three faces: command line (`--json`), web page (`strata ui`), files in `strata-runs/`.
