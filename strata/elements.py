@@ -22,7 +22,7 @@ _ALEF = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "\u0671": "ا"})
 def fold(text: Optional[str]) -> str:
     """NFKC, case-insensitive; invisible marks, tashkeel and tatweel dropped; alef forms folded to ا."""
     text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text or ""))
-    return _TASHKEEL.sub("", text.translate(_ALEF)).casefold()
+    return _TASHKEEL.sub("", text.translate(_ALEF)).casefold().replace("-", " ").replace("_", " ")
 
 
 _SKIP = tuple(fold(word) for word in SKIP_TEXTS)
@@ -105,7 +105,7 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
     """Clickable elements with the centre inside the area, left out when
     - the element, any child or any parent shows a skip text or a blocked id,
     - its centre lies inside any element (clickable or not) that shows one (a Buy bar over a row),
-    - it shows no text of its own and a sibling (or the sibling's children) does (an icon by a Pay label).
+    - no node in its own subtree shows text and a non-clickable sibling (or the sibling's children) does (an icon by a Pay label).
     Matching too much is the safe side. Sorted top to bottom, then left to right, then document order."""
     words = _SKIP + tuple(fold(text) for text in blocked_texts if text)
     ids = {_short_id(text) for text in blocked_ids if text}
@@ -116,6 +116,13 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
             other.resource_id and _short_id(other.resource_id) in ids)
 
     marked = {other.index for other in items if shows(other)}
+    covers = set(marked)  # a marked node and every clickable ancestor of one: a Buy bar takes the tap anywhere in it
+    for index in marked:
+        parent = items[index].parent
+        while parent is not None:
+            if items[parent].clickable:
+                covers.add(parent)
+            parent = items[parent].parent
     found = []
     for item in items:
         if not item.clickable:
@@ -127,10 +134,12 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
             continue
         if any(other.index in marked for other in _family(items, item)):
             continue
-        if any(_inside(items[index], x, y) for index in marked):
+        if any(_inside(items[index], x, y) for index in covers):
             continue
-        if not item.text.strip() and not item.desc.strip() and item.parent is not None:
-            siblings = [items[i] for i in items[item.parent].children if i != item.index]
+        unlabelled = not any(part.text.strip() or part.desc.strip() for part in _subtree(items, item))
+        if unlabelled and item.parent is not None:
+            siblings = [items[i] for i in items[item.parent].children
+                        if i != item.index and not items[i].clickable]
             if any(part.index in marked for sibling in siblings for part in _subtree(items, sibling)):
                 continue
         found.append(item)

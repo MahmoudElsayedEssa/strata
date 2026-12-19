@@ -106,6 +106,44 @@ class CoverTest(unittest.TestCase):
                '</node></hierarchy>')
         self.assertEqual(_texts(elements.targets(elements.parse(xml), AREA)), ["Other"])
 
+    def test_a_clickable_bar_with_a_skip_child_covers_the_whole_bar(self):
+        xml = ('<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]">'
+               '<node text="Bundle 10GB" clickable="true" bounds="[0,1900][1080,2200]"/>'
+               '<node text="" clickable="true" bounds="[0,2000][1080,2200]">'
+               '<node text="Buy now" clickable="false" bounds="[400,2080][700,2140]"/></node>'
+               '<node text="Other" clickable="true" bounds="[0,300][1080,500]"/>'
+               '</node></hierarchy>')
+        self.assertEqual(_texts(elements.targets(elements.parse(xml), AREA)), ["Other"])
+
+    def test_a_grid_of_tiles_only_loses_the_skip_tile(self):
+        tiles = "".join(
+            '<node text="" clickable="true" bounds="[%d,300][%d,500]">'
+            '<node text="%s" clickable="false" bounds="[%d,350][%d,450]"/></node>'
+            % (left, left + 300, label, left + 20, left + 280)
+            for left, label in ((20, "Usage"), (360, "Recharge"), (700, "Settings")))
+        xml = '<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]">%s</node></hierarchy>' % tiles
+        found = elements.targets(elements.parse(xml), AREA)
+        self.assertEqual(len(found), 2)
+        self.assertEqual([item.centre[0] for item in found], [170, 850])
+
+    def test_the_sibling_rule_only_looks_at_plain_labels_and_unlabelled_targets(self):
+        xml = ('<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]">'
+               '<node text="" clickable="false" bounds="[0,300][1080,500]">'
+               '<node text="" clickable="true" bounds="[0,300][200,500]"/>'
+               '<node text="Pay" clickable="true" bounds="[300,300][900,500]"/></node>'
+               '<node text="" clickable="false" bounds="[0,600][1080,800]">'
+               '<node text="" clickable="true" bounds="[0,600][200,800]">'
+               '<node text="Info" clickable="false" bounds="[0,600][200,800]"/></node>'
+               '<node text="Pay" clickable="false" bounds="[300,600][900,800]"/></node>'
+               '</node></hierarchy>')
+        found = elements.targets(elements.parse(xml), AREA)
+        self.assertEqual([item.bounds[1] for item in found], [300, 600])
+
+    def test_top_up_with_a_hyphen_or_underscore(self):
+        for word in ("Top-up", "top_up"):
+            xml = ('<hierarchy><node text="%s" clickable="true" bounds="[10,200][900,400]"/></hierarchy>' % word)
+            self.assertEqual(elements.targets(elements.parse(xml), AREA), [], word)
+
     def test_an_icon_beside_a_skip_label_is_left_out(self):
         xml = ('<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]">'
                '<node text="" clickable="true" bounds="[0,300][200,500]"/>'
