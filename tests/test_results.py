@@ -155,7 +155,7 @@ class BuildTest(unittest.TestCase):
         data = self.build()
         self.assertEqual(data["schema"], results.SCHEMA)
         self.assertEqual(results.SCHEMA, "strata/1")
-        self.assertEqual(set(data) - {"acknowledged", "problems", "schema"}, set(keys) - {"acknowledged"})
+        self.assertEqual(set(data) - {"acknowledged"}, set(keys) - {"acknowledged"})
         self.assertIn("problems", data)
         self.assertNotIn("acknowledged", data)
         shown = self.build(context=context(acknowledged="--allow-production-backend"))
