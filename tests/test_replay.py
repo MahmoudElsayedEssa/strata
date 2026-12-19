@@ -886,6 +886,27 @@ class AimedReplayTest(unittest.TestCase):
         same = {**base, "backSkipped": 1, "cut": "x"}
         self.assertEqual(self.differences({"id": "t1", "bursts": [dict(same)]}, same), [])
 
+    def test_a_burst_that_ended_early_is_compared_over_the_steps_both_reached(self):
+        crash = {"kind": "crash"}
+        recorded = {"n": 1, "steps": [20, 20], "stoppedBy": crash}
+        for label, now, then in (
+                ("replay longer", {"n": 1, "steps": [20, 20, 20, 12], "backSkipped": 2}, recorded),
+                ("replay shorter", {"n": 1, "steps": [20], "stoppedBy": crash}, {"n": 1, "steps": [20, 20, 5], "backSkipped": 1})):
+            with self.subTest(label):
+                self.assertEqual(self.differences({"id": "t1", "bursts": [now]}, then), [])
+        found = self.differences({"id": "t1", "bursts": [{"n": 1, "steps": [20, 19, 3]}]}, recorded)
+        self.assertEqual(len(found), 1)  # a step both reached that differs is still reported
+        found = self.differences({"id": "t1", "bursts": [{"n": 1, "steps": [20, 20], "backSkipped": 1}]}, recorded)
+        self.assertEqual(len(found), 1)  # same reach: the Back count is compared
+
+    def test_a_malformed_tap_line_is_left_out_not_raised(self):
+        for line in ("Tap(500,800", "Tap(5.5,800)", "PressAndHold(a,b,1000)", "Tap()"):
+            with self.subTest(line):
+                r = self.replay(line + "\nDrag(500,1500,500,900,20)\n")
+                result = r.run()
+                self.assertEqual(self.sent(r), ["Drag(500,1500,500,900,20)"])
+                self.assertEqual(result["state"], "passed")
+
     def test_a_recording_without_steps_is_not_compared_on_steps(self):
         self.assertEqual(self.differences({"id": "t1", "bursts": [{"n": 1, "steps": [3]}]}, {"n": 1}), [])
 

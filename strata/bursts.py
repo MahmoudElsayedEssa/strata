@@ -39,11 +39,15 @@ def _seconds(value):
 
 
 def _tap_point(line):
-    """`(x, y)` of a recorded Tap or PressAndHold line, else None."""
-    if events._kind(line) in ("Tap", "PressAndHold"):
+    """`(x, y)` of a recorded Tap or PressAndHold line, else None. A line of those kinds that is malformed gives (-1, -1):
+    it is looked at as a tap and left out, never sent unchecked."""
+    if events._kind(line) not in ("Tap", "PressAndHold"):
+        return None
+    try:
         x, y = line[line.index("(") + 1:line.index(")")].split(",")[:2]
         return int(x), int(y)
-    return None
+    except ValueError:
+        return -1, -1
 
 
 def _tap_lines(step):
@@ -371,7 +375,7 @@ class _Test:
         kept, left = [], 0
         for line in events._script_lines(step):
             point = _tap_point(line)
-            if point and (not items or elements.lands_on_skip(items, point[0], point[1], texts, ids)):
+            if point and (not items or point == (-1, -1) or elements.lands_on_skip(items, point[0], point[1], texts, ids)):
                 left += 1
                 continue
             kept.append(line)

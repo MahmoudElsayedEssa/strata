@@ -502,7 +502,7 @@ class ReplayTest(ReplayCase):
         self.assertEqual(outcome.exit_code, 0)
         self.assertEqual(self.original_finding()["replay"]["reproduced"], {"times": 1, "of": 2})
         last = json.loads(self.out[-1])
-        self.assertEqual(sorted(last), ["cameBack", "class", "target", "type"])
+        self.assertEqual(sorted(last), ["cameBack", "class", "differs", "target", "type"])
         self.assertEqual((last["type"], last["target"], last["cameBack"]), ("replay-recorded", "F-0001", False))
         self.assertEqual(last["class"], self.original_finding()["replay"]["class"])
 
@@ -513,6 +513,19 @@ class ReplayTest(ReplayCase):
         shown = self.original_finding()["replay"]
         self.assertEqual(shown["class"], "best-effort")
         self.assertTrue(any("2 recorded taps were left out" in line for line in shown["differs"]), shown["differs"])
+
+    def test_the_class_after_the_run_is_printed_when_it_differs_from_the_one_before(self):
+        extra = {"aim": {"dumps": 1, "failed": 0, "leftOut": 2}}
+        launch.replay(self.replay_options(), self.env(run_test=self.replay_test(False, burst_extra=extra)))
+        text = "".join(self.out)
+        self.assertIn("Replay class after the run: best-effort", text)
+        self.assertIn("2 recorded taps were left out", text)
+        self.out.clear()
+        self.cold(log_line(50, APP_PID, request(STAGING)))
+        launch.replay(self.replay_options(json=True), self.env(run_test=self.replay_test(False, burst_extra=extra)))
+        last = json.loads(self.out[-1])
+        self.assertEqual(last["class"], "best-effort")
+        self.assertTrue(any("2 recorded taps were left out" in line for line in last["differs"]), last)
 
     def test_a_replay_whose_run_was_refused_records_nothing(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]  # a production backend: never tapped

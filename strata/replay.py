@@ -343,14 +343,21 @@ def run_differences(found, new_results):
                        "read to check them)" % (n, left, "" if left == 1 else "s", "was" if left == 1 else "were"))
         if then is None:
             continue
+        steps, recorded_steps = burst.get("steps"), then.get("steps")
+        both = isinstance(steps, list) and isinstance(recorded_steps, list)
+        # a burst that ended early (a crash, a cut) is compared over the steps both sides reached only
+        same_reach = not both or len(steps) == len(recorded_steps)
+        ended_early = bool(burst.get("stoppedBy") or then.get("stoppedBy") or burst.get("cut") or then.get("cut"))
         skipped, recorded_skips = burst.get("backSkipped", 0), then.get("backSkipped", 0)
-        if skipped != recorded_skips:
+        if skipped != recorded_skips and (same_reach or not ended_early):
             out.append("burst %d: Back left out %s time(s), %s when recorded" % (n, skipped, recorded_skips))
         if burst.get("cut") != then.get("cut"):
             out.append("burst %d: cut %s, %s when recorded" % (
                 n, "(%s)" % burst["cut"] if burst.get("cut") else "never", "(%s)" % then["cut"] if then.get("cut") else "never"))
-        if isinstance(burst.get("steps"), list) and isinstance(then.get("steps"), list) and burst["steps"] != then["steps"]:
-            out.append("burst %d: sent in steps of %s events, %s when recorded" % (n, burst["steps"], then["steps"]))
+        if both:
+            common = min(len(steps), len(recorded_steps))
+            if steps[:common] != recorded_steps[:common]:
+                out.append("burst %d: sent in steps of %s events, %s when recorded" % (n, steps, recorded_steps))
     return out
 
 
