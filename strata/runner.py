@@ -453,6 +453,31 @@ def _taps_sent(options, context, tests, cls):
     return listen
 
 
+class _NotingHooks(recorder.Hooks):
+    """The hooks, noting the id of a started test first, even when the run-log write of `test-started` fails (then
+    the listeners never see the event). The engine calls `test_started` before that write."""
+
+    def __init__(self, ending, *parts, **kwargs):
+        super().__init__(*parts, **kwargs)
+        self.ending = ending
+
+    def test_started(self, test, folder):
+        _note_started(self.ending, test.get("id"))
+        return self.__getattr__("test_started")(test, folder)
+
+
+def _note_started(ending, test_id):
+    ending.setdefault("started", set()).add(test_id)
+
+
+def _started_listener(ending):
+    """A recorder listener that notes the id of every `test-started`."""
+    def listen(record):
+        if record.get("type") == "test-started":
+            _note_started(ending, record.get("test"))
+    return listen
+
+
 def _end_observer(observer, recording, errors, ending):
     """The observer's end of the run (a backend change left, the leak wait, the findings), done once; never raises.
 
@@ -717,11 +742,10 @@ def run(options, env=None, tests=None):
             recording.add(results_writer)
             recording.add(manifest_writer)
             recording.add(observer.on_event)
-            recording.add(lambda record: ending.setdefault("started", set()).add(record.get("test"))
-                          if record.get("type") == "test-started" else None)
+            recording.add(_started_listener(ending))
             recording.add(lambda record: ended.update(
                 {record.get("test"): (record.get("state"), record.get("reason"))}) if record.get("type") == "test-ended" else None)
-            hooks = recorder.Hooks(observer, manifest_writer, report=lambda test_id, detail: recording.emit(
+            hooks = _NotingHooks(ending, observer, manifest_writer, report=lambda test_id, detail: recording.emit(
                 "strata-error", test=test_id, detail=detail))
             session = engine.Session(
                 prepared.device, prepared.journal, prepared.profile, prepared.app, prepared.facts, prepared.policy,

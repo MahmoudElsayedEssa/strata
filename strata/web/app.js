@@ -511,7 +511,7 @@ function drawRecipes() {
   });
   fill(N.recipeCards, cards.length ? cards : h('p', { class: 'muted' }, 'Loading the recipes'));
   fill(N.recipeNote, S.recipeProblems.length ? 'Recipe files that could not be read: ' + S.recipeProblems.map(p => p.file).join(', ') + '.' : null);
-  N.recipeHint.textContent = restricted() && deviceFacts() ? (S.sel.taps ? 'Taps on: at your own risk' : 'No-tap only unless you tick the taps box') : 'Pick one or more';
+  N.recipeHint.textContent = restricted() && deviceFacts() ? ((S.sel.ack && S.sel.taps) ? 'Taps on: at your own risk' : 'No-tap only unless you tick the taps box') : 'Pick one or more';
 }
 
 function drawCustom() {
@@ -1385,7 +1385,7 @@ function runCallouts(id, status, results) {
     const word = r.backend.class === 'test' ? 'Backend' : own(BACKEND_WORD, r.backend.class, BACKEND_WORD.unknown);
     const seen = r.backend.class === 'production' ? 'a production backend' : r.backend.class === 'unknown' ? 'an unknown backend' : 'a production or unknown backend';
     if (taps === 'sent') out.push(calloutBox('warn', 'aborted', 'Taps were sent to ' + seen, h('span', null, 'You ran this with --allow-production-taps, at your own risk. Taps can change data on that backend.')));
-    else if (taps === 'maybe') out.push(calloutBox('warn', 'aborted', word + ': the backend changed during the run', h('span', null, 'The test that first saw it may have tapped until the end of its burst, so this page cannot rule taps out.')));
+    else if (taps === 'maybe') out.push(calloutBox('warn', 'aborted', (r.backend.class === 'test' ? 'The backend changed during the run' : word + ': the backend changed during the run'), h('span', null, 'The test that first saw it may have tapped until the end of its burst, so this page cannot rule taps out.')));
     else out.push(calloutBox('', 'aborted', word + ': no taps were sent', h('span', null, 'Only recipes without taps ran on this backend.')));
   }
   return out;

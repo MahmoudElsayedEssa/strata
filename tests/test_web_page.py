@@ -195,6 +195,8 @@ class PlacesTest(unittest.TestCase):
         script = read("app.js")
         self.assertIn("a production backend", script)  # the sent title names the class seen (asserted in full below)
         self.assertIn("--allow-production-taps", snippet(script, "runCallouts"))
+        # 3 R1: the recipe hint follows the same condition as the command and the request body
+        self.assertIn("(S.sel.ack && S.sel.taps) ? 'Taps on: at your own risk'", script)
         names = ["own", "BACKEND_WORD", "calloutBox", "h", "glyph", "badge", "labelOf", "PROPS", "append", "tapsState", "runCallouts"]
         program = FAKE_DOM + "\n" + pieces(names)
         def text(results):
@@ -211,7 +213,7 @@ class PlacesTest(unittest.TestCase):
         self.assertIn("Taps were sent to a production or unknown backend", switched)
         self.assertNotIn("no taps were sent", switched)
         self.assertEqual(text(dict(started_test, acknowledged="")), "")  # a plain test run says nothing
-        unknown = text({"backend": {"class": "unknown"}, "acknowledged": "--allow-production-taps"})
+        unknown = text({"backend": {"class": "unknown"}, "acknowledged": "--allow-production-backend --allow-production-taps"})
         self.assertIn("Taps were sent to an unknown backend", unknown)
         for changed in (dict(base, acknowledged="--allow-production-backend", notes=["backend changed: api.example.com (seen at the end of the run; no test was left to stop)"]),
                         dict(base, acknowledged="--allow-production-backend", tests=[{"signal": "backend", "state": "aborted"}]),
@@ -221,6 +223,10 @@ class PlacesTest(unittest.TestCase):
             self.assertNotIn("no taps were sent", said)
             self.assertIn("backend changed", said.lower())
             self.assertIn("cannot rule taps out", said)
+        # 3 R2: a run that started on a test backend does not say "Backend: the backend changed"
+        said = text(dict(started_test, acknowledged="--allow-production-backend", notes=["backend changed: api.example.com"]))
+        self.assertIn("The backend changed during the run", said)
+        self.assertNotIn("Backend: the backend changed", said)
 
     def test_the_page_never_sends_yes_and_asks_consent_only_through_the_dialog(self):  # FR-S14, FR-C5
         script = read("app.js")
