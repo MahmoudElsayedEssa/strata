@@ -1,23 +1,28 @@
 """Elements of a `uiautomator dump` and the taps that are safe to aim at them (pure, no device)."""
 
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional, Tuple
 
 SKIP_TEXTS = (
     "pay", "confirm", "buy", "subscribe", "purchase", "checkout",
+    "recharge", "top up", "topup", "renew", "activate",
     "ادفع", "دفع", "تأكيد", "أكد", "اشتر", "شراء", "اشترك", "اشتراك",
-)
+    "سداد", "شحن", "اشحن", "تجديد", "تفعيل",
+)  # words that move money: matching too much is the safe side (a tap left out costs nothing)
 
 _BOUNDS = re.compile(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]")
 _TASHKEEL = re.compile("[\u064b-\u065f\u0670\u0640]")
-_ALEF = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا"})
+_INVISIBLE = re.compile("[\u200b-\u200f\u061c\u2066-\u2069]")
+_ALEF = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "\u0671": "ا"})
 
 
 def fold(text: Optional[str]) -> str:
-    """Case-insensitive; Arabic alef forms folded to ا, tashkeel and tatweel dropped."""
-    return _TASHKEEL.sub("", (text or "").translate(_ALEF)).casefold()
+    """NFKC, case-insensitive; invisible marks, tashkeel and tatweel dropped; alef forms folded to ا."""
+    text = _INVISIBLE.sub("", unicodedata.normalize("NFKC", text or ""))
+    return _TASHKEEL.sub("", text.translate(_ALEF)).casefold()
 
 
 _SKIP = tuple(fold(word) for word in SKIP_TEXTS)
@@ -46,11 +51,12 @@ def parse(xml: Optional[str]) -> List[Element]:
         return []
     try:
         root = ET.fromstring(xml.strip().encode("utf-8"))
-    except (ET.ParseError, ValueError, UnicodeError):
+    except (ET.ParseError, ValueError, UnicodeError, RecursionError):
         return []
     found: List[Element] = []
-
-    def walk(node, parent):
+    stack = [(node, None) for node in reversed(list(root) if root.tag != "node" else [root]) if node.tag == "node"]
+    while stack:
+        node, parent = stack.pop()
         match = _BOUNDS.fullmatch(node.get("bounds", "").strip())
         bounds = tuple(int(part) for part in match.groups()) if match else (0, 0, 0, 0)
         item = Element(len(found), bounds, node.get("text", ""), node.get("content-desc", ""),
@@ -58,12 +64,7 @@ def parse(xml: Optional[str]) -> List[Element]:
         found.append(item)
         if parent is not None:
             found[parent].children.append(item.index)
-        for child in node:
-            if child.tag == "node":
-                walk(child, item.index)
-
-    for top in ([root] if root.tag == "node" else [child for child in root if child.tag == "node"]):
-        walk(top, None)
+        stack.extend((child, item.index) for child in reversed(list(node)) if child.tag == "node")
     return found
 
 
@@ -85,13 +86,36 @@ def _family(items: List[Element], item: Element) -> List[Element]:
     return out
 
 
+def _subtree(items: List[Element], item: Element) -> List[Element]:
+    out, stack = [], [item]
+    while stack:
+        current = stack.pop()
+        out.append(current)
+        stack.extend(items[child] for child in current.children)
+    return out
+
+
+def _inside(item: Element, x: int, y: int) -> bool:
+    left, top, right, bottom = item.bounds
+    return right > left and bottom > top and left <= x <= right and top <= y <= bottom
+
+
 def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
             blocked_ids: Iterable[str] = ()) -> List[Element]:
-    """Clickable elements with the centre inside the area, left out when the element, any child
-    or any parent shows a skip text or a blocked id (matching too much is the safe side).
-    Sorted top to bottom, then left to right, then document order."""
+    """Clickable elements with the centre inside the area, left out when
+    - the element, any child or any parent shows a skip text or a blocked id,
+    - its centre lies inside any element (clickable or not) that shows one (a Buy bar over a row),
+    - it shows no text of its own and a sibling (or the sibling's children) does (an icon by a Pay label).
+    Matching too much is the safe side. Sorted top to bottom, then left to right, then document order."""
     words = _SKIP + tuple(fold(text) for text in blocked_texts if text)
     ids = {_short_id(text) for text in blocked_ids if text}
+
+    def shows(other: Element) -> bool:
+        shown = fold(other.text) + "\n" + fold(other.desc)
+        return any(word in shown for word in words) or bool(
+            other.resource_id and _short_id(other.resource_id) in ids)
+
+    marked = {other.index for other in items if shows(other)}
     found = []
     for item in items:
         if not item.clickable:
@@ -101,12 +125,13 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
             continue
         if item.bounds[2] <= item.bounds[0] or item.bounds[3] <= item.bounds[1]:
             continue
-        unsafe = False
-        for other in _family(items, item):
-            shown = fold(other.text) + "\n" + fold(other.desc)
-            if any(word in shown for word in words) or (other.resource_id and _short_id(other.resource_id) in ids):
-                unsafe = True
-                break
-        if not unsafe:
-            found.append(item)
+        if any(other.index in marked for other in _family(items, item)):
+            continue
+        if any(_inside(items[index], x, y) for index in marked):
+            continue
+        if not item.text.strip() and not item.desc.strip() and item.parent is not None:
+            siblings = [items[i] for i in items[item.parent].children if i != item.index]
+            if any(part.index in marked for sibling in siblings for part in _subtree(items, sibling)):
+                continue
+        found.append(item)
     return sorted(found, key=lambda item: (item.bounds[1], item.bounds[0], item.index))

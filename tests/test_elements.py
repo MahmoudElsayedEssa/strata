@@ -54,7 +54,7 @@ class TargetsTest(unittest.TestCase):
         found = _texts(elements.targets(elements.parse(self.dump), AREA))
         for text in ("Pay now", "CONFIRM", "Buy bundle", "Subscribe"):
             self.assertNotIn(text, found)
-        self.assertIn("Details", found)
+        self.assertEqual(found, ["Details"])
 
     def test_arabic_skip_texts_are_left_out(self):
         found = _texts(elements.targets(elements.parse(self.dump), AREA))
@@ -97,6 +97,44 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(first, ["a", "c", "b"])
 
 
+class CoverTest(unittest.TestCase):
+    def test_a_centre_covered_by_a_skip_element_is_left_out(self):
+        xml = ('<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]">'
+               '<node text="Bundle 10GB" clickable="true" bounds="[0,1900][1080,2200]"/>'
+               '<node text="Buy now" clickable="false" bounds="[0,2000][1080,2200]"/>'
+               '<node text="Other" clickable="true" bounds="[0,300][1080,500]"/>'
+               '</node></hierarchy>')
+        self.assertEqual(_texts(elements.targets(elements.parse(xml), AREA)), ["Other"])
+
+    def test_an_icon_beside_a_skip_label_is_left_out(self):
+        xml = ('<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]">'
+               '<node text="" clickable="true" bounds="[0,300][200,500]"/>'
+               '<node text="" clickable="false" bounds="[300,300][900,500]">'
+               '<node text="Pay" clickable="false" bounds="[300,300][900,500]"/></node>'
+               '<node text="Info" clickable="true" bounds="[0,600][1080,800]"/>'
+               '</node></hierarchy>')
+        found = elements.targets(elements.parse(xml), AREA)
+        self.assertEqual([item.text for item in found], ["Info"])
+
+    def test_edges_of_the_area(self):
+        xml = ('<hierarchy><node text="L" clickable="true" bounds="[0,300][30,500]"/>'
+               '<node text="R" clickable="true" bounds="[1050,300][1079,500]"/>'
+               '<node text="M" clickable="true" bounds="[100,300][900,500]"/></hierarchy>')
+        self.assertEqual(_texts(elements.targets(elements.parse(xml), AREA)), ["M"])
+
+    def test_more_money_words_in_both_languages(self):
+        for word in ("Recharge", "Top up", "RENEW", "Activate", "سداد", "اشحن", "تجديد", "تفعيل", "شحن"):
+            xml = ('<hierarchy><node text="%s" clickable="true" bounds="[10,200][900,400]"/></hierarchy>' % word)
+            self.assertEqual(elements.targets(elements.parse(xml), AREA), [], word)
+
+    def test_a_very_deep_dump_does_not_raise(self):
+        xml = "<hierarchy>" + '<node text="" clickable="true" bounds="[0,0][10,10]">' * 5000 \
+              + "</node>" * 5000 + "</hierarchy>"
+        found = elements.parse(xml)
+        self.assertIsInstance(found, list)
+        elements.targets(found, AREA)
+
+
 class EmptyBoundsTest(unittest.TestCase):
     def test_an_element_without_size_is_not_a_target(self):
         xml = ('<hierarchy><node text="Gone" clickable="true" bounds="[500,500][500,500]"/>'
@@ -108,6 +146,9 @@ class FoldTest(unittest.TestCase):
     def test_folding(self):
         self.assertEqual(elements.fold("إِشْتَرِك"), elements.fold("اشترك"))
         self.assertEqual(elements.fold("PAY"), "pay")
+        self.assertEqual(elements.fold("ｐａｙ"), "pay")
+        self.assertEqual(elements.fold("pa\u200by"), "pay")
+        self.assertEqual(elements.fold("\u0627\u0634\u062a\u0631\u0643"), elements.fold("\u0671\u0634\u062a\u0631\u0643"))
 
 
 if __name__ == "__main__":
