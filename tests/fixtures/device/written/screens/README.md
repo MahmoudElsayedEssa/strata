@@ -14,3 +14,5 @@ Values are made up; the package is `com.etisalat` and the build is the one in `.
 | `ui-dump-pay.xml` | written UI dump for `strata/elements.py`: clickable buttons `Pay now`, `CONFIRM`, `Buy bundle`, `Subscribe`, `Details`, Arabic `ادفع الآن`, `تأكيد`, `إِشْتَرِك` (hamza, tashkeel), a clickable layout with a child saying `Pay`, and a button at the screen edge |
 | `ui-dump-home.xml` | the same for a screen without a marker |
 | `front-task-api37.txt`, `front-task-api26.txt` | `screens.FRONT_TASK_COMMAND` (`dumpsys activity activities` filtered to the resumed record and the `* Hist` records): API 37 with two records in the resumed task and one launcher record in another task; API 26 with `mResumedActivity:` and one record |
+| `ui-dump-account.xml` | written UI dump for the account-changing skip words (T-006 D10): buttons `Log out`, `Delete address`, `Remove device`, `Balance transfer`, `Redeem`, Arabic `تسجيل الخروج`, `حذف`, `إزالة`, `تحويل الرصيد`, `استبدال النقاط`, and `Details` |
+| `ui-dump-big-card.xml` | written UI dump of a big clickable container (68% of the input area) holding four labelled TextViews, for the inner points (T-006 D11) |

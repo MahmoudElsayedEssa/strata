@@ -213,6 +213,84 @@ class EmptyBoundsTest(unittest.TestCase):
         self.assertEqual(elements.targets(elements.parse(xml), AREA), [])
 
 
+class AccountWordsTest(unittest.TestCase):
+    def test_account_changing_words_are_left_out(self):
+        found = elements.targets(elements.parse(_load("ui-dump-account.xml")), AREA)
+        self.assertEqual(_texts(found), ["Details"])
+
+
+def _card(children, top=200, bottom=1700, extra=""):
+    return ('<hierarchy><node text="" clickable="false" bounds="[0,0][1080,2400]">'
+            '<node text="" clickable="true" bounds="[20,%d][1060,%d]">%s</node>%s</node></hierarchy>'
+            % (top, bottom, children, extra))
+
+
+def _label(text, left, top, width=200, height=80):
+    return '<node text="%s" clickable="false" bounds="[%d,%d][%d,%d]"/>' % (text, left, top, left + width, top + height)
+
+
+class InnerPointsTest(unittest.TestCase):
+    def test_a_big_clickable_container_offers_its_labelled_children(self):
+        found = elements.targets(elements.parse(_load("ui-dump-big-card.xml")), AREA)
+        self.assertEqual([item.resource_id for item in found],
+                         ["com.etisalat:id/usage_card", "com.etisalat:id/lbl0", "com.etisalat:id/lbl1",
+                          "com.etisalat:id/lbl2", "com.etisalat:id/lbl3"])
+        self.assertEqual([item.centre for item in found],
+                         [(540, 950), (280, 350), (780, 350), (280, 650), (780, 650)])
+        self.assertEqual([item.inner for item in found], [False, True, True, True, True])
+
+    def test_a_small_clickable_offers_only_its_centre(self):
+        xml = ('<hierarchy><node text="" clickable="true" bounds="[100,300][600,500]">%s</node></hierarchy>'
+               % _label("Label", 120, 320))
+        self.assertEqual(len(elements.targets(elements.parse(xml), AREA)), 1)
+
+    def test_a_container_with_a_skip_text_inside_offers_nothing(self):
+        xml = _card(_label("Data", 60, 300) + _label("Renew", 560, 300))
+        self.assertEqual(elements.targets(elements.parse(xml), AREA), [])
+
+    def test_inner_points_are_capped_at_twelve(self):
+        children = "".join(_label("L%d" % i, 60 + 100 * (i % 5), 300 + 100 * (i // 5), 80, 60) for i in range(14))
+        found = elements.targets(elements.parse(_card(children)), AREA)
+        self.assertEqual(len(found), 13)
+        self.assertEqual(sum(item.inner for item in found), 12)
+        self.assertNotIn("L12", _texts(found))
+
+    def test_inner_points_outside_the_area_are_left_out(self):
+        xml = _card(_label("In", 60, 300) + _label("Below", 60, 2310),
+                    bottom=2400)
+        found = elements.targets(elements.parse(xml), AREA)
+        self.assertEqual([item.text for item in found if item.inner], ["In"])
+
+    def test_lands_on_skip_agrees_with_inner_points(self):
+        for xml in (_load("ui-dump-big-card.xml"),
+                    _card(_label("Data", 60, 300) + _label("Info", 560, 300),
+                          extra='<node text="Pay" clickable="false" bounds="[0,290][1080,400]"/>')):
+            items = elements.parse(xml)
+            for texts in ((), ("Minutes",)):
+                for item in elements.targets(items, AREA, texts):
+                    x, y = item.centre
+                    self.assertFalse(elements.lands_on_skip(items, x, y, texts), (item.text, x, y))
+
+
+class CountsTest(unittest.TestCase):
+    def test_withheld_count(self):
+        items = elements.parse(_load("ui-dump-pay.xml"))
+        self.assertEqual(elements.withheld_count(items, AREA), 8)  # four English, three Arabic, one row with Pay
+        self.assertEqual(elements.withheld_count(items, AREA, ["details"]), 9)
+        self.assertEqual(elements.withheld_count(elements.parse(_load("ui-dump-card-list.xml")), AREA), 0)
+
+    def test_outside_count(self):
+        items = elements.parse(_load("ui-dump-pay.xml"))
+        self.assertEqual(elements.outside_count(items, AREA), 1)  # Offside
+        self.assertEqual(elements.outside_count(items, events.Area(20, 1000, 1060, 2300)), 7)
+        xml = '<hierarchy><node text="Gone" clickable="true" bounds="[5,5][5,5]"/></hierarchy>'
+        self.assertEqual(elements.outside_count(elements.parse(xml), AREA), 0)
+
+    def test_inner_count(self):
+        self.assertEqual(elements.inner_count(elements.parse(_load("ui-dump-big-card.xml")), AREA), 4)
+        self.assertEqual(elements.inner_count(elements.parse(_load("ui-dump-pay.xml")), AREA), 0)
+
+
 class FoldTest(unittest.TestCase):
     def test_folding(self):
         self.assertEqual(elements.fold("إِشْتَرِك"), elements.fold("اشترك"))
