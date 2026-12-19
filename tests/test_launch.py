@@ -328,7 +328,6 @@ class ChildTest(LaunchCase):
         data = self.results_in(folder)
         self.assertEqual((data["status"], data["exitCode"], data["runId"]), ("completed", 0, outcome.run_id))
         self.assertEqual(self.run_folders(), [folder])  # the same folder, no second run
-        self.assertIsNone(runfolder.read_pid(folder))
         self.assertEqual([t["state"] for t in data["tests"]], ["passed"])
         self.assertTrue((folder / "report.html").exists())
         self.assertEqual(control.status(self.runs, outcome.run_id)["status"], "completed")
@@ -341,6 +340,7 @@ class ChildTest(LaunchCase):
         done = launch.child(folder, self.env())
         self.assertEqual(done.exit_code, 2)
         self.assertEqual(self.results_in(folder)["status"], "refused")
+        self.assertIsNone(runfolder.read_pid(folder))
         self.assertFalse(list(self.locks.glob("*.lock")))
 
     def test_the_child_never_asks_a_question(self):
