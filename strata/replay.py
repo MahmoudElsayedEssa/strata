@@ -365,9 +365,9 @@ def run_differences(found, new_results):
         if skipped != recorded_skips and (same_reach or not ended_early) and not moved:
             out.append("burst %d: Back left out %s time(s), %s when recorded" % (n, skipped, recorded_skips))
         # D09: a step sent on another screen than the recording's, and a differing count of Backs that left followed
-        # screens; a recording without `stepsOn` or `follow` is not compared on it
+        # screens; a recording without `stepsOn` is not compared on either (a replay never follows: its `follow` is 0)
         on, recorded_on = burst.get("stepsOn"), then.get("stepsOn")
-        if isinstance(on, list) and isinstance(recorded_on, list):
+        if not moved and isinstance(on, list) and isinstance(recorded_on, list):
             for i in range(min(len(on), len(recorded_on))):
                 if on[i] != recorded_on[i]:
                     out.append("burst %d: step %d was sent on %s, recorded on %s" % (n, i + 1, on[i], recorded_on[i]))

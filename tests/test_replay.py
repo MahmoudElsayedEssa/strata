@@ -776,9 +776,8 @@ class ReplayStepsTest(unittest.TestCase):
 REPLAY_AIMED = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "doubleTap": 10, "longPress": 10, "scroll": 30}, "stay": "roam"}
 
 
-class AimedReplayTest(unittest.TestCase):
-    """T-005 step 2c (G6, D5, D6): a replay of an aimed test reads a fresh UI tree before a step that holds a tap and
-    leaves out a recorded tap that lands on the skip list; the recorded file is never changed."""
+class ReplayRig:
+    """Helpers for the replay tests that run a recorded burst through the burst loop."""
 
     def replay(self, body, xml="ui-dump-pay.xml", recipe=None, **extra):
         from tests import test_bursts as tb
@@ -803,6 +802,11 @@ class AimedReplayTest(unittest.TestCase):
         recorded = recorded if recorded is not None else {"n": 1}
         found = replay.Replay(Path("."), {"tests": [{"id": "t1", "bursts": [recorded]}]}, "t1", None, {}, Path("."))
         return replay.run_differences(found, {"tests": [result]})
+
+
+class AimedReplayTest(ReplayRig, unittest.TestCase):
+    """T-005 step 2c (G6, D5, D6): a replay of an aimed test reads a fresh UI tree before a step that holds a tap and
+    leaves out a recorded tap that lands on the skip list; the recorded file is never changed."""
 
     def test_a_recorded_tap_on_a_skip_element_is_left_out(self):
         from tests import test_bursts as tb
@@ -954,13 +958,28 @@ class AimedReplayTest(unittest.TestCase):
             self.assertEqual(replay.run_differences(found, None), [])
 
 
-class FollowReplayTest(AimedReplayTest):
-    """T-006 step 5 (D09, D19): a replay compares which screen each step went to and the follow Backs."""
+class FollowReplayTest(ReplayRig, unittest.TestCase):
+    """T-006 step 5 (D01, D09, D19): a replay never follows; it compares which screen each step went to and the follow Backs."""
 
-    def test_a_recorded_followed_step_is_followed_again(self):
-        rec = {"n": 1, "steps": [1, 1, 1], "stepsOn": ["A", "B", "B"], "follow": {"steps": 2, "backs": 1, "left": {}}}
-        now = {"n": 1, "steps": [1, 1, 1], "stepsOn": ["A", "B", "B"], "follow": {"steps": 2, "backs": 1, "left": {}}}
-        self.assertEqual(self.differences({"id": "t1", "bursts": [now]}, rec), [])
+    def test_a_recorded_followed_burst_is_cut_at_the_first_followed_screen(self):
+        from tests import test_bursts as tb
+        recipe = {**REPLAY_AIMED, "stay": "stay", "tapsPerStep": 1}
+        m = events.STEP_MARK
+        r = self.replay("Tap(500,800)\n%s\nTap(500,1700)\n%s\nTap(500,1700)\n%s\n" % (m, m, m), recipe=recipe)
+        r.device.task_answers = [tb.MAIN_TASK, tb.MAIN_TASK, tb.MI_TASK]
+        result = r.run()
+        burst = result["bursts"][0]
+        self.assertEqual(r.device.runs, 1)  # nothing is sent beyond the first step: the second one is cut
+        self.assertTrue(burst["cut"].startswith("input left the tested screen"), burst)
+        self.assertEqual(burst["stepsOn"], ["MainActivity"])
+        self.assertNotIn("follow", burst)
+        self.assertEqual(self.saved.read_bytes(), self.text.encode("utf-8"))
+        recorded = {"n": 1, "steps": [1, 1, 1], "stepsOn": ["MainActivity", "MobileInternetActivity", "MobileInternetActivity"],
+                    "follow": {"steps": 2, "backs": 1, "left": {}}}
+        found = self.differences(result, recorded)
+        self.assertTrue(any("cut" in f for f in found), found)
+        base = {"start": {"screen": {"id": "Main"}}, "stressors": [], "bursts": []}
+        self.assertEqual(replay.classify(base, base, found)[0], "best-effort")
 
     def test_a_step_sent_on_another_screen_is_best_effort(self):
         rec = {"n": 1, "steps": [1, 1, 1], "stepsOn": ["ConsumptionActivity", "MobileInternetActivity", "MainActivity"]}
@@ -972,20 +991,25 @@ class FollowReplayTest(AimedReplayTest):
 
     def test_a_differing_follow_back_count_is_named(self):
         rec = {"n": 1, "steps": [1], "stepsOn": ["A"], "follow": {"steps": 1, "backs": 2, "left": {}}}
-        now = {"n": 1, "steps": [1], "stepsOn": ["A"], "follow": {"steps": 1, "backs": 1, "left": {}}}
+        now = {"n": 1, "steps": [1], "stepsOn": ["A"]}  # a replay never follows: no `follow`
         found = self.differences({"id": "t1", "bursts": [now]}, rec)
         self.assertEqual(len(found), 1, found)
         self.assertIn("burst 1", found[0])
-        self.assertIn("1 Back", found[0])
+        self.assertIn("0 Backs", found[0])
         self.assertIn("2 when recorded", found[0])
 
     def test_a_recording_without_steps_on_is_not_compared(self):
-        now = {"n": 1, "steps": [1, 1], "stepsOn": ["A", "B"], "follow": {"steps": 1, "backs": 1, "left": {}}}
+        now = {"n": 1, "steps": [1, 1], "stepsOn": ["A", "B"]}
         self.assertEqual(self.differences({"id": "t1", "bursts": [now]}, {"n": 1, "steps": [1, 1]}), [])
-        # a burst cut early is compared over the steps both reached
         rec = {"n": 1, "steps": [1, 1, 1], "stepsOn": ["A", "B", "C"], "cut": "x"}
         short = {"n": 1, "steps": [1, 1], "stepsOn": ["A", "B"], "cut": "x"}
         self.assertEqual(self.differences({"id": "t1", "bursts": [short]}, rec), [])
+
+    def test_steps_that_moved_are_said_once(self):
+        rec = {"n": 1, "steps": [1, 1], "stepsOn": ["A", "B"]}
+        now = {"n": 1, "steps": [2], "stepsOn": ["A"]}
+        found = self.differences({"id": "t1", "bursts": [now]}, rec)
+        self.assertEqual(len(found), 1, found)
 
     def test_a_recorded_step_mark_splits_the_replay_the_same_way(self):
         r = self.replay("Tap(500,800)\n%s\nTap(500,1700)\nTap(500,1700)\n%s\n" % (events.STEP_MARK, events.STEP_MARK))
