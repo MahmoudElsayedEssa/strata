@@ -837,5 +837,13 @@ def command_names():
     return set(subparsers.choices)
 
 
+class WholeScriptTest(unittest.TestCase):
+    def test_the_whole_script_parses(self):
+        """The other tests run pieces of app.js; one stray bracket outside them still leaves the browser a blank page."""
+        done = subprocess.run(["node", "--check", str(WEB / "app.js")], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

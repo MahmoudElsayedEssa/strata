@@ -587,7 +587,7 @@ function drawSide() {
         h('span', null, production ? 'Calls to a production host were seen.' : 'No calls were seen, so Strata treats it like production.',
           ' Strata will open, scroll and stress screens, and taps only with the second box. Opening screens still makes the normal calls of the app.'),
         h('label', null, h('input', { type: 'checkbox', class: 'st-check-box', id: 'ack', checked: S.sel.ack,
-          on: { change: e => { S.sel.ack = e.target.checked; changed(); } } }), 'I understand, run on this backend')),
+          on: { change: e => { S.sel.ack = e.target.checked; changed(); } } }), 'I understand, run on this backend'),
         h('label', null, h('input', { type: 'checkbox', class: 'st-check-box', id: 'taps', checked: S.sel.taps,
           on: { change: e => { S.sel.taps = e.target.checked; changed(); } } }), 'Also send random taps on this backend, this run only, at my own risk')));
     }
