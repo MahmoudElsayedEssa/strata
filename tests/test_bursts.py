@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import types
 import unittest
@@ -7,7 +8,7 @@ from unittest import mock
 
 import re
 
-from strata import bursts, engine, events, measure, monkey, ready, redact, screens
+from strata import bursts, elements, engine, events, measure, monkey, ready, redact, screens
 from strata.adb import DeviceTimeout
 from strata.backend import Backend
 from strata.captures import CapturePolicy
@@ -1567,7 +1568,8 @@ class AimedBurstTest(unittest.TestCase):
         r = self.rig(recipe={**AIMED, "mix": {"scroll": 80, "back": 20}})
         result = r.run()
         self.assertEqual(r.device.log.count(DUMP), 0)
-        self.assertEqual(result["bursts"][0]["aim"], {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0})
+        self.assertEqual(result["bursts"][0]["aim"], {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0,
+                                                         "outside": 0, "inner": 0})
 
     def test_a_screen_not_captured_gets_no_taps_and_no_dump(self):
         r = self.rig()
@@ -2125,6 +2127,157 @@ class FollowTest(unittest.TestCase):
         burst = r.run()["bursts"][0]
         self.assertNotIn("follow", burst)
         self.assertEqual(BACKS(r), 0)
+
+
+BIG_CARD = "ui-dump-big-card.xml"
+
+
+class AimCountsTest(unittest.TestCase):
+    """T-006 step 4c (D11, D12): `skipped` counts what the skip list withheld, not the inner points offered."""
+
+    def aimed(self, xml):
+        r = rig(self, recipe=AIMED, events_planned=40)
+        r.device.answers[CAT_DUMP] = read(xml)
+        return r, r.run()["bursts"][0]["aim"]
+
+    def test_aim_counts_outside_and_inner(self):
+        r, aim = self.aimed("ui-dump-pay.xml")
+        self.assertEqual((aim["outside"], aim["inner"]), (aim["dumps"], 0))  # one clickable `Offside` per dump
+        self.assertEqual(aim["skipped"], 8 * aim["dumps"])
+        r, aim = self.aimed(BIG_CARD)
+        self.assertEqual(aim["inner"], 4 * aim["dumps"])
+        self.assertGreater(aim["targets"], aim["inner"] - 1)
+
+    def test_skipped_does_not_go_wrong_with_inner_points(self):
+        items = elements.parse(read(BIG_CARD))
+        r, aim = self.aimed(BIG_CARD)
+        area = events.Area(20, 100, 1060, 2300)
+        self.assertEqual(aim["skipped"], elements.withheld_count(items, area) * aim["dumps"])
+        self.assertGreaterEqual(aim["skipped"], 0)
+        self.assertEqual(aim["targets"], len(elements.targets(items, area)) * aim["dumps"])
+
+
+class TreeKeptTest(unittest.TestCase):
+    """T-006 step 4c (D12): the first tree of each screen is kept, redacted, owner-only."""
+
+    def follow(self, answers, xml="ui-dump-card-list.xml", **kwargs):
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=3, **kwargs)
+        r.device.answers[CAT_DUMP] = read(xml)
+        r.device.task_answers = list(answers)
+        return r, r.run()
+
+    def test_the_first_tree_of_each_screen_is_kept_redacted(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK],
+                                profile={"login_activities": [], "redact_patterns": ["بطاقة 1"]})
+        main = r.folder / "screens" / "MainActivity.ui.xml"
+        other = r.folder / "screens" / "MobileInternetActivity.ui.xml"
+        self.assertTrue(main.is_file() and other.is_file(), list((r.folder).rglob("*")))
+        self.assertGreaterEqual(r.device.log.count(DUMP), 3)
+        self.assertEqual(len(list((r.folder / "screens").iterdir())), 2)  # the first tree only
+        text = main.read_text(encoding="utf-8")
+        self.assertNotIn("بطاقة 1", text)
+        self.assertIn("<redacted>", text)
+        if os.name == "posix":
+            self.assertEqual(main.stat().st_mode & 0o777, 0o600)
+        trees = {s["activity"]: s["tree"] for s in result["flow"]["screens"]}
+        self.assertEqual(trees, {"MainActivity": "screens/MainActivity.ui.xml",
+                                 "MobileInternetActivity": "screens/MobileInternetActivity.ui.xml"})
+        self.assertFalse(trees["MainActivity"].startswith("tests"))  # relative to tests/<tN>/
+
+    def test_no_tree_with_captures_off_or_on_a_screen_not_captured(self):
+        for name, policy in (("off", CapturePolicy([], True)), ("listed", CapturePolicy([MAIN], False))):
+            with self.subTest(name):
+                r = rig(self, recipe=AIMED, events_planned=20)
+                r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+                r.session.policy = policy
+                result = r.run()
+                self.assertFalse((r.folder / "screens").exists())
+                self.assertTrue(all(s["tree"] is None for s in result["flow"]["screens"]))
+
+
+class FollowLeftoversTest(unittest.TestCase):
+    """T-006 step 4c: leftovers of 4b (R9 to R13)."""
+
+    def follow(self, answers, xml="ui-dump-card-list.xml", events_planned=2, **kwargs):
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=events_planned, **kwargs)
+        good, count = read("ui-dump-card-list.xml"), []
+        if xml == "":  # the first dump (the tested screen) reads, the later ones fail
+            r.device.on(DUMP, lambda: count.append(1) or r.device.answers.update({CAT_DUMP: good if len(count) == 1 else ""}))
+        else:
+            r.device.answers[CAT_DUMP] = read(xml)
+        r.device.task_answers = list(answers)
+        return r, r.run()
+
+    def test_a_failed_dump_on_a_followed_screen_leaves_it(self):  # R9
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK], xml="")
+        burst = result["bursts"][0]
+        self.assertNotIn("front not readable", burst.get("cut", ""))
+        self.assertEqual(burst["follow"]["left"], {"money": 1})
+        self.assertEqual(BACKS(r), 1)
+        self.assertNotIn("MobileInternetActivity", burst["stepsOn"])
+
+    def test_a_followed_screen_that_cannot_be_read_after_a_failed_dump_is_cut(self):  # R9
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, DeviceTimeout("slow")], xml="")
+        self.assertEqual(BACKS(r), 0)
+        self.assertEqual(result["bursts"][0]["cut"], "front not readable: no input sent")
+
+    def test_a_screen_that_keeps_changing_after_the_dump_is_cut(self):  # R10
+        r = rig(self, recipe={**FOLLOW_RECIPE, "burst": 4}, events_planned=4)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK] * 2 + [MI_TASK, MAIN_TASK] * 20
+        result = r.run()
+        burst = result["bursts"][0]
+        self.assertTrue(burst["cut"].startswith("front kept changing while MobileInternetActivity"), burst)
+        self.assertEqual(burst["aim"]["dumps"], 1 + 3 + 1)  # one on the tested screen, then depth + 1 in a row and the one that cuts
+        self.assertEqual(BACKS(r), 0)
+
+    def test_the_real_leave_reason_is_recorded_when_the_screen_stops_being_captured(self):  # R11
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK]
+        real = r.session.policy.may_take
+        calls = {"n": 0}
+
+        def may_take(activity, screen_id):
+            if activity == MI:
+                calls["n"] += 1
+                return calls["n"] <= 2  # allowed before the dump (verdict and tree), withheld after it
+            return real(activity, screen_id)
+        r.session.policy.may_take = may_take
+        burst = r.run()["bursts"][0]
+        self.assertEqual(burst["follow"]["left"], {"noCapture": 1})
+
+    def test_the_read_after_the_dump_asks_with_the_followed_screens_entry(self):  # R12 (R5)
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.session.catalogue = [{"id": "MI", "expectedActivity": MI}]
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK]
+        asked = []
+        real = r.session.policy.may_take
+        r.session.policy.may_take = lambda activity, screen_id: asked.append((activity, screen_id)) or real(activity, screen_id)
+        r.run()
+        self.assertEqual([a for a in asked if a[0] == MI], [(MI, "MI")] * len([a for a in asked if a[0] == MI]))
+        self.assertGreaterEqual(len([a for a in asked if a[0] == MI]), 2)  # the verdict, the tree and the read after it
+
+    def test_the_end_back_checks_the_observer_first(self):  # R12 (R6)
+        holder = {}
+        cut = "blocked screen com.etisalat.view.pin.PinActivity opened"
+
+        def seen(test_id):
+            device = holder["r"].device
+            return cut if device.runs >= 1 and device.log[-1] == FRONT_TASK and device.task_answers == [] else None
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=1, hooks=types.SimpleNamespace(burst_cut_seen=seen))
+        holder["r"] = r
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK]
+        burst = r.run()["bursts"][0]
+        self.assertEqual(burst.get("cut"), cut)
+        self.assertEqual(BACKS(r), 0)
+
+    def test_a_lower_screen_left_at_the_end_is_recorded_left(self):  # R13
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MAIN_TASK], events_planned=1)
+        self.assertEqual(result["bursts"][0]["follow"]["left"], {"end": 1})
+        self.assertIn(("MobileInternetActivity", "left"),[(m["to"], m["outcome"]) for m in result["flow"]["moves"]])
 
 
 if __name__ == "__main__":
