@@ -1867,6 +1867,15 @@ class FlowRecordTest(unittest.TestCase):
         via = r.run()["flow"]["moves"][0]["via"]
         self.assertNotRegex(via[0], r"[0-9]{3}")
 
+    def test_a_number_crossing_the_cut_is_redacted_without_profile_patterns(self):
+        r = rig(self, recipe={**AIMED, "stay": "stay"}, events_planned=40)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml").replace(
+            "بطاقة 1", "Mobile number linked to account: 01012345678")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK]
+        via = r.run()["flow"]["moves"][0]["via"]
+        self.assertTrue(via)
+        self.assertNotRegex(via[0], r"[0-9]{3}")
+
     def test_a_stay_test_without_an_expected_activity_calls_a_move_roam(self):
         entry = main_entry()
         del entry["expectedActivity"]
@@ -1891,6 +1900,10 @@ class FlowRecordTest(unittest.TestCase):
         result = r.run()
         by = {(m["from"], m["to"]): m["by"] for m in result["flow"]["moves"]}
         self.assertEqual(by.get(("MainActivity", "HomeActivity")), "none")
+        move = [m for m in result["flow"]["moves"] if m["to"] == "HomeActivity"][0]
+        self.assertEqual(move["via"], [])
+        event = [e for e in r.events("screen") if e["to"] == "HomeActivity"][0]
+        self.assertEqual((event["by"], event["via"]), ("none", []))
 
     def test_a_blank_flow_when_nothing_was_read(self):
         r = rig(self, events_planned=100)

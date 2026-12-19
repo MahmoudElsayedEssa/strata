@@ -117,6 +117,13 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(flow.label(el()), "5,10")
         self.assertEqual(len(flow.label(el(text="w" * 100))), 40)
 
+    def test_built_in_redaction_runs_without_profile_patterns(self):
+        text = "Mobile number linked to account: 01012345678"
+        for patterns in ((), None):
+            shown = flow.label(elements.Element(0, (0, 0, 10, 20), text=text), patterns) if patterns is not None \
+                else flow.label(elements.Element(0, (0, 0, 10, 20), text=text))
+            self.assertNotRegex(shown, r"[0-9]{3}")
+
     def test_redaction_comes_before_the_cut(self):
         text = "Mobile number linked to account: 01012345678"
         shown = flow.label(elements.Element(0, (0, 0, 10, 20), text=text), ["[0-9]{8,}"])

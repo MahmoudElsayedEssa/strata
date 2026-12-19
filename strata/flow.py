@@ -69,9 +69,8 @@ def label(element, patterns=()):
     else:
         x, y = element.centre
         out = f"{x},{y}"
-    if patterns:
-        from strata import redact
-        out = redact.redact(out, patterns)
+    from strata import redact
+    out = redact.redact(out, patterns or ())  # always: the built-in rules run without profile patterns
     return " ".join(out.split())[:LABEL_MAX]
 
 

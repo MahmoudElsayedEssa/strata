@@ -479,11 +479,14 @@ class _Test:
             return "cut"
         if self.boundary is not None and not self.boundary.stay:
             return "roam"
-        if self.entry.get("expectedActivity") and self.boundary is not None and self.boundary._expected(activity):
+        if self._is_tested(activity):
             return "tested"
         if not self.entry.get("expectedActivity"):
             return "roam"  # a stay test that names no screen: 4b decides what following is
         return "followed"
+
+    def _is_tested(self, activity):
+        return bool(self.entry.get("expectedActivity")) and self.boundary is not None and self.boundary._expected(activity)
 
     def _front_seen(self, front, cut, by=None):
         """Feed the flow from a front read: a change of activity since the last read is a move."""
@@ -494,8 +497,7 @@ class _Test:
         if self.last_screen is not None and flow.full(self.last_screen) != flow.full(activity):
             self._move(self.last_screen, activity, level, self._outcome(activity, cut), by)
         if package == self.package:
-            tested = bool(self.entry.get("expectedActivity")) and self.boundary is not None and self.boundary._expected(activity)
-            self.flow.seen(activity, level, self.entry.get("id") if tested else None)
+            self.flow.seen(activity, level, self.entry.get("id") if self._is_tested(activity) else None)
         self.last_screen = activity
 
     def _cut_move(self, cut):
