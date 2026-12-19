@@ -647,10 +647,6 @@ class ReportTest(unittest.TestCase):
             self.assertIn("<html", report.render(bare, True))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def flow_test(**changes):
     flow = {
         "maxLevel": 1,
@@ -701,6 +697,28 @@ class FlowSectionTest(unittest.TestCase):
         self.assertNotIn("<b>y", page)
         self.assertIn("&lt;b&gt;y", page)
 
+    def test_hostile_text_in_every_flow_field_is_escaped(self):  # 6a R5
+        test = flow_test()
+        hostile = "<i>z</i>"
+        screen = test["flow"]["screens"][1]
+        screen.update(screen=hostile, level=hostile, visits=hostile, left={hostile: hostile})
+        test["flow"]["moves"][0].update({"from": hostile, "to": hostile, "by": hostile, "outcome": hostile, "level": hostile})
+        page = report.render(small(tests=[test]))
+        self.assertNotIn("<i>z", page)
+
+    def test_a_tree_path_with_a_parent_segment_is_not_linked(self):  # 6a R3
+        for tree in ("../../x.xml", "trees/../../x.xml", "trees\\..\\x.xml", "\\x.xml"):
+            with self.subTest(tree):
+                test = flow_test()
+                test["flow"]["screens"][1]["tree"] = tree
+                self.assertNotIn("href=", report.render(small(tests=[test])).split("Screens reached")[1])
+
+    def test_the_shareable_copy_has_no_empty_via_column(self):  # 6a R4
+        page = report.render(small(tests=[flow_test()]), shareable=True)
+        self.assertNotIn(">Via<", page)
+        self.assertIn(">Outcome<", page)
+        self.assertIn(">Via<", report.render(small(tests=[flow_test()])))
+
 
 class CancelledTest(unittest.TestCase):
     def test_cancelled_calls_are_shown(self):
@@ -709,5 +727,15 @@ class CancelledTest(unittest.TestCase):
         words = text_of(report.render(small(tests=[one_test(metrics=metrics)])))
         self.assertIn("7 cancelled", words)
 
+    def test_calls_ended_by_a_stressor_are_shown(self):  # F1 R4
+        metrics = full_metrics()
+        metrics["http"]["killedByStress"] = 3
+        words = text_of(report.render(small(tests=[one_test(metrics=metrics)])))
+        self.assertIn("3 HTTP calls ended by a stressor", words)
+
     def test_no_cancelled_figure_when_absent(self):
         self.assertNotIn("cancelled", text_of(report.render(small(tests=[one_test()]))))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -725,6 +725,9 @@ def _test_details(tests, shareable):
         cancelled = _dict(_dict(test.get("metrics")).get("http")).get("cancelled")
         if cancelled:
             words.append("%s cancelled HTTP calls (not errors)" % _text(cancelled))
+        killed = _dict(_dict(test.get("metrics")).get("http")).get("killedByStress")
+        if killed:
+            words.append("%s HTTP calls ended by a stressor (not errors)" % _text(killed))
         if words or capture_html:
             items.append("<li><strong>%s</strong>: %s%s</li>" % (_e(test.get("id")), _e("; ".join(words)),
                                                                 capture_html))
@@ -749,7 +752,8 @@ def _flow(test, shareable):
         left = ", ".join("%s %s" % (_text(reason), _text(count)) for reason, count in _dict(item.get("left")).items())
         name = _e(item.get("activity"))
         tree = _text(item.get("tree"))
-        if tree and not shareable and not tree.startswith(("/", "..")) and ":" not in tree:
+        segments = tree.replace("\\", "/").split("/")
+        if tree and not shareable and not tree.startswith(("/", "\\")) and ".." not in segments and ":" not in tree:
             name = "<a href=\"tests/%s/%s\">%s</a>" % (_e(test_id), _e(tree), name)
         if not visited:
             name += " <span class=\"muted\">passed through</span>"
@@ -762,12 +766,15 @@ def _flow(test, shareable):
         out.append("<div class=\"table-wrap\"><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>" % (head, "".join(rows)))
     move_rows = []
     for move in moves:
-        via = "" if shareable else ", ".join(_text(label) for label in _list(move.get("via")))
-        cells = ["%s \u2192 %s" % (_e(move.get("from")), _e(move.get("to"))), _e(move.get("by")), _e(via),
-                 _figure(move.get("count")), _figure(move.get("level")), _e(move.get("outcome"))]
+        via = ", ".join(_text(label) for label in _list(move.get("via")))
+        cells = ["%s \u2192 %s" % (_e(move.get("from")), _e(move.get("to"))), _e(move.get("by"))]
+        if not shareable:
+            cells.append(_e(via))
+        cells += [_figure(move.get("count")), _figure(move.get("level")), _e(move.get("outcome"))]
         move_rows.append("<tr>%s</tr>" % "".join("<td>%s</td>" % cell for cell in cells))
     if move_rows:
-        head = "".join("<th scope=\"col\">%s</th>" % name for name in ("Move", "By", "Via", "Times", "Level", "Outcome"))
+        names = ("Move", "By", "Times", "Level", "Outcome") if shareable else ("Move", "By", "Via", "Times", "Level", "Outcome")
+        head = "".join("<th scope=\"col\">%s</th>" % name for name in names)
         out.append("<div class=\"table-wrap\"><table><thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>" % (head, "".join(move_rows)))
     return out
 
