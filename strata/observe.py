@@ -74,10 +74,10 @@ from strata.boundary import _listed
 from strata.backend import BackendWatch
 from strata.evidence import _CLOCK, DATE_COMMAND, LOG_AFTER_S, Evidence
 from strata.findings import Findings
-
-BACKEND_CHANGED = "backend changed"  # the start of the reason of a test that ended because the backend changed
 from strata.http import HttpTracker
 from strata.logstream import _ANR_HEADER, _TOMBSTONE_OWNER, Keeper, LogStream
+
+BACKEND_CHANGED = "backend changed"  # the start of the reason of a test that ended because the backend changed
 
 CLOCK_UNREADABLE = "log not read for this test: device clock unreadable"
 UNWATCHED = "log not readable: the backend cannot be watched"

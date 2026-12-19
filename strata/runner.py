@@ -420,22 +420,36 @@ def _has_kept_capture(findings, tests):
 
 
 def _taps_sent(options, context, tests, cls):
-    """Record the taps opt-in only when a tap test ended on a production or unknown backend (FR-S3, FR-R9): a refused
-    run, or a plan of no-tap recipes, sent no taps. `cls` is the class at the cold start; a switch is read from the
-    reason of an ended test."""
+    """Record in `context["acknowledged"]` what the run did on a production or unknown backend (FR-S3, FR-R9). The
+    backend flag goes in when a test ended because the backend changed; the taps flag when a tap test started or ended
+    there (a start counts: a cut-off test may emit no end). A refused run or a plan of no-tap recipes sent no taps.
+    When unsure, over-report. `cls` is the class at the cold start; a switch is read from the reason of an ended test."""
     by_id = {t["id"]: t for t in tests}
     seen = {"production": cls != "test"}
+    both = options.allow_production_backend is True and options.allow_production_taps is True
+
+    def taps(record):
+        recipe = (by_id.get(record.get("test")) or {}).get("recipe")
+        return isinstance(recipe, dict) and recipe.get("noTap") is not True
+
+    def mark(with_taps):
+        if with_taps:
+            context["acknowledged"] = rules.ACK_FLAG + " " + rules.TAPS_FLAG
+        else:
+            context.setdefault("acknowledged", rules.ACK_FLAG)
 
     def listen(record):
-        if record.get("type") != "test-ended":
-            return
-        if record.get("state") != "notrun" and seen["production"] and options.allow_production_backend is True \
-                and options.allow_production_taps is True:
-            recipe = (by_id.get(record.get("test")) or {}).get("recipe")
-            if isinstance(recipe, dict) and recipe.get("noTap") is not True:
-                context["acknowledged"] = rules.ACK_FLAG + " " + rules.TAPS_FLAG
-        if str(record.get("reason") or "").startswith(BACKEND_CHANGED):
-            seen["production"] = True
+        kind = record.get("type")
+        if kind == "test-started":
+            if seen["production"] and both and taps(record):
+                mark(True)
+        elif kind == "test-ended":
+            if record.get("state") != "notrun" and seen["production"] and both and taps(record):
+                mark(True)
+            if str(record.get("reason") or "").startswith(BACKEND_CHANGED):
+                seen["production"] = True
+                if options.allow_production_backend is True:
+                    mark(both and taps(record))
     return listen
 
 
@@ -682,10 +696,10 @@ def run(options, env=None, tests=None):
             manifest_writer = manifests.ManifestWriter(
                 prepared.app, {"class": block["class"], "evidence": block["evidence"]}, prepared.facts,
                 prepared.environment, prepared.profile)
+            recording.add(_taps_sent(options, context, tests, cold.backend.cls))  # before the writer: same event
             recording.add(results_writer)
             recording.add(manifest_writer)
             recording.add(observer.on_event)
-            recording.add(_taps_sent(options, context, tests, cold.backend.cls))
             recording.add(lambda record: ended.update(
                 {record.get("test"): (record.get("state"), record.get("reason"))}) if record.get("type") == "test-ended" else None)
             hooks = recorder.Hooks(observer, manifest_writer, report=lambda test_id, detail: recording.emit(
