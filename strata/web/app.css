@@ -264,7 +264,7 @@ body { margin: 0; background: var(--ground); color: var(--ink); font-family: var
 .st-picker-item:hover { background: var(--ground); }
 .st-picker-item small { display: block; font: 400 11px/16px var(--font-mono); color: var(--ink-muted); }
 .st-picker-foot { display: flex; justify-content: space-between; padding: var(--space-2) var(--space-3); background: var(--ground); font-size: 12px; line-height: 16px; color: var(--ink-muted); }
-.st-check-box { appearance: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); display: grid; place-content: center; cursor: pointer; }
+.st-check-box { appearance: none; flex: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); display: grid; place-content: center; cursor: pointer; }
 .st-check-box:checked { background: var(--ink); border-color: var(--ink); }
 .st-check-box:checked::after { content: ""; width: 8px; height: 4px; border: 2px solid var(--on-ink); border-top: 0; border-right: 0; transform: translateY(-1px) rotate(-45deg); }
 .st-check-box:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

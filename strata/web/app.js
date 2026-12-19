@@ -4,6 +4,9 @@
 // never read as markup. Every call goes to a relative address (the token is in the page path), and the page never
 // sends the command line's blanket answer: a first run on a phone is asked in the dialog.
 {
+function withArticle(word) {
+  return (/^[aeiou]/.test(word) ? 'an ' : 'a ') + word;
+}
 const PLACES = ['device', 'new-run', 'live', 'runs', 'findings'];
 const STRESSORS = [
   ['rotation', 'Rotation'], ['dark_mode', 'Dark mode'], ['font_size', 'Large font'], ['large_screen', 'Large screen'],
@@ -505,7 +508,7 @@ function drawRecipes() {
       'aria-disabled': off ? 'true' : null, on: { click: () => toggleRecipe(r) } },
       h('span', { class: 'st-recipe-name' }, r.name), r.noTap ? h('span', { class: 'st-notap' }, 'No taps') : null,
       h('span', { class: 'st-recipe-desc' }, r.description || ''),
-      off ? h('span', { class: 'st-recipe-why' }, 'Taps are not allowed on a ' + backendClass() + ' backend')
+      off ? h('span', { class: 'st-recipe-why' }, 'Taps are not allowed on ' + withArticle(backendClass()) + ' backend')
         : h('span', { class: 'st-recipe-layers', title: 'Stressors it uses' }, layers),
       h('span', { class: 'small muted' }, fmt(r.events) + ' events'));
   });

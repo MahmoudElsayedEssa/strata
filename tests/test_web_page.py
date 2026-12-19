@@ -837,12 +837,25 @@ def command_names():
     return set(subparsers.choices)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
 class WholeScriptTest(unittest.TestCase):
     def test_the_whole_script_parses(self):
         """The other tests run pieces of app.js; one stray bracket outside them still leaves the browser a blank page."""
         done = subprocess.run(["node", "--check", str(WEB / "app.js")], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               universal_newlines=True)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class PageTextTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_backend_word_gets_the_right_article(self):
+        self.assertEqual(in_node(["withArticle"], "['unknown', 'production', 'test'].map(withArticle)"),
+                         ["an unknown", "a production", "a test"])
+        self.assertIn("'Taps are not allowed on ' + withArticle(backendClass())", read("app.js"))
+
+    def test_a_checkbox_never_shrinks_beside_a_long_label(self):
+        rule = re.search(r"\.st-check-box \{([^}]*)\}", read("app.css")).group(1)
+        self.assertIn("flex: none", rule)
 
 
 if __name__ == "__main__":
