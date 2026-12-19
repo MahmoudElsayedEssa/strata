@@ -379,7 +379,6 @@ class ControlTest(unittest.TestCase):
         imported = [name for name in vars(control) if name in ("adb", "device", "prepare", "journal")]
         self.assertEqual(imported, [])
 
-
     def test_a_finished_run_without_a_pid_file_keeps_its_results_status(self):
         """F3"""
         runfolder.write_pid(self.folder, 77)

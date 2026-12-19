@@ -768,7 +768,7 @@ def run(options, env=None, tests=None):
                           results_writer, ending)
     finally:
         _cleanup(held.release if held is not None else None, printer.flush, put_back, recording.close)
-    if data is not None and (folder / runfolder.RESULTS).exists():  # F3: last, after results.json: crash-safe order
+    if data is not None and runfolder.results_final(folder):  # F3: last, after results.json: crash-safe order
         runfolder.clear_pid(folder)
     return Outcome(data["exitCode"], run_id, folder)
 

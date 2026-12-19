@@ -178,6 +178,7 @@ def _child_refused(env, folder, error, started_at):
         try:
             runfolder.write_json(folder / runfolder.RESULTS, results.refused(
                 run_id, folder.name, {}, str(error), getattr(error, "exit_code", 2), started_at))
+            runfolder.clear_pid(folder)  # the final results are on disk: the parent's `run.pid` must not outlive them
         except (Exception, KeyboardInterrupt):
             pass
     return runner.refusal(runner.Options(), env, error)._replace(run_id=run_id, folder=folder if run_id else None)

@@ -473,6 +473,13 @@ class RunTest(RunCase):
         self.assertTrue((folder / "report.html").exists())
         self.assertEqual(self.locks_left(), [])
 
+    def test_the_pid_stays_when_the_final_results_are_not_saved(self):
+        """F3 R1/R3"""
+        with mock.patch.object(runner, "_save"):
+            outcome = runner.run(self.run_options(screens=("app",)), self.env())
+        self.assertFalse(runfolder.results_final(outcome.folder))
+        self.assertEqual(runfolder.read_pid(outcome.folder), os.getpid())
+
     def test_given_tests_skip_the_plan_loader_but_not_its_checks(self):
         _, _, _, tests = runner.tests_for(self.run_options(), self.env())
         bad = [dict(tests[0], seed=None)]
