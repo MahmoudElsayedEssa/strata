@@ -67,7 +67,7 @@ PAGE_FILES = {
     "app.js": ("app.js", "text/javascript; charset=utf-8"), "app.css": ("app.css", "text/css; charset=utf-8"),
 }
 RUN_KEYS = ("screens", "recipes", "events", "seed", "maxMinutes", "noCaptures", "allowProductionBackend",
-            "skipRefused", "consent")
+            "allowProductionTaps", "skipRefused", "consent")
 REPLAY_KEYS = ("run", "target", "untilFirst", "consent")
 PLAN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 EVIDENCE = re.compile(r"tests/(t[0-9]+)/evidence/([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -354,6 +354,7 @@ class App:
             events=self._whole(data, "events"), seed=self._whole(data, "seed"), max_minutes=minutes,
             no_captures=self._flag(data, "noCaptures"),
             allow_production_backend=self._flag(data, "allowProductionBackend"),
+            allow_production_taps=self._flag(data, "allowProductionTaps"),
             skip_refused=self._flag(data, "skipRefused"), runs=self.runs, json=True, **fixed)
 
     # -- the device -------------------------------------------------------------------------------

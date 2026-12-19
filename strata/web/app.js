@@ -23,8 +23,8 @@ const LOOKS = [['status', RUN_STATUS], ['status', TEST_STATE], ['history', HISTO
 const BACKEND_WORD = { test: 'Test backend', production: 'Production', unknown: 'Unknown backend' };
 const RULE_WORD = {
   test: 'Every recipe can run.',
-  production: 'Only no-tap recipes can run: Strata never taps on production.',
-  unknown: 'Treated like production until the calls are seen: no-tap recipes only.',
+  production: 'No-tap recipes can run. Taps only with the second box, on your own risk.',
+  unknown: 'Treated like production until the calls are seen: taps only with the second box.',
 };
 const MAX_SCREENS_SHOWN = 60;
 const own = (table, key, fallback) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : fallback);
@@ -42,7 +42,7 @@ function labelOf(word) {
 const S = {
   device: null, deviceBusy: true, deviceError: null, checkedAt: null,
   catalogue: [], catalogueError: null, recipes: [], recipeProblems: [], plans: [], running: [], lastRun: null,
-  sel: { screens: [], recipes: null, custom: {}, events: '', seed: '', limit: '', captures: 'normal', ack: false, query: '' },
+  sel: { screens: [], recipes: null, custom: {}, events: '', seed: '', limit: '', captures: 'normal', ack: false, taps: false, query: '' },
   estimate: null, estimateError: null, estimating: false, estimateSeq: 0, estimateTimer: null,
   starting: false, asked: null, startError: null, restoreResult: null, restoring: false, showCommand: false,
   planNote: null, planError: null,
@@ -159,7 +159,10 @@ async function refreshDevice(launch) {
   if (r.ok && r.data) {
     S.device = r.data;
     S.checkedAt = new Date();
-    if (backendClass() !== before) S.sel.ack = false;
+    if (backendClass() !== before) {
+      S.sel.ack = false;
+      S.sel.taps = false;
+    }
   } else {
     S.deviceError = errorText(r);
   }
@@ -352,7 +355,7 @@ function drawDevice() {
 // -- New run: the choices ------------------------------------------------------------------------
 
 const recipeBy = name => S.recipes.find(r => r.name === name);
-const refused = r => restricted() && r.noTap !== true;
+const refused = r => restricted() && r.noTap !== true && !S.sel.taps;
 const pool = () => S.catalogue.filter(x => !(x.open && x.open.kind === 'app'));
 const wholeApp = () => S.catalogue.find(x => x.open && x.open.kind === 'app');
 const customOn = () => Object.keys(S.sel.custom).length > 0;
@@ -409,6 +412,7 @@ function buildCommand() {
   if (limit) parts.push('--max-minutes ' + limit);
   if (S.sel.captures === 'none') parts.push('--no-captures');
   if (restricted() && S.sel.ack) parts.push('--allow-production-backend');
+  if (restricted() && S.sel.ack && S.sel.taps) parts.push('--allow-production-taps');
   return parts.join(' ');
 }
 
@@ -416,6 +420,7 @@ function requestBody() {
   const body = {
     screens: S.sel.screens.slice(), recipes: chosenRecipes(), noCaptures: S.sel.captures === 'none',
     allowProductionBackend: restricted() && S.sel.ack,
+    allowProductionTaps: restricted() && S.sel.ack && S.sel.taps,
   };
   const events = eventsValue(S.sel.events);
   if (events) body.events = events;
@@ -580,9 +585,11 @@ function drawSide() {
       callouts.push(h('div', { class: 'st-callout st-callout-hazard' }, glyph('aborted'),
         h('span', { class: 'st-callout-title' }, production ? 'This build talks to the production backend' : 'The backend is not known yet'),
         h('span', null, production ? 'Calls to a production host were seen.' : 'No calls were seen, so Strata treats it like production.',
-          ' Strata will open, scroll and stress screens but never tap. Opening screens still makes the normal calls of the app.'),
+          ' Strata will open, scroll and stress screens, and taps only with the second box. Opening screens still makes the normal calls of the app.'),
         h('label', null, h('input', { type: 'checkbox', class: 'st-check-box', id: 'ack', checked: S.sel.ack,
-          on: { change: e => { S.sel.ack = e.target.checked; changed(); } } }), 'I understand, run no-tap recipes only')));
+          on: { change: e => { S.sel.ack = e.target.checked; changed(); } } }), 'I understand, run on this backend')),
+        h('label', null, h('input', { type: 'checkbox', class: 'st-check-box', id: 'taps', checked: S.sel.taps,
+          on: { change: e => { S.sel.taps = e.target.checked; changed(); } } }), 'Also send random taps on this backend, this run only, at my own risk')));
     }
     const card = h('div', { class: 'st-card summary' },
       h('div', { class: 'st-card-head' }, h('h3', null, plural(lines.length, 'test', 'tests')), h('span', { class: 'spacer' }), d ? backendBadge(backendClass(), true) : null),
@@ -832,6 +839,7 @@ async function startRun(consented, asked) {
   }
   S.lastRun = r.data.runId;
   S.sel.ack = false;
+  S.sel.taps = false;
   toast((body.target ? 'Replay ' : 'Run ') + r.data.runId + ' started');
   await refreshRuns();
   location.hash = '#live';
@@ -1356,6 +1364,14 @@ async function loadRun(id) {
   if (r.ok && r.data && r.data.status) RV.data = r.data; else RV.error = errorText(r);
   if (place() === 'runs' && hashParts()[1] === id) drawPlace();
 }
+// 'sent': the run was told to tap on a non-test backend; 'maybe': the backend changed during the run (a test may have
+// tapped until its burst ended); 'none': neither, so only recipes without taps ran.
+function tapsState(r) {
+  if (String(r.acknowledged || '').includes('--allow-production-taps')) return 'sent';
+  const noted = (Array.isArray(r.notes) ? r.notes : []).some(n => String(n).startsWith('backend changed'));
+  const tests = (Array.isArray(r.tests) ? r.tests : []).some(t => t && (t.signal === 'backend' || String(t.reason || '').startsWith('backend changed')));
+  return noted || tests ? 'maybe' : 'none';
+}
 function runCallouts(id, status, results) {
   const r = results || {};
   const out = [];
@@ -1364,7 +1380,11 @@ function runCallouts(id, status, results) {
   if (status.status === 'interrupted') out.push(calloutBox('danger', 'found', 'Run interrupted', h('span', null, (status.reason || r.reason || 'The run stopped before it ended') + '. The results of the tests that ran are saved.')));
   if (r.restored === false) out.push(calloutBox('warn', 'aborted', 'Device not restored', h('span', null, 'Strata could not put the device back. The changes wait in the journal; the Device place shows them.'), cmd('strata restore')));
   if (r.backend && r.backend.class && r.backend.class !== 'test' && status.status !== 'refused') {
-    out.push(calloutBox('', 'aborted', own(BACKEND_WORD, r.backend.class, BACKEND_WORD.unknown) + ': no taps were sent', h('span', null, 'Only recipes without taps ran on this backend.')));
+    const word = own(BACKEND_WORD, r.backend.class, BACKEND_WORD.unknown);
+    const taps = tapsState(r);
+    if (taps === 'sent') out.push(calloutBox('warn', 'aborted', 'Taps were sent to a production backend', h('span', null, 'You ran this with --allow-production-taps, at your own risk. Taps can change data on that backend.')));
+    else if (taps === 'maybe') out.push(calloutBox('warn', 'aborted', word + ': the backend changed during the run', h('span', null, 'The test that first saw it may have tapped until the end of its burst, so this page cannot rule taps out.')));
+    else out.push(calloutBox('', 'aborted', word + ': no taps were sent', h('span', null, 'Only recipes without taps ran on this backend.')));
   }
   return out;
 }

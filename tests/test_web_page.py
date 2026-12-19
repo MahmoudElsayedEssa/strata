@@ -177,6 +177,40 @@ class PlacesTest(unittest.TestCase):
         for loosened in (r"restricted\(\)[^\n]*&&\s*false", r"\bfalse\s*&&[^\n]*restricted\(\)", r"!S\.sel\.ack\s*\|\|"):
             self.assertNotRegex(script, loosened)
 
+    def test_the_taps_checkbox_is_its_own_and_needs_the_acknowledgement(self):  # D7
+        script = read("app.js")
+        self.assertRegex(script, r"id: 'taps'")
+        self.assertRegex(script, r"checked: S\.sel\.taps")
+        self.assertRegex(script, r"S\.sel\.taps = e\.target\.checked")
+        self.assertRegex(script, r"allowProductionTaps:\s*restricted\(\)\s*&&\s*S\.sel\.ack\s*&&\s*S\.sel\.taps")
+        self.assertIn("const refused = r => restricted() && r.noTap !== true && !S.sel.taps;", script)
+        body = re.search(r"function startReasons\(\) \{(.*?)\n\}", script, re.S).group(1)
+        self.assertRegex(body, r"restricted\(\)\s*&&\s*!S\.sel\.ack")
+        self.assertIn("--allow-production-taps", snippet(script, "buildCommand"))
+        self.assertNotIn("never tap", script)
+        self.assertNotIn("Strata never taps on production", script)
+        self.assertIn("Also send random taps on this backend, this run only, at my own risk", script)
+
+    def test_the_run_page_never_says_no_taps_on_a_taps_run(self):  # D6, R7
+        script = read("app.js")
+        self.assertIn("Taps were sent to a production backend", script)
+        self.assertIn("--allow-production-taps", snippet(script, "runCallouts"))
+        names = ["own", "BACKEND_WORD", "calloutBox", "h", "glyph", "badge", "labelOf", "PROPS", "append", "tapsState", "runCallouts"]
+        program = FAKE_DOM + "\n" + pieces(names)
+        def text(results):
+            return run_node(program + "\nconsole.log(JSON.stringify(runCallouts('r', {status: 'completed'}, %s).map(c => c.text).join(' | ')));" % json.dumps(results))
+        base = {"backend": {"class": "production"}}
+        quiet = text(dict(base, acknowledged="--allow-production-backend"))
+        self.assertIn("no taps were sent", quiet)
+        sent = text(dict(base, acknowledged="--allow-production-backend --allow-production-taps"))
+        self.assertIn("Taps were sent to a production backend", sent)
+        self.assertNotIn("no taps were sent", sent)
+        for changed in (dict(base, acknowledged="--allow-production-backend", notes=["backend changed: api.example.com (seen at the end of the run; no test was left to stop)"]),
+                        dict(base, acknowledged="--allow-production-backend", tests=[{"signal": "backend", "state": "aborted"}])):
+            said = text(changed)
+            self.assertNotIn("no taps were sent", said)
+            self.assertIn("backend changed", said.lower())
+
     def test_the_page_never_sends_yes_and_asks_consent_only_through_the_dialog(self):  # FR-S14, FR-C5
         script = read("app.js")
         self.assertNotRegex(script, r"""(?i)['"]?\byes['"]?\s*:""")  # no `yes` key
@@ -223,9 +257,10 @@ class PlansAndStateTest(unittest.TestCase):
         start = re.search(r"async function startRun\(consented, asked\) \{(.*?)\n\}", script, re.S).group(1)
         done = start[start.index("S.lastRun = r.data.runId;"):]
         self.assertIn("S.sel.ack = false;", done)  # the next run needs its own tick
+        self.assertIn("S.sel.taps = false;", done)  # and its own taps tick (D7)
         refresh = re.search(r"async function refreshDevice\(launch\) \{(.*?)\n\}", script, re.S).group(1)
         self.assertIn("const before = backendClass();", refresh)
-        self.assertRegex(refresh, r"if \(backendClass\(\) !== before\) S\.sel\.ack = false;")
+        self.assertRegex(refresh, r"if \(backendClass\(\) !== before\) \{\s*S\.sel\.ack = false;\s*S\.sel\.taps = false;\s*\}")
 
     def test_a_loaded_plan_says_what_the_page_did_with_it(self):  # FR-U6
         script = read("app.js")
