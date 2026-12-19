@@ -16,11 +16,18 @@ MIX_KEYS = ("tap", "doubleTap", "longPress", "scroll", "fling", "pinch", "back",
 MAX_BURST = 500
 MAX_EVENTS = 1000000
 KEYS = ("name", "description", "noTap", "events", "burst", "throttleMs", "mix", "stressors", "stressorOrder",
-        "stay", "markerEvery", "maxMinutes", "capturesEveryBurst")
+        "stay", "markerEvery", "maxMinutes", "capturesEveryBurst", "aim")
 NO_TAP_MIX = ("scroll", "back")
+AIMS = ("random", "elements")
 NAME = re.compile(r"[a-z0-9_-]+")
 DEFAULTS = {"noTap": False, "events": 1000, "burst": 100, "throttleMs": 250, "markerEvery": 10,
             "stressorOrder": "random"}
+
+
+def aim(recipe):
+    """`random` (taps at random points, the default) or `elements` (taps at the controls of the UI tree)."""
+    value = recipe.get("aim") if isinstance(recipe, dict) else None
+    return value if value in AIMS else "random"
 
 
 def _fail(where, key, problem):
@@ -122,6 +129,8 @@ def check_recipe(data, where) -> dict:
     _choice(recipe, where, "stressorOrder", ("random", "each"))
     if "stay" in recipe:
         _choice(recipe, where, "stay", ("stay", "roam"))
+    if "aim" in recipe:
+        _choice(recipe, where, "aim", AIMS)
     if "maxMinutes" in recipe and not minutes_ok(recipe["maxMinutes"]):
         _fail(where, "maxMinutes", MINUTES_PROBLEM)
     taps = sorted(k for k, weight in recipe["mix"].items() if weight and k not in NO_TAP_MIX)

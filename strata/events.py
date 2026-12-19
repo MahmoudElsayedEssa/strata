@@ -289,6 +289,74 @@ def position(script: str, injected: int) -> int:
     return begun
 
 
+TAP_KINDS = ("tap", "doubleTap", "longPress")
+
+
+def holds_tap(plan) -> bool:
+    """True when a planned step has a tap, a double tap or a press and hold: the kinds that need a target."""
+    return any(group[0] in TAP_KINDS for group in plan)
+
+
+class AimedBurst:
+    """A burst made one step at a time, so that each tap can take the centre of an element of the screen of its step (D4).
+
+    `plan()` draws the kinds of the next step (one rng draw per group, as `make_burst`); `build(plan, targets)` draws the
+    points and returns the step text and how many places were left out (a tap with no target is left out, never put at a
+    random point: G5). `text` is the whole burst so far; its steps split back as `split_steps` splits them, unless
+    a left-out tap changed a step's size (then a replay may cut the steps differently; the same events are sent).
+    """
+
+    def __init__(self, seed: int, recipe: dict, area: Area, count: int, marker: str):
+        self.rng = random.Random(seed)
+        self.weights, self.no_tap = _weights(recipe), recipe.get("noTap") is True
+        self.every = max(1, int(recipe.get("markerEvery") or DEFAULT_MARKER_EVERY))
+        self.area, self.count, self.marker = area, count, marker
+        self.placed = 0        # places planned so far
+        self.text = HEADER
+        self._carry = None     # a double tap that did not fit at the end of a step
+
+    def plan(self):
+        """The groups `(kind, room, place, size)` of the next step; empty when the burst is complete."""
+        step, held = [], 0
+        while self._carry is not None or self.placed < self.count:
+            if self._carry is not None:
+                group, self._carry = self._carry, None
+            else:
+                room = self.count - self.placed
+                kind = _choose(self.rng, self.weights)
+                group = (kind, room, self.placed, 2 if kind == "doubleTap" and room >= 2 else 1)
+                self.placed += group[3]
+            if group[3] == 2 and held == STEP_EVENTS - 1:  # two taps are never cut apart (as in `split_steps`)
+                self._carry = group
+                break
+            step.append(group)
+            held += group[3]
+            if held >= STEP_EVENTS or group[0] == "back":
+                break
+        return step
+
+    def build(self, plan, targets):
+        """`(step text, places left out)`; `targets` is a list of objects with a `centre` (or None when the step needs none)."""
+        lines, left = [], 0
+        for kind, room, place, size in plan:
+            if kind in TAP_KINDS:
+                if not targets:
+                    left += size
+                    continue
+                x, y = self.rng.choice(targets).centre
+                group = [f"PressAndHold({x},{y},{HOLD_MS})"] if kind == "longPress" else [f"Tap({x},{y})"] * size
+            else:
+                group = _lines(self.rng, kind, self.area, self.no_tap, room)
+            last = (lines or self.text.splitlines()[-1:] or [""])[-1]
+            # two groups at one centre must not touch: `split_steps` would read the first as a double tap
+            if any((place + i) % self.every == 0 for i in range(len(group))) or (group[0].startswith("Tap(") and group[0] == last):
+                lines.append(f"RunCmd(log -t STRATA {self.marker}e{place + 1})")
+            lines.extend(group)
+        body = "".join(f"{line}\n" for line in lines)
+        self.text += body
+        return HEADER + body, left
+
+
 def stressor_for(test_seed: int, n: int, recipe: dict, available: Iterable[str]) -> Optional[str]:
     if n <= 1:
         return None

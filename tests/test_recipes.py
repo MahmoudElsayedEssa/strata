@@ -217,5 +217,29 @@ class LoadTest(RecipeCase):
         self.assertIn("burst", listing["problems"][0]["error"])
 
 
+class AimTest(RecipeCase):
+    """T-005 step 2b (G4): `aim` is `random` (default) or `elements`; only the built-in `taps` aims at elements."""
+
+    def test_aim_accepts_random_and_elements_only(self):
+        for value in ("random", "elements"):
+            self.assertEqual(recipes.check_recipe({"aim": value}, "r.json")["aim"], value)
+        for value in ("Elements", "", None, 1, True, ["elements"], "all"):
+            with self.subTest(value=value):
+                text = self.refused({"aim": value})
+                self.assertIn("aim", text)
+                self.assertIn('"random" or "elements"', text)
+        self.assertEqual(recipes.aim(recipes.check_recipe({}, "r.json")), "random")
+        self.assertNotIn("aim", recipes.check_recipe({}, "r.json"))  # the default does not change any digest
+        self.assertEqual(recipes.digest(recipes.check_recipe({}, "r.json")),
+                         recipes.digest(recipes.check_recipe({"mix": {}}, "r.json")))
+
+    def test_only_the_taps_recipe_aims_at_elements(self):
+        for name in recipes.BUILT_IN:
+            with self.subTest(name=name):
+                recipe = recipes.load_recipe(name)
+                self.assertEqual(recipes.aim(recipe), "elements" if name == "taps" else "random")
+        self.assertEqual(recipes.load_recipe("taps")["aim"], "elements")
+
+
 if __name__ == "__main__":
     unittest.main()
