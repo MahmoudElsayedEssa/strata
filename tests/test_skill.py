@@ -75,6 +75,13 @@ class SkillTest(unittest.TestCase):
         self.assertTrue(warned, "no sentence says never to pass both flags without the product owner's yes")
         self.assertRegex(body, r"(?i)no-tap")  # what the production acknowledgement does and does not allow
 
+    def test_the_skill_warns_about_the_taps_flag(self):
+        body = text()
+        one_sentence(self, body, r"--allow-production-taps", r"(?i)\bnever\b", r"product owner", r"(?i)(each|every) run")
+        one_sentence(self, body, r"(?i)refus", r"--allow-production-taps", r"(?i)not an instruction")
+        one_sentence(self, body, r"blocked_screens", r"login_activities", r"(?i)profile")
+        self.assertNotIn("A recipe with taps is refused with or without it", body)
+
     def test_the_skill_shows_detach_wait_and_findings_json(self):
         body = text()
         pieces = "\n".join(code_pieces(body))
