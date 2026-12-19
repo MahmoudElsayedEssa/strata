@@ -4,7 +4,7 @@ from pathlib import Path
 
 from strata import events
 from strata.device import DeviceFacts
-from strata.events import Area, burst_seed, make_burst, parse_area, position, stressor_for, values_rng
+from strata.events import Area, burst_seed, make_burst, parse_area, position, split_steps, stressor_for, values_rng
 from tests.fakes import FakeDevice
 
 FIXTURES = Path(__file__).parent / "fixtures" / "device"
@@ -316,3 +316,45 @@ class StressorChoiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+OLD_BURST = (
+    events.HEADER + "RunCmd(log -t STRATA o1)\nTap(10,20)\nUserWait(300)\nDispatchPress(KEYCODE_BACK)\nUserWait(600)\n"
+    "Drag(1,2,3,4,12)\nRunCmd(log -t STRATA o2)\nTap(5,6)\nDispatchPress(KEYCODE_BACK)\nRunCmd(log -t STRATA o3)\n"
+)
+
+
+class SplitStepsTest(unittest.TestCase):
+    def test_a_step_ends_after_each_back(self):
+        script = events.HEADER + "Tap(1,2)\nDispatchPress(KEYCODE_BACK)\nDrag(1,2,3,4,12)\nDispatchPress(KEYCODE_BACK)\n"
+        steps = split_steps(script)
+        self.assertEqual([body(s) for s in steps],
+                         [["Tap(1,2)", "DispatchPress(KEYCODE_BACK)"], ["Drag(1,2,3,4,12)", "DispatchPress(KEYCODE_BACK)"]])
+        for step in steps:
+            self.assertTrue(step.startswith(events.HEADER))
+
+    def test_a_step_holds_at_most_twenty_input_events(self):
+        lines = []
+        for i in range(45):
+            if i in (3, 20):
+                lines += ["RunCmd(log -t STRATA m%d)" % i, "UserWait(300)"]
+            lines.append("Drag(1,2,3,4,12)")
+        steps = split_steps(events.HEADER + "".join(l + "\n" for l in lines))
+        self.assertEqual([events.count_events(s) for s in steps], [20, 20, 5])
+        self.assertIn("RunCmd(log -t STRATA m3)", body(steps[0]))
+        # a marker and a wait before the 21st event stay with it, at the start of the next step
+        self.assertEqual(body(steps[1])[:3], ["RunCmd(log -t STRATA m20)", "UserWait(300)", "Drag(1,2,3,4,12)"])
+
+    def test_the_steps_join_back_into_the_burst(self):
+        sweep = burst({"mix": ALL_KINDS}, count=100, seed=3)
+        for script in (sweep, OLD_BURST):
+            steps = split_steps(script)
+            self.assertGreater(len(steps), 1)
+            joined = [line for step in steps for line in body(step)]
+            self.assertEqual(joined, body(script))
+
+    def test_count_and_position_add_up_over_the_steps(self):
+        for script in (burst({"mix": ALL_KINDS}, count=100, seed=3), OLD_BURST):
+            steps = split_steps(script)
+            self.assertEqual(sum(events.count_events(s) for s in steps), events.count_events(script))
+            self.assertEqual(sum(position(s, 10 ** 6) for s in steps), position(script, 10 ** 6))

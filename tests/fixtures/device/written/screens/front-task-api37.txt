@@ -1,0 +1,5 @@
+  topResumedActivity=ActivityRecord{1a2b3c4 u0 com.etisalat/.SettingActivity t8609}
+    * Hist  #1: ActivityRecord{1a2b3c4 u0 com.etisalat/.SettingActivity t8609}
+    * Hist  #0: ActivityRecord{5d6e7f8 u0 com.etisalat/.view.MainActivity t8609}
+    * Hist  #0: ActivityRecord{9a0b1c2 u0 com.miui.home/.launcher.Launcher t1}
+    ResumedActivity: ActivityRecord{1a2b3c4 u0 com.etisalat/.SettingActivity t8609}

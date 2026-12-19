@@ -6,7 +6,7 @@ from strata.adb import DeviceTimeout
 from strata.captures import CapturePolicy
 from strata.device import AppFacts
 from strata.journal import Journal
-from strata.screens import check_marker, marker_seen, open_screen, top_activity
+from strata.screens import FRONT_TASK_COMMAND, front_task, check_marker, marker_seen, open_screen, top_activity
 from tests.fakes import FakeDevice
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written" / "screens"
@@ -333,3 +333,21 @@ class ScreensTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FrontTaskTest(unittest.TestCase):
+    def read(self, text):
+        device = FakeDevice(answers={FRONT_TASK_COMMAND: text})
+        return front_task(device)
+
+    def test_api37_depth_counts_the_resumed_task_only(self):
+        self.assertEqual(self.read(fixture("front-task-api37.txt")),
+                         ("com.etisalat", "com.etisalat.SettingActivity", 2))
+
+    def test_api26_form_is_read(self):
+        self.assertEqual(self.read(fixture("front-task-api26.txt")),
+                         ("com.etisalat", "com.etisalat.view.home.HomeActivity", 1))
+
+    def test_unreadable_answer_gives_none(self):
+        for text in ("", "Unknown command\n"):
+            self.assertEqual(self.read(text), (None, None, 0))

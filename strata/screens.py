@@ -8,12 +8,14 @@ from dataclasses import dataclass
 from typing import Optional
 
 FRONT_COMMAND = "dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:'"
+FRONT_TASK_COMMAND = "dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:|\\* Hist'"
 DUMP_FILE = "/data/local/tmp/strata-ui.xml"
 DUMP_KEY = f"file:{DUMP_FILE}"
 INTERVAL_S = 1.0
 WITHHELD = "capture withheld"
 
 _RECORD = re.compile(r"ActivityRecord\{\S+ u\d+ ([\w.$]+)/(\S+?) t-?\d+\}")
+_TASK_RECORD = re.compile(r"ActivityRecord\{\S+ u\d+ ([\w.$]+)/(\S+?) t(-?\d+)\}")
 _ATTRIBUTES = re.compile(r'\b(resource-id|text|content-desc)="([^"]*)"')
 
 
@@ -38,6 +40,23 @@ def _front(device):
     if not found:
         return None, None
     return found.group(1), _full(found.group(1), found.group(2))
+
+
+def front_task(device):
+    """(package, full class, depth) of the resumed activity and the activities in its task; (None, None, 0) when unreadable."""
+    text = device.shell(FRONT_TASK_COMMAND)
+    resumed = None
+    for line in text.splitlines():
+        if "Hist" not in line and "ResumedActivity" in line:
+            resumed = _TASK_RECORD.search(line)
+            if resumed:
+                break
+    if not resumed:
+        return None, None, 0
+    task = resumed.group(3)
+    depth = sum(1 for line in text.splitlines() if "* Hist" in line
+                for found in [_TASK_RECORD.search(line)] if found and found.group(3) == task)
+    return resumed.group(1), _full(resumed.group(1), resumed.group(2)), depth
 
 
 def top_activity(device) -> Optional[str]:

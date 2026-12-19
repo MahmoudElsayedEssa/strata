@@ -224,6 +224,31 @@ def _cost(line: str) -> int:
     return _COSTS.get(kind, 1)
 
 
+STEP_EVENTS = 20
+BACK_LINE = "DispatchPress(KEYCODE_BACK)"
+
+
+def split_steps(script: str) -> List[str]:
+    """Split a burst into steps of at most STEP_EVENTS input events; a step ends after a Back. Each step has the header.
+
+    Markers and waits stay with the event after them; lines after the last event join the last step.
+    """
+    steps, current, held = [], [], 0
+    for line in _script_lines(script):
+        current.append(line)
+        if _kind(line) not in _NOT_INPUT:
+            held += 1
+            if held >= STEP_EVENTS or line == BACK_LINE:
+                steps.append(current)
+                current, held = [], 0
+    if current:
+        if steps and not held:
+            steps[-1].extend(current)
+        else:
+            steps.append(current)
+    return [HEADER + "".join(f"{line}\n" for line in lines) for lines in steps]
+
+
 def count_events(script: str) -> int:
     return sum(1 for line in _script_lines(script) if _kind(line) not in _NOT_INPUT)
 

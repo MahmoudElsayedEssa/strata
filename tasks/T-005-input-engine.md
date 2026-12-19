@@ -145,6 +145,7 @@ The lead shows the Intent and Q1 to Q3 to the product owner and waits for the ye
 
 ## Progress Log (append-only)
 - 2026-12-19 Plan (planner (Opus)): task written from docs/e2e-2026-12-19.md and the owner's words; steps 1a, 1b (part 1), 2a, 2b, 2c (part 2).
+- 2026-12-19 Step 1a (builder): added `events.split_steps`, `screens.front_task` + `FRONT_TASK_COMMAND`, written fixtures front-task-api37/api26 (+ README line), tests `SplitStepsTest`, `FrontTaskTest`; ran `python3 -m unittest tests.test_events tests.test_screens`: OK. Left: gate by the verifier, then step 1b.
 
 ## Handoff (READ FIRST if resuming)
 - Current Step: the owner's yes on the Intent and answers to Q1 to Q3.

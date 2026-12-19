@@ -1,0 +1,2 @@
+  mResumedActivity: ActivityRecord{2b3c4d5 u0 com.etisalat/.view.home.HomeActivity t12}
+        * Hist #0: ActivityRecord{2b3c4d5 u0 com.etisalat/.view.home.HomeActivity t12}
