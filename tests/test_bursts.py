@@ -2061,8 +2061,7 @@ class FollowTest(unittest.TestCase):
     def test_followed_steps_spend_the_test_budget(self):
         r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK], events_planned=4,
                                 recipe={"burst": 4})
-        self.assertEqual(result["events"]["sent"], 4)
-        self.assertLessEqual(result["events"]["sent"], 4)
+        self.assertEqual(result["events"]["sent"], result["events"]["planned"])
         self.assertGreater(result["bursts"][0]["follow"]["steps"], 0)
 
     def test_an_observer_cut_during_a_followed_step_stops_the_burst(self):
@@ -2085,7 +2084,39 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(burst["cut"], f"input left the tested screen: {MI} is in front")
         self.assertNotIn("follow", burst)
         self.assertEqual(burst["stepsOn"], ["MainActivity"])
-        self.assertEqual(burst["follow"] if "follow" in burst else None, None)
+
+    def test_no_back_when_the_read_after_the_dump_fails(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, DeviceTimeout("slow")], xml="ui-dump-card-list.xml")
+        burst = result["bursts"][0]
+        self.assertEqual(BACKS(r), 0)
+        self.assertEqual(burst["stepsOn"], ["MainActivity"])
+
+    def test_no_back_when_the_read_after_the_dump_shows_the_tested_screen(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MAIN_TASK, MAIN_TASK, MAIN_TASK], xml="ui-dump-pay.xml")
+        self.assertEqual(BACKS(r), 0)
+        self.assertNotIn("MobileInternetActivity", result["bursts"][0]["stepsOn"])
+
+    def test_a_left_screen_writes_nothing_of_its_step(self):
+        recipe = {"mix": {"tap": 40, "scroll": 60}, "burst": 6, "tapsPerStep": 1}
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK] + [MAIN_TASK] * 20, events_planned=6, recipe=recipe,
+                                xml="ui-dump-pay.xml")
+        burst = result["bursts"][0]
+        self.assertEqual(burst["follow"]["left"].get("money"), 1)
+        written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+        self.assertEqual(len(events.split_steps(written)), len(burst["steps"]))
+        sent = [line for text in r.device.scripts for line in events._script_lines(text)]
+        self.assertEqual(events._script_lines(written), sent)
+
+    def test_a_second_visit_gets_its_steps_again(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK],
+                                events_planned=4, recipe={"burst": 4, "follow": {"depth": 2, "stepsPerScreen": 1}})
+        burst = result["bursts"][0]
+        self.assertEqual(burst["stepsOn"].count("MobileInternetActivity"), 2)
+        self.assertEqual(burst["follow"]["left"].get("budget"), 1)
+
+    def test_a_screen_left_without_a_tap_is_a_left_move(self):
+        r, result = self.follow([MAIN_TASK, MAIN_TASK, DEEP_TASK, MAIN_TASK, MAIN_TASK])
+        self.assertIn(("MobileInternetActivity", "left"), [(m["to"], m["outcome"]) for m in result["flow"]["moves"]])
 
     def test_a_roam_test_does_not_follow(self):
         r = rig(self, recipe={**FOLLOW_RECIPE, "stay": "roam"}, events_planned=2)
