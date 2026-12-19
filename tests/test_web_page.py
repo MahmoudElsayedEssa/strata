@@ -187,13 +187,13 @@ class PlacesTest(unittest.TestCase):
         body = re.search(r"function startReasons\(\) \{(.*?)\n\}", script, re.S).group(1)
         self.assertRegex(body, r"restricted\(\)\s*&&\s*!S\.sel\.ack")
         self.assertIn("--allow-production-taps", snippet(script, "buildCommand"))
-        self.assertNotIn("never tap", script)
+        self.assertNotRegex(script, r"(?i)never (tap|sent)")
         self.assertNotIn("Strata never taps on production", script)
         self.assertIn("Also send random taps on this backend, this run only, at my own risk", script)
 
     def test_the_run_page_never_says_no_taps_on_a_taps_run(self):  # D6, R7
         script = read("app.js")
-        self.assertIn("Taps were sent to a production backend", script)
+        self.assertIn("a production backend", script)  # the sent title names the class seen (asserted in full below)
         self.assertIn("--allow-production-taps", snippet(script, "runCallouts"))
         names = ["own", "BACKEND_WORD", "calloutBox", "h", "glyph", "badge", "labelOf", "PROPS", "append", "tapsState", "runCallouts"]
         program = FAKE_DOM + "\n" + pieces(names)
@@ -205,11 +205,22 @@ class PlacesTest(unittest.TestCase):
         sent = text(dict(base, acknowledged="--allow-production-backend --allow-production-taps"))
         self.assertIn("Taps were sent to a production backend", sent)
         self.assertNotIn("no taps were sent", sent)
+        # the engine keeps the cold-start class: a run that switched backend reports class "test"
+        started_test = {"backend": {"class": "test"}}
+        switched = text(dict(started_test, acknowledged="--allow-production-backend --allow-production-taps"))
+        self.assertIn("Taps were sent to a production or unknown backend", switched)
+        self.assertNotIn("no taps were sent", switched)
+        self.assertEqual(text(dict(started_test, acknowledged="")), "")  # a plain test run says nothing
+        unknown = text({"backend": {"class": "unknown"}, "acknowledged": "--allow-production-taps"})
+        self.assertIn("Taps were sent to an unknown backend", unknown)
         for changed in (dict(base, acknowledged="--allow-production-backend", notes=["backend changed: api.example.com (seen at the end of the run; no test was left to stop)"]),
-                        dict(base, acknowledged="--allow-production-backend", tests=[{"signal": "backend", "state": "aborted"}])):
+                        dict(base, acknowledged="--allow-production-backend", tests=[{"signal": "backend", "state": "aborted"}]),
+                        dict(started_test, acknowledged="--allow-production-backend", notes=["backend changed: api.example.com (seen at the end of the run; no test was left to stop)"]),
+                        dict(started_test, acknowledged="--allow-production-backend", tests=[{"reason": "backend changed: api.example.com", "state": "aborted"}])):
             said = text(changed)
             self.assertNotIn("no taps were sent", said)
             self.assertIn("backend changed", said.lower())
+            self.assertIn("cannot rule taps out", said)
 
     def test_the_page_never_sends_yes_and_asks_consent_only_through_the_dialog(self):  # FR-S14, FR-C5
         script = read("app.js")

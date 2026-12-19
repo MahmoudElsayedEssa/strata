@@ -23,7 +23,7 @@ const LOOKS = [['status', RUN_STATUS], ['status', TEST_STATE], ['history', HISTO
 const BACKEND_WORD = { test: 'Test backend', production: 'Production', unknown: 'Unknown backend' };
 const RULE_WORD = {
   test: 'Every recipe can run.',
-  production: 'No-tap recipes can run. Taps only with the second box, on your own risk.',
+  production: 'No-tap recipes can run. Taps only with the second box, at your own risk.',
   unknown: 'Treated like production until the calls are seen: taps only with the second box.',
 };
 const MAX_SCREENS_SHOWN = 60;
@@ -489,7 +489,7 @@ function drawPicker() {
 }
 
 function toggleRecipe(r) {
-  if (refused(r)) { toast('Taps are never sent to a ' + backendClass() + ' backend'); return; }
+  if (refused(r)) { toast('Tick the second box to send taps on this backend'); return; }
   const now = new Set(chosenRecipes());
   if (now.has(r.name)) now.delete(r.name); else now.add(r.name);
   S.sel.recipes = S.recipes.map(x => x.name).filter(x => now.has(x));
@@ -511,7 +511,7 @@ function drawRecipes() {
   });
   fill(N.recipeCards, cards.length ? cards : h('p', { class: 'muted' }, 'Loading the recipes'));
   fill(N.recipeNote, S.recipeProblems.length ? 'Recipe files that could not be read: ' + S.recipeProblems.map(p => p.file).join(', ') + '.' : null);
-  N.recipeHint.textContent = restricted() && deviceFacts() ? 'No-tap only on this backend' : 'Pick one or more';
+  N.recipeHint.textContent = restricted() && deviceFacts() ? (S.sel.taps ? 'Taps on: at your own risk' : 'No-tap only unless you tick the taps box') : 'Pick one or more';
 }
 
 function drawCustom() {
@@ -1379,10 +1379,12 @@ function runCallouts(id, status, results) {
   if (status.status === 'refused') out.push(calloutBox('danger', 'found', 'Run refused: nothing ran', h('span', null, status.reason || r.reason || 'Strata gave no reason.')));
   if (status.status === 'interrupted') out.push(calloutBox('danger', 'found', 'Run interrupted', h('span', null, (status.reason || r.reason || 'The run stopped before it ended') + '. The results of the tests that ran are saved.')));
   if (r.restored === false) out.push(calloutBox('warn', 'aborted', 'Device not restored', h('span', null, 'Strata could not put the device back. The changes wait in the journal; the Device place shows them.'), cmd('strata restore')));
-  if (r.backend && r.backend.class && r.backend.class !== 'test' && status.status !== 'refused') {
-    const word = own(BACKEND_WORD, r.backend.class, BACKEND_WORD.unknown);
-    const taps = tapsState(r);
-    if (taps === 'sent') out.push(calloutBox('warn', 'aborted', 'Taps were sent to a production backend', h('span', null, 'You ran this with --allow-production-taps, at your own risk. Taps can change data on that backend.')));
+  const taps = tapsState(r);
+  // the engine keeps the cold-start class, so a run that switched backend still says 'test' here
+  if (r.backend && r.backend.class && (r.backend.class !== 'test' || taps !== 'none') && status.status !== 'refused') {
+    const word = r.backend.class === 'test' ? 'Backend' : own(BACKEND_WORD, r.backend.class, BACKEND_WORD.unknown);
+    const seen = r.backend.class === 'production' ? 'a production backend' : r.backend.class === 'unknown' ? 'an unknown backend' : 'a production or unknown backend';
+    if (taps === 'sent') out.push(calloutBox('warn', 'aborted', 'Taps were sent to ' + seen, h('span', null, 'You ran this with --allow-production-taps, at your own risk. Taps can change data on that backend.')));
     else if (taps === 'maybe') out.push(calloutBox('warn', 'aborted', word + ': the backend changed during the run', h('span', null, 'The test that first saw it may have tapped until the end of its burst, so this page cannot rule taps out.')));
     else out.push(calloutBox('', 'aborted', word + ': no taps were sent', h('span', null, 'Only recipes without taps ran on this backend.')));
   }
