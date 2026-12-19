@@ -117,6 +117,55 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(flow.label(el()), "5,10")
         self.assertEqual(len(flow.label(el(text="w" * 100))), 40)
 
+    def test_built_in_redaction_runs_without_profile_patterns(self):
+        text = "Mobile number linked to account: 01012345678"
+        for patterns in ((), None):
+            shown = flow.label(elements.Element(0, (0, 0, 10, 20), text=text), patterns) if patterns is not None \
+                else flow.label(elements.Element(0, (0, 0, 10, 20), text=text))
+            self.assertNotRegex(shown, r"[0-9]{3}")
+
+    def test_redaction_comes_before_the_cut(self):
+        text = "Mobile number linked to account: 01012345678"
+        shown = flow.label(elements.Element(0, (0, 0, 10, 20), text=text), ["[0-9]{8,}"])
+        self.assertNotRegex(shown, r"[0-9]{3}")
+        self.assertLessEqual(len(shown), 40)
+
+
+class FullNameTest(unittest.TestCase):
+    """T-006 4a (1a R1, R2): screens and moves are keyed by the full class name; `activity` shows the simple name."""
+
+    def test_two_classes_with_the_same_simple_name_stay_apart(self):
+        f = flow.Flow()
+        f.seen("com.a.MainActivity", 0)
+        f.sent("com.a.MainActivity", 3)
+        f.seen("com.b.MainActivity", 1)
+        f.sent("com.b.MainActivity", 5)
+        f.move("com.a.MainActivity", "com.b.MainActivity", 1, "followed", "tap", ["x"])
+        f.move("com.a.MainActivity", "com.c.MainActivity", 1, "followed", "tap", [])
+        d = f.to_dict()
+        self.assertEqual([s["activity"] for s in d["screens"]], ["MainActivity"] * 3)
+        self.assertEqual([(s["steps"], s["events"]) for s in d["screens"][:2]], [(1, 3), (1, 5)])
+        self.assertEqual(len(d["moves"]), 2)
+        self.assertEqual([m["from"] for m in d["moves"]], ["MainActivity", "MainActivity"])
+
+    def test_the_component_form_and_the_full_name_are_one_screen(self):
+        f = flow.Flow()
+        f.seen("com.a/.view.Main", 0)
+        f.seen("com.a/com.a.view.Main", 0)
+        f.seen("com.a.view.Main", 0)
+        self.assertEqual(len(f.to_dict()["screens"]), 1)
+
+    def test_none_and_empty_activities_are_ignored(self):
+        f = flow.Flow()
+        for name in (None, "", "  "):
+            f.seen(name, 0)
+            f.sent(name, 4)
+            f.move(name, "p.B", 1, "followed", "tap", [])
+            f.move("p.B", name, 1, "followed", "tap", [])
+            f.left(name, "budget")
+            f.tree(name, "x")
+        self.assertEqual(f.to_dict(), {"screens": [], "moves": [], "maxLevel": 0})
+
 
 if __name__ == "__main__":
     unittest.main()

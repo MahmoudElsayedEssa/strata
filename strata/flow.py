@@ -14,6 +14,18 @@ def simple(activity):
     return str(activity).replace("/", ".").rsplit(".", 1)[-1]
 
 
+def full(activity):
+    """The key of a screen: the full class name. 'pkg/.a.Cls' -> 'pkg.a.Cls', 'pkg/pkg.a.Cls' -> 'pkg.a.Cls';
+    None or blank -> ''. Two classes with one simple name in two packages stay two screens."""
+    if not activity:
+        return ""
+    text = str(activity).strip()
+    if "/" in text:
+        package, name = text.split("/", 1)
+        text = package + name if name.startswith(".") else name
+    return text
+
+
 def level(depth, open_depth):
     """Task depth above the depth at open; None when either is unknown (fail closed)."""
     if not open_depth or not depth or depth < 0 or open_depth < 0:
@@ -43,7 +55,8 @@ def entry_for(catalogue, activity):
     return None
 
 
-def label(element):
+def label(element, patterns=()):
+    """The text of a tap target: redacted with `patterns` over the whole text first, then whitespace collapsed and cut."""
     text = (getattr(element, "text", "") or "").strip()
     desc = (getattr(element, "desc", "") or "").strip()
     rid = getattr(element, "resource_id", "") or ""
@@ -56,6 +69,8 @@ def label(element):
     else:
         x, y = element.centre
         out = f"{x},{y}"
+    from strata import redact
+    out = redact.redact(out, patterns or ())  # always: the built-in rules run without profile patterns
     return " ".join(out.split())[:LABEL_MAX]
 
 
@@ -67,17 +82,24 @@ class Flow:
         self._max = 0
 
     def _screen(self, activity):
-        name = simple(activity)
+        """The record of a screen, keyed by full class name; `activity` in it is the simple name (display only).
+        None when the activity is empty (nothing is recorded for it)."""
+        name = full(activity)
+        if not name:
+            return None
         if name not in self._screens:
-            self._screens[name] = {"activity": name, "screen": None, "level": None, "visits": 0,
+            self._screens[name] = {"activity": simple(name), "screen": None, "level": None, "visits": 0,
                                    "steps": 0, "events": 0, "left": {}, "tree": None}
         return self._screens[name]
 
     def seen(self, activity, level=None, screen_id=None):
         item = self._screen(activity)
-        if self._last != item["activity"]:
+        if item is None:
+            return
+        key = full(activity)
+        if self._last != key:
             item["visits"] += 1
-            self._last = item["activity"]
+            self._last = key
         if screen_id is not None:
             item["screen"] = screen_id
         if level is not None:
@@ -87,16 +109,20 @@ class Flow:
 
     def sent(self, activity, events):
         item = self._screen(activity)
+        if item is None:
+            return
         item["steps"] += 1
         item["events"] += events if isinstance(events, int) else len(events)
 
     def move(self, frm, to, level=None, outcome="followed", by="none", via=()):
+        if not full(frm) or not full(to):
+            return
         self._screen(frm)
         self._screen(to)
-        key = (simple(frm), simple(to), outcome)
+        key = (full(frm), full(to), outcome)
         item = self._moves.get(key)
         if item is None:
-            item = self._moves[key] = {"from": key[0], "to": key[1], "level": level, "count": 0,
+            item = self._moves[key] = {"from": simple(key[0]), "to": simple(key[1]), "level": level, "count": 0,
                                        "by": by, "via": [], "outcome": outcome}
         item["count"] += 1
         for name in via or ():
@@ -107,10 +133,14 @@ class Flow:
 
     def left(self, activity, reason):
         item = self._screen(activity)
+        if item is None:
+            return
         item["left"][reason] = item["left"].get(reason, 0) + 1
 
     def tree(self, activity, path):
-        self._screen(activity)["tree"] = path
+        item = self._screen(activity)
+        if item is not None:
+            item["tree"] = path
 
     def to_dict(self):
         return {"screens": [dict(s, left=dict(s["left"])) for s in self._screens.values()],

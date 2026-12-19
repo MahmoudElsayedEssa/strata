@@ -73,7 +73,7 @@ def test_entry(result, digest):
     """One `tests[]` entry from the result `run_test` returned: finding ids instead of the finding dicts."""
     entry = {key: copy.deepcopy(result.get(key)) for key in (
         "id", "n", "screen", "recipe", "seed", "events", "state", "reason", "findingIds", "metrics", "bursts",
-        "stressors", "recoveries", "reopens", "signal")}
+        "stressors", "recoveries", "reopens", "signal", "flow")}
     entry["recipe"] = {**(entry["recipe"] or {}), "digest": digest}
     for key in ("capture", "notes"):
         if result.get(key) is not None:
@@ -197,7 +197,7 @@ class ResultsWriter:
             "seed": test.get("seed"), "events": {"planned": test.get("events"), "sent": sum(b["events"] or 0 for b in bursts)},
             "state": state, "reason": reason, "findingIds": ids, "metrics": None, "bursts": bursts,
             "stressors": copy.deepcopy(seen.get("stressors", [])), "recoveries": copy.deepcopy(seen.get("recoveries", [])),
-            "reopens": 0, "signal": None,
+            "reopens": 0, "signal": None, "flow": {"screens": [], "moves": [], "maxLevel": 0},
         }
 
     def _write(self):

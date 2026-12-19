@@ -597,6 +597,14 @@ class RunTest(RunCase):
         outcome = runner.run(options, self.env(run_test=run_test))
         return outcome, self.results_of(outcome), (outcome.folder / "report.html").read_text(encoding="utf-8")
 
+    def test_the_session_gets_the_catalogue(self):
+        self.ready_profile()
+        seen = []
+        outcome = runner.run(self.run_options(), self.env(run_test=self.fake_test(during=lambda session, test: seen.append(session.catalogue))))
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertTrue(seen and seen[0])
+        self.assertIn("Home", [entry.get("id") for entry in seen[0]])
+
     def test_a_switch_to_production_that_keeps_tap_tests_records_the_taps_opt_in(self):
         _, data, page = self.switched_run(allow_production_backend=True, allow_production_taps=True)
         self.assertEqual(data["backend"]["class"], "test")

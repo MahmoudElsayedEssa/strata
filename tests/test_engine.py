@@ -567,11 +567,20 @@ class KeepGoingTest(unittest.TestCase):
             self.assertTrue(ended, t["id"])
             self.assertEqual(ended[-1]["state"], t["state"], t["id"])
         for key in ("id", "n", "screen", "recipe", "seed", "events", "state", "reason", "findingIds", "findings", "metrics",
-                    "bursts", "stressors", "recoveries", "reopens", "signal"):
+                    "bursts", "stressors", "recoveries", "reopens", "signal", "flow"):
             self.assertIn(key, run["tests"][5])
         self.assertEqual(run["tests"][5]["events"], {"planned": 100, "sent": 0})
         self.assertEqual(run["tests"][5]["recipe"], {"name": "mix", "noTap": False})
         self.assertEqual(run["tests"][5]["screen"]["id"], "s6")
+
+    def test_a_blank_result_has_an_empty_flow(self):
+        blank = engine.blank_result({"id": "t1", "n": 1, "screen": {"id": "S"}, "recipe": {"name": "taps"}, "seed": 1, "events": 10},
+                                    "notrun", "x")
+        self.assertEqual(blank["flow"], {"screens": [], "moves": [], "maxLevel": 0})
+
+    def test_the_session_holds_a_catalogue_list(self):
+        r = rig(self, tests=make_tests(1))
+        self.assertEqual(r.session.catalogue, [])
 
     def test_an_engine_failure_still_restores_ends_the_log_and_returns_the_summary(self):
         r = rig(self, tests=make_tests(3))
