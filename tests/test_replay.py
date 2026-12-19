@@ -963,7 +963,7 @@ class FollowReplayTest(ReplayRig, unittest.TestCase):
 
     def test_a_recorded_followed_burst_is_cut_at_the_first_followed_screen(self):
         from tests import test_bursts as tb
-        recipe = {**REPLAY_AIMED, "stay": "stay", "tapsPerStep": 1}
+        recipe = {**REPLAY_AIMED, "stay": "stay", "tapsPerStep": 1, "follow": {"depth": 2, "stepsPerScreen": 1}}
         m = events.STEP_MARK
         r = self.replay("Tap(500,800)\n%s\nTap(500,1700)\n%s\nTap(500,1700)\n%s\n" % (m, m, m), recipe=recipe)
         r.device.task_answers = [tb.MAIN_TASK, tb.MAIN_TASK, tb.MI_TASK]
@@ -1007,9 +1007,10 @@ class FollowReplayTest(ReplayRig, unittest.TestCase):
 
     def test_steps_that_moved_are_said_once(self):
         rec = {"n": 1, "steps": [1, 1], "stepsOn": ["A", "B"]}
-        now = {"n": 1, "steps": [2], "stepsOn": ["A"]}
+        now = {"n": 1, "steps": [2], "stepsOn": ["B"]}
         found = self.differences({"id": "t1", "bursts": [now]}, rec)
         self.assertEqual(len(found), 1, found)
+        self.assertIn("sent in steps of", found[0])
 
     def test_a_recorded_step_mark_splits_the_replay_the_same_way(self):
         r = self.replay("Tap(500,800)\n%s\nTap(500,1700)\nTap(500,1700)\n%s\n" % (events.STEP_MARK, events.STEP_MARK))
