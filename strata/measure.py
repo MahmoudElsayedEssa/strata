@@ -406,7 +406,7 @@ class Meter:
             ("pssEndMb", memory["pssEndMb"]),
         ):
             if value is None:
-                notes[figure] = self._why.get(figure, "the test ended before its last planned burst, so the end reading was not taken" if figure == "pssEndMb" else "not read")
+                notes[figure] = self._why.get(figure, "the test ended before the boundary after its last burst; the end reading was not taken" if figure == "pssEndMb" else "not read")
         if frames["total"] and frames["p50Ms"] is None:
             notes["percentiles"] = "a process had no frame histogram, so percentiles are not available"
         missing = [key for key, value in frames["causes"].items() if value is None]

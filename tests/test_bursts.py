@@ -610,6 +610,9 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual((result["state"], result["reopens"]), ("passed", 1))
         reopened = [b["reopened"] for b in result["bursts"]]
         self.assertEqual((reopened[0], any(reopened[1:])), (True, False))  # the cut burst sent less, so more bursts follow
+        reads = [r.device.log[i] for i in boundary_commands(r.device)]
+        self.assertGreater(len(reads), 2)
+        self.assertEqual(["dumpsys meminfo" in line for line in reads], [False] * (len(reads) - 1) + [True])
 
     def test_a_lock_or_a_logged_out_screen_at_a_boundary_ends_input(self):
         for name, front, reason, signal in (("locked", LAUNCHER, "screen locked", "locked"),
@@ -663,6 +666,8 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(result["state"], "passed")
         self.assertEqual(result["reason"], "time limit reached")
         self.assertEqual(result["events"], {"planned": 1000, "sent": 200})
+        reads = [r.device.log[i] for i in boundary_commands(r.device)]
+        self.assertEqual(["dumpsys meminfo" in line for line in reads], [False, True])  # the burst that met the limit
 
     def test_the_recipes_own_limit_counts_when_the_engine_gave_none(self):
         r = rig(self, events_planned=1000, recipe={"maxMinutes": 1})
@@ -716,6 +721,8 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual([b["eventsFile"] for b in result["bursts"]], ["bursts/b001.mks", "bursts/b002.mks", "bursts/b003.mks"])
         self.assertEqual((second.folder / "bursts" / "b002.mks").read_bytes(), (first.folder / "bursts" / "b002.mks").read_bytes())
         self.assertEqual(second.device.log.count(events.AREA_COMMAND), 0)
+        reads = [second.device.log[i] for i in boundary_commands(second.device)]
+        self.assertEqual(["dumpsys meminfo" in line for line in reads], [False, False, True])
 
     def test_until_first_stops_after_the_first_burst_with_a_finding(self):
         first, table = self.first_run(None)

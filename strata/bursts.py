@@ -788,6 +788,8 @@ class _Test:
 
     def _last_burst(self):
         """True at the boundary after the last planned burst: the one place the end PSS is read (once, NFR-3)."""
+        if self.limit is not None and self.session.clock() - self.started >= self.limit:
+            return True  # the time limit ends the test after this boundary (`_halt`)
         if self.replay:
             return self._replay_left <= 0
         return self.sent >= self.planned

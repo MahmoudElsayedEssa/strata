@@ -295,3 +295,4 @@ The lead creates branch `T-006` from `main`, starts 1a, 1b, 2 and 3 as parallel 
 
 - 2026-12-19 F2 (M1 Memory partial): cause: `Meter.boundary(..., pss=True)` was never called, so `pssEndMb` was never read (note was the default "not read"). Fix: `strata/bursts.py` asks for PSS at the boundary after the last planned (or last replayed) burst only; `strata/measure.py` note now says the test ended before its last burst. Tests: new `test_the_end_pss_is_asked_at_the_last_boundary_only`; two boundary-command tests updated; `tests.test_bursts`, `tests.test_measure` OK (201).
 - Handoff F2: done; the Xiaomi rerun should show pssEndMb filled.
+- 2026-12-19 F2 review fixes: R1 time limit also asks end PSS; R2 replay, reopen-cut and limit tests check meminfo only at the last boundary; R3 neutral note + test. test_bursts, test_measure OK (202).

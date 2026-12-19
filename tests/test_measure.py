@@ -370,6 +370,12 @@ class MeterTest(unittest.TestCase):
         for figure in ("frames", "cpu", "rssPeakMb", "pssEndMb"):
             self.assertIn("device call failed", notes[figure], figure)
 
+    def test_no_end_reading_asked_says_why_in_the_notes(self):
+        meter, _ = meter_with(([7], joined(gfx_text(7, 10, 0, {10: 10})), False))
+        meter.boundary([7], 10)
+        self.assertEqual(meter.summary()["notes"]["pssEndMb"],
+                         "the test ended before the boundary after its last burst; the end reading was not taken")
+
     def test_no_histogram_note_when_no_frame_was_drawn(self):
         # FR-M1: total 0 has its own note; a percentile note on top would be noise
         meter, _ = meter_with(([7], joined(gfx_text(7, 0, 0, {})), False))
