@@ -140,6 +140,7 @@ Step 1: the lead edits spec, AGENTS.md and ADR 0005; then 2a.
 - 2026-12-19 Step 2a round 2: guard 2 reads session.profile (run_plan/_Run lost profile=); taps_missing needs a list with a non-blank str; recipes.types_text shared by engine and plan; taps and acknowledged must be `is True`; refusal text names both flags; dropped no-op sort. Ran tests.test_rules tests.test_engine tests.test_plan: 128 OK.
 
 ## Handoff (READ FIRST if resuming)
+- Step 2a merged into `T-004` (d96b167, 2 rounds, review merge-ready on 98c5268, post-merge gate GREEN). For 2b, from the 2a delta review: R8 `rules.allowed` line 32 `if not acknowledged:` must become `if acknowledged is not True:` (engine already uses `is True`), with a rules test `acknowledged=1`; R9 a unit test of `recipes.types_text` in tests/test_recipes.py (no mix, mix not a dict, `text: 0`, `text: True`); R10 2a round 2 tests were not run red first (noted here). Plus R5 below.
 - Current Step: the owner confirms the Intent and answers P1 to P3.
 - What's done: Intent and design written; FR-S3 enforcement found (`strata/rules.py::allowed`, `strata/engine.py::run_plan` and `_production_rest`, `strata/plan.py::dry_run`, `strata/runner.py` line ~650, `strata/web.py::_options`, `strata/web/app.js` `refused`/`requestBody`/hazard callout); ADR 0005 conflict named.
 - What's unfinished (exact): everything in the Plan.
