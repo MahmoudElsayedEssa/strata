@@ -162,7 +162,7 @@ class HttpTracker:
         self._looping = set()
         self._stats = {}
         self._durations = {}
-        self._requests = self._errors = self._loops = 0
+        self._requests = self._errors = self._loops = self._cancelled = 0
         self._tracked = set()  # endpoints with their own entry (at most MAX_ENDPOINTS)
         self._overflow = False
 
@@ -199,7 +199,7 @@ class HttpTracker:
         return OTHER
 
     def _entry(self, name):
-        return self._stats.setdefault(self._slot(name), {"requests": 0, "errors": 0, "loops": 0})
+        return self._stats.setdefault(self._slot(name), {"requests": 0, "errors": 0, "loops": 0, "cancelled": 0})
 
     def _on_request(self, line, groups):
         method = (groups.get("method") or "?").upper()
@@ -276,6 +276,11 @@ class HttpTracker:
 
     def _on_failed(self, line, error):
         pending = self._take(line.tid)
+        if error.rstrip().endswith("IOException: Canceled"):  # the app closed the call itself (D13)
+            self._cancelled += 1
+            if pending:
+                self._entry(pending["name"])["cancelled"] += 1
+            return []
         self._errors += 1
         detail = "request failed: " + error
         if not pending:
@@ -294,6 +299,7 @@ class HttpTracker:
             "requests": self._requests,
             "errors": self._errors,
             "loops": self._loops,
+            "cancelled": self._cancelled,
             "timed": len(every),
             "latencyP50Ms": _percentile(every, 50),
             "latencyP90Ms": _percentile(every, 90),
