@@ -13,7 +13,9 @@ import re
 from strata import elements, events, flow, measure, monkey, ready, recipes, redact, screens
 from strata.adb import DeviceTimeout
 from strata.boundary import BACK_COMMAND, Boundary, _listed
+from strata.captures import make_private_folder
 from strata.engine import blank_result
+from strata.evidence import _write_private
 from strata.guard import Guard
 from strata.observe import BACKEND_CHANGED
 
@@ -112,6 +114,8 @@ class _Test:
         self.after_front = None     # the front read after the dump of this step, else None
         self.leaving = False        # the front read being fed to the flow is a followed screen that is left without a tap
         self.leave_reason = None    # why the dump of a followed screen sends no step (D05), else None
+        self.moved_reason = None    # the leave reason the read after the dump found (the screen is no longer captured), else None
+        self.trees = {}             # full class name -> the kept first tree of that screen, relative to the test folder (D12)
 
     # -- the test -------------------------------------------------------------------------------
 
@@ -240,7 +244,7 @@ class _Test:
         if self.follow and self.aimed is not None:
             burst["follow"] = {"steps": 0, "backs": 0, "left": {}}
         if self.aimed is not None or self.replay_aims:
-            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0}
+            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0, "outside": 0, "inner": 0}
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1); an aimed burst grows step by step
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
@@ -288,6 +292,7 @@ class _Test:
         aimed = self.aimed
         steps = iter(events.split_steps(script)) if aimed is None else None
         pending, backs = None, 0  # an aimed plan kept while a followed screen is left; leaving Backs in a row (D04)
+        changed = 0  # dumps in a row whose screen was not the one in front when the step began (bounded like the Backs)
         while True:
             plan = None
             if aimed is None:
@@ -320,7 +325,7 @@ class _Test:
             if cut and not verdict:
                 break
             cut = None  # a followed screen to tap is no cut
-            self.dump_cut = self.depth_after = self.leave_reason = self.after_front = None
+            self.dump_cut = self.depth_after = self.leave_reason = self.after_front = self.moved_reason = None
             if self.open_depth is None:
                 self.open_depth = front[2]  # the read that passed `_why_not` is the record; no extra device call
             left = 0
@@ -331,11 +336,18 @@ class _Test:
                     break
                 if self.leave_reason:  # the dump shows a skip word or cannot be read: no step is sent here (D05)
                     after = self.after_front
+                    if after is None and self.depth_after is None:  # the dump failed before any read: read the front once now
+                        after = self.after_front = self._front_task()
+                        self.depth_after = after[2] if after and after[0] else 0
                     if after is None:
                         cut = "front not readable: no input sent"
                         break
                     if flow.full(after[1]) != flow.full(front[1]) or not self._back_allowed(after[2]) \
                             or (flow.level(after[2], self.open_depth) or 0) < 1:
+                        changed += 1
+                        if changed > self.follow[0] + 1:
+                            cut = f"front kept changing while {flow.simple(front[1])} was read: no input sent"
+                            break
                         pending = plan  # the screen is not the one dumped: the next front read decides, no Back now
                         continue
                     backs, cut = self._leave_followed(front, self.leave_reason, burst, backs)
@@ -364,7 +376,7 @@ class _Test:
                 continue
             self.flow.sent(front[1], count)
             self._sent_by(sent)
-            backs = 0
+            backs = changed = 0
             if self.on_followed:
                 self.visit[1] += 1
                 burst["follow"]["steps"] += 1
@@ -464,7 +476,8 @@ class _Test:
         counts["dumps"] += 1
         self._note(AIM_COST_NOTE)
         try:
-            items = elements.parse(screens._read_dump(self.device, self.journal))
+            text = screens._read_dump(self.device, self.journal)
+            items = elements.parse(text)
         except Exception as error:  # a dump that fails costs the taps of this step, not the test
             items, problem = [], f"{type(error).__name__}: {error}"
         else:
@@ -474,17 +487,39 @@ class _Test:
             if moved:
                 counts["failed"] += 1
                 return self._aim_note(moved)
+            self._keep_tree(activity, text)
         if not items:
             counts["failed"] += 1
             return self._aim_note(f"The UI tree could not be read before a step ({problem}); its taps were left out.")
         return items
+
+    def _keep_tree(self, activity, text):
+        """D12: the first tree of each screen in this test, redacted, owner-only, named `screens/<SimpleName>.ui.xml`
+        (relative to the test folder). Best effort: a file that cannot be written is no failure."""
+        key = flow.full(activity)
+        if not key or key in self.trees or self.folder is None:
+            return
+        base = re.sub(r"[^A-Za-z0-9_$-]", "_", flow.simple(key)) or "screen"
+        name, number = base, 1
+        while f"screens/{name}.ui.xml" in self.trees.values():
+            number += 1
+            name = f"{base}-{number}"
+        relative = f"screens/{name}.ui.xml"
+        try:
+            make_private_folder(str(self.folder / "screens"))
+            patterns = tuple(self.session.profile.get("redact_patterns") or ())
+            _write_private(str(self.folder / relative), redact.redact(text or "", patterns).encode("utf-8"))
+        except Exception:
+            return
+        self.trees[key] = relative
+        self.flow.tree(activity, relative)
 
     def _targets(self, front, counts):
         """The elements a tap may go to on the screen in front, from one journaled dump; `[]` when there is no tree."""
         items = self._tree(front, counts)
         if not items:
             if self.on_followed:
-                self.leave_reason = "money"  # a followed screen that cannot be read is not tapped (fail closed)
+                self.leave_reason = self.moved_reason or "money"  # a followed screen that cannot be read is not tapped (fail closed)
             return []
         activity = front[1]
         texts, ids = self._blocked()
@@ -493,7 +528,9 @@ class _Test:
             return []
         found = elements.targets(items, self.area, texts, ids)
         counts["targets"] += len(found)
-        counts["skipped"] += elements.clickable_in_area(items, self.area) - len(found)
+        counts["skipped"] += elements.withheld_count(items, self.area, texts, ids)  # inner points are copies, not clickable in the dump
+        counts["outside"] += elements.outside_count(items, self.area)
+        counts["inner"] += elements.inner_count(items, self.area, texts, ids)
         if not found:
             return self._aim_note(f"No element on {activity} may be tapped (none, or all on the skip list); its taps were left out.")
         return found
@@ -522,6 +559,7 @@ class _Test:
             return "The screen changed while a UI tree was read; the taps of that step were left out."
         entry = self.follow_entry if self.on_followed else self.entry
         if not self.session.policy.may_take(now[1], entry.get("id")):  # defence in depth: the same screen cannot start to be withheld
+            self.moved_reason = "noCapture"
             return "The screen in front is not captured after a UI tree was read; the taps of that step were left out."
         return ""
 
@@ -591,6 +629,7 @@ class _Test:
                 return None
             cut = self._why_not(front)
             verdict = self._follow_verdict(front, cut)
+            self.leaving = bool(verdict)
             self._front_seen(front, None if verdict else cut)
             if not verdict:
                 return None  # the tested screen, or a cut the boundary handles as it always did
