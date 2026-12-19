@@ -258,7 +258,7 @@ The lead creates branch `T-006` from `main`, starts 1a, 1b, 2 and 3 as parallel 
 
 ## Handoff (READ FIRST if resuming)
 - Current Step: create `T-006`, wave 1 (1a, 1b, 2, 3) in parallel, M1 with the owner's yes.
-- What's done: Intent, findings, design, Contract.
+- What's done: Intent, findings, design, Contract; step 1b built (branch T-006--s1b).
 - What's unfinished (exact): every step.
 - What was tried and failed: the run folder holds no tree of MyUsage, so the target-count cause is a hypothesis until 4c and M2.
 - Next command: `sh scripts/agent/board.sh`
