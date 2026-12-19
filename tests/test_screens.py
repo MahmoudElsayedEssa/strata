@@ -331,10 +331,6 @@ class ScreensTest(unittest.TestCase):
         self.assertIsNone(top_activity(self.device))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FrontTaskTest(unittest.TestCase):
     def read(self, text):
         device = FakeDevice(answers={FRONT_TASK_COMMAND: text})
@@ -348,6 +344,14 @@ class FrontTaskTest(unittest.TestCase):
         self.assertEqual(self.read(fixture("front-task-api26.txt")),
                          ("com.etisalat", "com.etisalat.view.home.HomeActivity", 1))
 
+    def test_top_resumed_line_wins_over_other_resumed_lines(self):
+        self.assertEqual(self.read(fixture("front-task-api37-two-resumed.txt")),
+                         ("com.etisalat", "com.etisalat.view.MainActivity", 1))
+
     def test_unreadable_answer_gives_none(self):
         for text in ("", "Unknown command\n"):
             self.assertEqual(self.read(text), (None, None, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

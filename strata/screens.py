@@ -43,19 +43,25 @@ def _front(device):
 
 
 def front_task(device):
-    """(package, full class, depth) of the resumed activity and the activities in its task; (None, None, 0) when unreadable."""
-    text = device.shell(FRONT_TASK_COMMAND)
+    """(package, full class, depth) of the resumed activity and the activities in its task; (None, None, 0) when unreadable.
+
+    Depth counts every record of the resumed task; it assumes Strata's own `am start` made that task new.
+    """
+    lines = device.shell(FRONT_TASK_COMMAND).splitlines()
     resumed = None
-    for line in text.splitlines():
-        if "Hist" not in line and "ResumedActivity" in line:
-            resumed = _TASK_RECORD.search(line)
-            if resumed:
-                break
+    for marker in ("topResumedActivity=", "ResumedActivity:"):  # API 26 to 28 have no topResumedActivity
+        for line in lines:
+            if "Hist" not in line and marker in line:
+                resumed = resumed or _TASK_RECORD.search(line)
+        if resumed:
+            break
     if not resumed:
         return None, None, 0
-    task = resumed.group(3)
-    depth = sum(1 for line in text.splitlines() if "* Hist" in line
-                for found in [_TASK_RECORD.search(line)] if found and found.group(3) == task)
+    task, depth = resumed.group(3), 0
+    for line in lines:
+        found = _TASK_RECORD.search(line) if "* Hist" in line else None
+        if found and found.group(3) == task:
+            depth += 1
     return resumed.group(1), _full(resumed.group(1), resumed.group(2)), depth
 
 

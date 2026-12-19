@@ -314,10 +314,6 @@ class StressorChoiceTests(unittest.TestCase):
         self.assertNotEqual(values_rng(5, 2).random(), values_rng(5, 3).random())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 OLD_BURST = (
     events.HEADER + "RunCmd(log -t STRATA o1)\nTap(10,20)\nUserWait(300)\nDispatchPress(KEYCODE_BACK)\nUserWait(600)\n"
     "Drag(1,2,3,4,12)\nRunCmd(log -t STRATA o2)\nTap(5,6)\nDispatchPress(KEYCODE_BACK)\nRunCmd(log -t STRATA o3)\n"
@@ -345,6 +341,27 @@ class SplitStepsTest(unittest.TestCase):
         # a marker and a wait before the 21st event stay with it, at the start of the next step
         self.assertEqual(body(steps[1])[:3], ["RunCmd(log -t STRATA m20)", "UserWait(300)", "Drag(1,2,3,4,12)"])
 
+    def test_a_double_tap_is_never_cut(self):
+        lines = ["Drag(1,2,3,4,12)"] * 19 + ["Tap(5,6)", "Tap(5,6)", "Drag(1,2,3,4,12)"]
+        script = events.HEADER + "".join(l + "\n" for l in lines)
+        steps = split_steps(script)
+        self.assertEqual([events.count_events(s) for s in steps], [19, 3])
+        self.assertEqual([l for s in steps for l in body(s)], body(script))
+
+    def test_generated_double_taps_are_never_cut(self):
+        for lead in ("", "Tap(9,9)\nDispatchPress(KEYCODE_BACK)\n"):
+            script = burst({"mix": {"doubleTap": 1}}, count=100, seed=4)
+            script = events.HEADER + lead + script[len(events.HEADER):]
+            steps = split_steps(script)
+            self.assertEqual([l for s in steps for l in body(s)], body(script))
+            for step in steps:
+                self.assertLessEqual(events.count_events(step), 20)
+            # no pair straddles two steps: a step's first input line never repeats the previous step's last
+            for before, after in zip(steps, steps[1:]):
+                last = [l for l in body(before) if kind(l) != "RunCmd"][-1]
+                first = [l for l in body(after) if kind(l) != "RunCmd"][0]
+                self.assertFalse(last.startswith("Tap(") and last == first)
+
     def test_the_steps_join_back_into_the_burst(self):
         sweep = burst({"mix": ALL_KINDS}, count=100, seed=3)
         for script in (sweep, OLD_BURST):
@@ -358,3 +375,7 @@ class SplitStepsTest(unittest.TestCase):
             steps = split_steps(script)
             self.assertEqual(sum(events.count_events(s) for s in steps), events.count_events(script))
             self.assertEqual(sum(position(s, 10 ** 6) for s in steps), position(script, 10 ** 6))
+
+
+if __name__ == "__main__":
+    unittest.main()

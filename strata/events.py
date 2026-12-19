@@ -233,14 +233,23 @@ def split_steps(script: str) -> List[str]:
 
     Markers and waits stay with the event after them; lines after the last event join the last step.
     """
-    steps, current, held = [], [], 0
-    for line in _script_lines(script):
+    lines = _script_lines(script)
+    steps, current, pending, held = [], [], [], 0
+    for i, line in enumerate(lines):
+        if _kind(line) in _NOT_INPUT:
+            pending.append(line)
+            continue
+        double = line.startswith("Tap(") and lines[i + 1 : i + 2] == [line]  # a double tap: two equal taps, never cut between
+        if double and held == STEP_EVENTS - 1:
+            steps.append(current)
+            current, held = [], 0
+        current.extend(pending)
         current.append(line)
-        if _kind(line) not in _NOT_INPUT:
-            held += 1
-            if held >= STEP_EVENTS or line == BACK_LINE:
-                steps.append(current)
-                current, held = [], 0
+        pending, held = [], held + 1
+        if held >= STEP_EVENTS or (line == BACK_LINE):
+            steps.append(current)
+            current, held = [], 0
+    current.extend(pending)
     if current:
         if steps and not held:
             steps[-1].extend(current)
