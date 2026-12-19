@@ -302,8 +302,7 @@ class _Test:
                 sent = events.HEADER + "".join(f"{line}\n" for line in carry + events._script_lines(sent))
                 carry = []
             count = events.count_events(sent)
-            if count:
-                burst["steps"].append(count)  # what each Monkey run was given; a replay is compared with it (D6)
+            burst["steps"].append(count)  # what each step was given (0: only a left-out Back); a replay is compared with it (D6)
             if count == 0:
                 carry = events._script_lines(sent)
                 reached += skipped  # a left-out Back still spends its place, so the budget moves on

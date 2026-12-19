@@ -899,6 +899,25 @@ class AimedReplayTest(unittest.TestCase):
         found = self.differences({"id": "t1", "bursts": [{"n": 1, "steps": [20, 20], "backSkipped": 1}]}, recorded)
         self.assertEqual(len(found), 1)  # same reach: the Back count is compared
 
+    def test_a_back_left_out_that_crashed_the_recording_is_best_effort(self):
+        crash = {"kind": "crash"}
+        for recorded, now in (([20, 1], [20, 0]), ([20, 1, 1], [20, 0, 1])):
+            with self.subTest(recorded):
+                found = self.differences({"id": "t1", "bursts": [{"n": 1, "steps": now, "backSkipped": 1}]},
+                                         {"n": 1, "steps": recorded, "stoppedBy": crash})
+                self.assertEqual(len(found), 1, found)
+        found = self.differences({"id": "t1", "bursts": [{"n": 1, "steps": [20, 0], "backSkipped": 1}]},
+                                 {"n": 1, "steps": [20, 0], "backSkipped": 1})
+        self.assertEqual(found, [])
+
+    def test_a_step_with_only_a_back_left_out_is_listed_as_0(self):
+        r = self.replay("Tap(500,800)\nDispatchPress(KEYCODE_BACK)\n", recipe={**REPLAY_AIMED, "stay": "stay"})
+        result = r.run()
+        self.assertEqual(result["bursts"][0]["steps"], [1])  # the Back ends the step after the tap; it is cut from it
+        r = self.replay("DispatchPress(KEYCODE_BACK)\nTap(500,800)\n", recipe={**REPLAY_AIMED, "stay": "stay"})
+        result = r.run()
+        self.assertEqual(result["bursts"][0]["steps"], [0, 1])
+
     def test_a_malformed_tap_line_is_left_out_not_raised(self):
         for line in ("Tap(500,800", "Tap(5.5,800)", "PressAndHold(a,b,1000)", "Tap()"):
             with self.subTest(line):
