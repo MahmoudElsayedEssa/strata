@@ -653,7 +653,7 @@ def flow_test(**changes):
         "screens": [
             {"activity": "Browser", "screen": None, "level": 1, "visits": 0, "steps": 0, "events": 0, "left": {}, "tree": None},
             {"activity": "ConsumptionActivity", "screen": "MyUsage", "level": 0, "visits": 2, "steps": 5, "events": 40,
-             "left": {"budget": 1}, "tree": "trees/s1.xml"},
+             "left": {"budget": 1}, "tree": "screens/s1.ui.xml"},
             {"activity": "MobileInternetActivity", "screen": None, "level": 1, "visits": 1, "steps": 2, "events": 9,
              "left": {}, "tree": None},
         ],
@@ -670,7 +670,7 @@ class FlowSectionTest(unittest.TestCase):
         self.assertIn("Screens reached", words)
         self.assertIn("ConsumptionActivity MyUsage 0 2 5 40 budget 1", words)
         self.assertIn("ConsumptionActivity \u2192 MobileInternetActivity tap Mobile Internet 3 1 followed", words)
-        self.assertIn('href="tests/t1/trees/s1.xml"', page)
+        self.assertIn('href="tests/t1/screens/s1.ui.xml"', page)
 
     def test_screens_never_visited_come_last_marked_passed_through(self):
         words = text_of(report.render(small(tests=[flow_test()])))
@@ -685,7 +685,7 @@ class FlowSectionTest(unittest.TestCase):
     def test_the_shareable_copy_leaves_labels_and_tree_links_out(self):
         page = report.render(small(tests=[flow_test()]), shareable=True)
         self.assertNotIn("Mobile Internet<", page)
-        self.assertNotIn("trees/s1.xml", page)
+        self.assertNotIn("screens/s1.ui.xml", page)
         self.assertIn("MobileInternetActivity", page)
 
     def test_flow_text_is_escaped(self):
@@ -713,6 +713,15 @@ class FlowSectionTest(unittest.TestCase):
                 test["flow"]["screens"][1]["tree"] = tree
                 self.assertNotIn("href=", report.render(small(tests=[test])).split("Screens reached")[1])
 
+    def test_only_a_screens_tree_name_is_linked(self):  # R5
+        for tree in ("trees/s1.xml", "screens/a b.ui.xml", "screens/x.ui.xml.html", "screens/x.ui.xml\n"):
+            test = flow_test()
+            test["flow"]["screens"][1]["tree"] = tree
+            self.assertNotIn("href=", report.render(small(tests=[test])).split("Screens reached")[1])
+        test = flow_test()
+        test["flow"]["screens"][1]["tree"] = "screens/Main-2.ui.xml"
+        self.assertIn('href="tests/t1/screens/Main-2.ui.xml"', report.render(small(tests=[test])))
+
     def test_the_shareable_copy_has_no_empty_via_column(self):  # 6a R4
         page = report.render(small(tests=[flow_test()]), shareable=True)
         self.assertNotIn(">Via<", page)
@@ -731,7 +740,7 @@ class CancelledTest(unittest.TestCase):
         metrics = full_metrics()
         metrics["http"]["killedByStress"] = 3
         words = text_of(report.render(small(tests=[one_test(metrics=metrics)])))
-        self.assertIn("3 HTTP calls ended by a stressor", words)
+        self.assertIn("3 HTTP calls ended when Strata stopped the app", words)
 
     def test_no_cancelled_figure_when_absent(self):
         self.assertNotIn("cancelled", text_of(report.render(small(tests=[one_test()]))))

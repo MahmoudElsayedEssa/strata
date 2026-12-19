@@ -238,9 +238,3 @@ def withheld_count(items: List[Element], area, blocked_texts: Iterable[str] = ()
 def outside_count(items: List[Element], area) -> int:
     """Clickable elements with a size whose centre is outside the area: what a dump holds that no tap can reach."""
     return sum(1 for item in items if item.clickable and _sized(item) and not _in_area(item, area))
-
-
-def inner_count(items: List[Element], area, blocked_texts: Iterable[str] = (),
-                blocked_ids: Iterable[str] = ()) -> int:
-    """How many of the `targets` are inner points of a big container."""
-    return sum(1 for item in targets(items, area, blocked_texts, blocked_ids) if item.inner)

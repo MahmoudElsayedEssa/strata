@@ -727,7 +727,7 @@ def _test_details(tests, shareable):
             words.append("%s cancelled HTTP calls (not errors)" % _text(cancelled))
         killed = _dict(_dict(test.get("metrics")).get("http")).get("killedByStress")
         if killed:
-            words.append("%s HTTP calls ended by a stressor (not errors)" % _text(killed))
+            words.append("%s HTTP calls ended when Strata stopped the app (not errors)" % _text(killed))
         if words or capture_html:
             items.append("<li><strong>%s</strong>: %s%s</li>" % (_e(test.get("id")), _e("; ".join(words)),
                                                                 capture_html))
@@ -752,8 +752,7 @@ def _flow(test, shareable):
         left = ", ".join("%s %s" % (_text(reason), _text(count)) for reason, count in _dict(item.get("left")).items())
         name = _e(item.get("activity"))
         tree = _text(item.get("tree"))
-        segments = tree.replace("\\", "/").split("/")
-        if tree and not shareable and not tree.startswith(("/", "\\")) and ".." not in segments and ":" not in tree:
+        if not shareable and re.fullmatch(r"screens/[A-Za-z0-9_$-]+\.ui\.xml", tree):
             name = "<a href=\"tests/%s/%s\">%s</a>" % (_e(test_id), _e(tree), name)
         if not visited:
             name += " <span class=\"muted\">passed through</span>"

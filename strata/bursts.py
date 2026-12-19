@@ -29,7 +29,7 @@ DEFAULT_THROTTLE_MS = 250
 EXPECTED_AFTER_CUT = "Monkey printed something unexpected"  # what a Monkey that was killed prints (monkey.py makes it alone)
 HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
 TESTED_CUT = "input left the tested screen"  # the cut of a stay test; with `follow` it may be a screen to follow (D02)
-WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{n}" for n in range(1, 10)} | {f"LPT{n}" for n in range(1, 10)}
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"COM{n}" for n in range(1, 10)} | {f"LPT{n}" for n in range(1, 10)}
 BACK_SETTLE = 0.3  # seconds after a leaving Back, before the front is read again
 BLOCKED_OPENED = re.compile(r"^blocked screen (\S+) opened$")  # the log watcher's cut text
 
@@ -114,6 +114,7 @@ class _Test:
         self.on_followed = False    # the step being built goes to a followed screen, not the tested one
         self.follow_entry = {}      # the catalogue entry of that screen (D06), else {}
         self.after_front = None     # the front read after the dump of this step, else None
+        self.followed_move = None   # (from, to) of the last move into a followed screen
         self.leaving = False        # the front read being fed to the flow is a followed screen that is left without a tap
         self.leave_reason = None    # why the dump of a followed screen sends no step (D05), else None
         self.moved_reason = None    # the leave reason the read after the dump found (the screen is no longer captured), else None
@@ -353,6 +354,8 @@ class _Test:
                             break
                         pending = plan  # the screen is not the one dumped: the next front read decides, no Back now
                         continue
+                    if backs == 0:
+                        self.flow.relabel(self.followed_move, "followed", "left")  # the dump decided: the way in was a left screen
                     backs, cut = self._leave_followed(front, self.leave_reason, burst, backs)
                     if cut:
                         break
@@ -509,6 +512,7 @@ class _Test:
         taken = {value.lower() for value in self.trees.values()}  # file systems may ignore case
         try:
             make_private_folder(str(self.folder / "screens"))
+            taken |= {f"screens/{name}".lower() for name in os.listdir(str(self.folder / "screens"))}
             patterns = tuple(self.session.profile.get("redact_patterns") or ())
             data = redact.redact(text or "", patterns).encode("utf-8")
             number = 1
@@ -568,9 +572,7 @@ class _Test:
         if cut and self.on_followed and cut.startswith(TESTED_CUT) and now[:2] == front[:2] \
                 and (flow.level(now[2], self.open_depth) or 0) >= 1:
             cut = None  # the followed screen is still the one in front
-        leaving, self.leaving = self.leaving, bool(self.on_followed and not cut and now[:2] != front[:2])  # a screen left after its own dump is `left`
         self._front_seen(now, cut, "none")  # found by the read after the dump: no step is known to have caused it
-        self.leaving = leaving
         if cut:
             self.dump_cut = cut
             return "While a UI tree was read, another app or a screen that is not tapped came to the front; the burst was cut."
@@ -706,6 +708,8 @@ class _Test:
         by = by or self.last_by
         via = self.last_via if by == self.last_by else []
         self.flow.move(frm, to, level, outcome, by, via)
+        if outcome == "followed":
+            self.followed_move = (frm, to)
         self._emit("screen", test=self.id, burst=self.burst_n, **{"from": flow.simple(frm)}, to=flow.simple(to),
                    level=level, outcome=outcome, by=by, via=list(via))
 
