@@ -913,5 +913,28 @@ console.log(JSON.stringify([shown, screenNow(m)]));""")
             self.assertIn("h(", body)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class BurstTipTest(unittest.TestCase):
+    def tip(self, burst):
+        out = run_node(FAKE_DOM + "\n" + pieces(["h", "fmt", "burstCell"])
+                       + "\nconsole.log(JSON.stringify(burstCell(%s).attrs.title));" % json.dumps(burst))
+        return json.loads(out)
+
+    def burst(self, **more):
+        return dict({"n": 1, "events": 10, "findings": [], "escaped": []}, **more)
+
+    def test_burst_tip_names_finding_ids(self):
+        tip = self.tip(self.burst(findings=[{"kind": "crash", "id": "F-0001", "signature": "x"}]))
+        self.assertIn("F-0001", tip)
+        self.assertNotIn("object", tip)
+
+    def test_empty_escaped_is_not_input_escaped(self):
+        self.assertNotIn("Input escaped", self.tip(self.burst()))
+
+    def test_nonempty_escaped_is_input_escaped(self):
+        self.assertIn("Input escaped", self.tip(self.burst(escaped=[{"x": 1}])))
+        self.assertIn("Cut: late", self.tip(self.burst(cut="late")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1037,6 +1037,7 @@ function progressOf(model) {
 
 // -- bursts, tests, the plan -----------------------------------------------------------------------
 
+function escapedAny(b) { return Array.isArray(b.escaped) ? b.escaped.length > 0 : !!b.escaped; }
 function burstCell(b) {
   if (!b) return h('i', { class: 'st-burst st-burst-future', title: 'Not run yet' });
   const classes = ['st-burst'];
@@ -1045,12 +1046,12 @@ function burstCell(b) {
   if (b.recovery) classes.push('st-burst-recover');
   const found = (b.findings || []).length > 0;
   if (found) classes.push('st-burst-finding');
-  else if (b.escaped) classes.push('st-burst-escaped');
+  else if (escapedAny(b)) classes.push('st-burst-escaped');
   const tip = ['Burst ' + b.n + ': ' + fmt(b.events) + ' events'];
   if (b.stressor) tip.push(b.stressor.label + ' (' + (b.stressor.effect === 'applied' ? 'applied' : 'no effect' + (b.stressor.detail ? ': ' + b.stressor.detail : '')) + ')');
-  if (found) tip.push('Finding ' + b.findings.join(', '));
+  if (found) tip.push('Finding ' + b.findings.map(f => (f && typeof f === 'object' ? f.id : f)).join(', '));
   if (b.recovery) tip.push('Recovery: the app was restarted');
-  if (b.escaped) tip.push('Input escaped');
+  if (escapedAny(b)) tip.push('Input escaped');
   if (b.cut) tip.push('Cut: ' + b.cut);
   return h('i', { class: classes.join(' '), title: tip.join(' · ') });
 }
