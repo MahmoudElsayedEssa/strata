@@ -886,7 +886,7 @@ const LV = { id: null, next: 0, model: newModel(), detail: null, error: null, se
   stopBusy: false, stopLevel: 0, stopNote: null, sig: '' };
 
 function newModel() {
-  return { tests: [], total: null, findings: [], errors: [], t: 0, last: null, ended: null };
+  return { tests: [], total: null, findings: [], errors: [], t: 0, last: null, screen: null, ended: null };
 }
 function testOf(model, id) {
   let t = model.tests.find(x => x.id === id);
@@ -929,6 +929,8 @@ function foldEvents(model, events) {
       model.findings.push({ id: e.finding, kind: e.kind, signature: e.signature, frame: e.frame, test: e.test, burst: e.burst });
       if (b) b.findings.push(e.finding);
       if (model.findings.length > MAX_ROWS) model.findings.shift();
+    } else if (e.type === 'screen' && t) {
+      model.screen = { from: e.from, to: e.to, level: e.level, outcome: e.outcome, by: e.by, via: Array.isArray(e.via) ? e.via : [] };
     } else if (e.type === 'recovery' && b) {
       b.recovery = true;
     } else if (e.type === 'test-ended' && t) {
@@ -1305,7 +1307,7 @@ function drawLive() {
         h('a', { class: 'st-btn', href: '#new-run' }, 'New run'))));
   }
   parts.push(...liveNotices(going));
-  const left = h('div', { class: 'list' }, nowSection(results), planSection(going));
+  const left = h('div', { class: 'list' }, nowSection(results), screenNow(LV.model), planSection(going));
   const side = h('aside', { class: 'list' }, feedSection(results));
   parts.push(h('div', { class: 'live-grid' }, left, side));
   fill(root, parts);
@@ -1435,6 +1437,26 @@ function burstLine(b) {
   if (b.rssMb) bits.push(b.rssMb + ' MB');
   return h('span', null, bits.join(' · '));
 }
+// The screens a test reached and the moves between them; every name and label is text of the device, put in with h().
+function flowView(flow) {
+  if (!flow || typeof flow !== 'object') return null;
+  const screens = Array.isArray(flow.screens) ? flow.screens : [];
+  const moves = Array.isArray(flow.moves) ? flow.moves : [];
+  if (!screens.length && !moves.length) return null;
+  const left = x => Object.entries(x.left || {}).map(([why, n]) => why + ' ' + n).join(', ');
+  return h('div', { class: 'flow' },
+    h('h4', { class: 'small' }, 'Screens reached'),
+    h('ul', { class: 'small' }, screens.map(s => h('li', null, mono(said(s.activity, 'screen not named')), ' · level ' + fmt(s.level) + ' · ' + plural(s.visits || 0, 'visit', 'visits') + ' · ' + fmt(s.steps) + ' steps · ' + fmt(s.events) + ' events' + (left(s) ? ' · left: ' + left(s) : '')))),
+    moves.length ? h('h4', { class: 'small' }, 'Moves') : null,
+    h('ul', { class: 'small' }, moves.map(m => h('li', null, mono(said(m.from, '?') + ' → ' + said(m.to, '?')), ' · ' + said(m.outcome, '') + ' · by ' + said(m.by, 'none') + ' · x' + fmt(m.count) + ' · level ' + fmt(m.level),
+      Array.isArray(m.via) && m.via.length ? h('span', { class: 'muted' }, ' · tapped: ' + m.via.map(String).join(', ')) : null))));
+}
+// The last move the run made, for the Live place.
+function screenNow(model) {
+  const s = model.screen;
+  if (!s) return null;
+  return h('p', { class: 'small' }, 'Screen now: ', mono(said(s.to, '?')), ' · from ' + said(s.from, '?') + ' · ' + said(s.outcome, '') + ' · by ' + said(s.by, 'none') + ' · level ' + fmt(s.level));
+}
 function testDetail(t) {
   const m = t.metrics;
   const bursts = Array.isArray(t.bursts) ? t.bursts : [];
@@ -1443,6 +1465,7 @@ function testDetail(t) {
     t.reason ? h('p', null, h('b', null, String(t.reason))) : null,
     bursts.length ? [h('div', { class: 'st-strata' }, strataRow(name, bursts, bursts.length, false, t.state)), h('div', { class: 'bursts-detail' }, bursts.map(burstLine))]
       : h('p', { class: 'muted small' }, 'No bursts ran.'),
+    flowView(t.flow),
     (t.recoveries || []).map(x => h('p', { class: 'small' }, 'Recovery after burst ' + x.burst + ': ' + plainText(x.detail))),
     m && m.frames ? h('p', { class: 'small muted' }, 'Frames p50/p90/p95/p99: ' + [m.frames.p50Ms, m.frames.p90Ms, m.frames.p95Ms, m.frames.p99Ms].map(fmt).join(' / ') + ' ms · Launches: ' + ((m.launchMs || []).join(', ') || '-') + ' ms') : null,
     t.notes ? h('p', { class: 'small muted' }, (Array.isArray(t.notes) ? t.notes : [t.notes]).map(plainText).join(' ')) : null));
