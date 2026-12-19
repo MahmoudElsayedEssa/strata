@@ -1383,6 +1383,21 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(r.device.log.count(STOP_MONKEY), 2)
         self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % PIN)
 
+    def test_cut_seen_does_not_end_the_watcher(self):
+        r = self.rig()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+        self.assertIsNone(r.observer.burst_cut_seen("t1"))
+        watcher = r.jobs.watched[-1]
+        r.device.feeds[-1].pending.append(started(PIN))
+        r.jobs.run()
+        watcher.step()
+        text = "blocked screen %s opened" % PIN
+        self.assertEqual(r.observer.burst_cut_seen("t1"), text)
+        self.assertEqual(r.observer.burst_cut_seen("t1"), text)  # asking does not consume it
+        self.assertIsNone(r.observer.burst_cut_seen("other"))
+        self.assertEqual(r.observer.burst_cut("t1", 1), text)  # `burst_cut` behaves as today
+        self.assertIsNone(r.observer.burst_cut_seen("t1"))  # the watcher is gone after it
+
     def test_a_blocked_screen_opening_mid_burst_stops_monkey(self):
         cases = {"START": (started(PIN), PIN), "Displayed": (displayed(PIN), PIN),
                  "relative": (started(".view.pin.PinActivity"), PIN)}

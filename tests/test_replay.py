@@ -729,5 +729,30 @@ class CountTest(ReplayCase):
                     replay.record(found, True, "same-input-env", [])
 
 
+class ReplayStepsTest(unittest.TestCase):
+    """T-005 step 1b: a replay goes through the same step loop; the recorded file is sent in its steps and is not changed."""
+
+    def test_a_recorded_burst_is_sent_in_the_same_steps(self):
+        from tests import test_bursts as tb
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        (folder / "bursts").mkdir()
+        text = HEADER + "Tap(100,200)\nDispatchPress(KEYCODE_BACK)\nTap(300,400)\nTap(310,410)\n"
+        saved = folder / "bursts" / "b001.mks"
+        saved.write_bytes(text.encode("utf-8"))
+        replay_test = {"folder": str(folder), "bursts": [{"n": 1, "seed": None, "eventsFile": "bursts/b001.mks"}], "stressors": []}
+        r = tb.rig(self, events_planned=3, test_extra={"replay": replay_test})
+        result = r.run()
+        self.assertEqual(r.device.scripts, [HEADER + "Tap(100,200)\nDispatchPress(KEYCODE_BACK)\n",
+                                            HEADER + "Tap(300,400)\nTap(310,410)\n"])
+        self.assertEqual(r.device.log.count(tb.FRONT_TASK), 2)  # the front is read before each step
+        for run in r.indexes(tb.MONKEY):
+            self.assertIn(tb.FRONT_TASK, r.device.log[:run])
+        self.assertEqual(saved.read_bytes(), text.encode("utf-8"))  # the recorded file is not changed
+        self.assertEqual((r.folder / "bursts" / "b001.mks").read_bytes(), text.encode("utf-8"))
+        self.assertEqual(result["state"], "passed")
+
+
 if __name__ == "__main__":
     unittest.main()

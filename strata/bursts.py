@@ -1,7 +1,8 @@
 """One test, burst by burst (FR-I1, I2, I4, I5, K1 to K6, ST0, ST1, F3, F6, M).
 
-`run_test(session, test)` opens the screen, then per burst: saves the event list, sends it through Monkey, reads
-the measurements once, looks at what Monkey and the detectors found, checks the boundary, undoes the last stressor
+`run_test(session, test)` opens the screen, then per burst: saves the event list, sends it through Monkey in steps
+(`events.split_steps`; before each step the front and the task depth are read, and no step goes out when the front is
+not the app's own screen, a Back is left out when the task holds fewer than two screens), reads the measurements once, looks at what Monkey and the detectors found, checks the boundary, undoes the last stressor
 and applies the next one. Nothing is read from the device while Monkey runs. A device problem or a failure inside
 Strata ends only this test, in exactly one state (FR-K6); the plan goes on (the engine's job).
 """
@@ -184,7 +185,6 @@ class _Test:
 
     def _burst(self, n, entry):
         """Steps 1 to 6 of one burst; sets `ended` when the test cannot go on."""
-        s = self.session
         script, seed, count = self._script(n, entry)
         relative = f"bursts/b{n:03d}.mks"
         burst = {"n": n, "seed": seed, "events": count, "eventsFile": relative, "injected": 0, "stoppedBy": None,
@@ -192,7 +192,6 @@ class _Test:
                  "back": False, "escaped": []}
         self.result["bursts"].append(burst)
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1)
-        change = monkey.put_script(self.device, self.journal, script)
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
             self._end("aborted", str(answer["abort"]), answer.get("signal"))
@@ -200,29 +199,15 @@ class _Test:
         self._leave_blocked()  # after `burst_started`: the watcher is judging before the front is read, and Back is input
         if self.ended:
             return burst
-        cost = sum(events._cost(line) for line in events._script_lines(script))  # Monkey's event count: drags are many
-        run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
-        burst["injected"] = run.injected
-        cut = self._hook("burst_cut", self.id, n)  # the observer stopped Monkey itself: a blocked screen opened
-        cut = cut if isinstance(cut, str) and cut else None
+        sent = self._steps(n, script, burst)
+        if sent is None:  # the test ended inside the steps (a failure of Monkey or of the device)
+            return burst
+        reached, run, cut, stopped_by = sent
         if cut:
             burst["cut"] = cut
-        stopped_by = ({**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None)
         burst["stoppedBy"] = stopped_by
-        if cut and run.error and not str(run.error).startswith(EXPECTED_AFTER_CUT):  # anything else is not lost
-            burst["cutError"] = redact.redact(str(run.error), self.session.profile.get("redact_patterns") or ())[:200]
         self.crashed = self.crashed or stopped_by is not None
-        if run.error and not cut:
-            self._fail(run.error)
-            return burst
-        if not run.finished and stopped_by is None and not cut:  # Monkey quit by itself with no crash and no ANR (FR-K3)
-            self._fail(f"Monkey did not finish: {run.tail}")
-            return burst
-        reached = events.position(script, run.injected)
         self.empty_cuts = self.empty_cuts + 1 if cut and reached == 0 else 0
-        if count > 0 and reached == 0 and stopped_by is None and not cut:  # the loop would send the same events for ever
-            self._fail(f"Monkey made no progress: {run.injected} events injected, none of the {count} listed begun")
-            return burst
         self.sent += reached
         self.pids = self._measure(reached, burst)
         self._hook("measured", self.id, n, list(self.pids))
@@ -240,6 +225,93 @@ class _Test:
         if not self.ended:
             self._undo_last()
         return burst
+
+    def _steps(self, n, script, burst):
+        """Send the burst step by step: the front is read before each step, never while Monkey runs.
+
+        Returns `(events begun, last run, cut text or None, stoppedBy)`, or None when the test ended here. Fail closed:
+        a front that cannot be read, another app, a blocked screen or (in a stay test) another screen sends no step.
+        """
+        reached, cut, stopped_by, last, closed = 0, None, None, None, False
+        for step in events.split_steps(script):
+            seen = self._hook("burst_cut_seen", self.id)  # the observer stopped Monkey itself: no further step
+            if isinstance(seen, str) and seen:
+                cut = seen
+                break
+            front = self._front_task()
+            cut = self._why_not(front)
+            if cut:
+                break
+            sent = step
+            if events.ends_with_back(step) and front[2] < 2:  # Back would leave the app (G2); the file on disk is unchanged
+                sent = events.drop_last_back(step)
+                burst["backSkipped"] = burst.get("backSkipped", 0) + 1
+                reached += 1  # dealt with, so the budget moves on
+            count = events.count_events(sent)
+            if count == 0:
+                continue
+            change = monkey.put_script(self.device, self.journal, sent)
+            cost = sum(events._cost(line) for line in events._script_lines(sent))  # Monkey's event count: drags are many
+            run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
+            last = run
+            burst["injected"] += run.injected
+            seen = self._hook("burst_cut_seen", self.id)
+            cut = seen if isinstance(seen, str) and seen else None
+            begun = events.position(sent, run.injected)
+            if not cut and not closed and (run.error or not run.finished or begun == 0):  # a stopped Monkey ends like a failed one
+                final, closed = self._hook("burst_cut", self.id, n), True  # ask the observer for good (it ends the watcher)
+                cut = final if isinstance(final, str) and final else None
+            stopped_by = ({**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None)
+            if cut and run.error and not str(run.error).startswith(EXPECTED_AFTER_CUT):  # anything else is not lost
+                burst["cutError"] = redact.redact(str(run.error), self.session.profile.get("redact_patterns") or ())[:200]
+            if run.error and not cut:
+                return self._steps_failed(n, run.error, closed)
+            if not run.finished and stopped_by is None and not cut:  # Monkey quit by itself with no crash and no ANR (FR-K3)
+                return self._steps_failed(n, f"Monkey did not finish: {run.tail}", closed)
+            if count > 0 and begun == 0 and stopped_by is None and not cut:  # the loop would send the same events for ever
+                return self._steps_failed(n, f"Monkey made no progress: {run.injected} events injected, none of the {count} listed begun", closed)
+            reached += begun
+            if stopped_by is not None or cut:
+                break
+        final = None
+        if not closed:
+            final = self._hook("burst_cut", self.id, n)  # ends the watcher; the observer's own cut wins
+            final = final if isinstance(final, str) and final else None
+        return reached, last or monkey.MonkeyResult(0, True, None, None, None, ""), final or cut, stopped_by
+
+    def _steps_failed(self, n, detail, closed):
+        if not closed:
+            self._hook("burst_cut", self.id, n)  # the watcher ends with the burst, as it does after a run that ended it
+        self._fail(detail)
+        return None
+
+    def _front_task(self):
+        """`(package, activity, depth)` in front, or None (a note, once) when it could not be read."""
+        try:
+            found = screens.front_task(self.device)
+            problem = None if found[0] else "no activity in the answer"
+        except DeviceTimeout as error:
+            found, problem = None, str(error)
+        if problem is None:
+            return found
+        note = f"The front activity before a step could not be read ({problem}); no input was sent for it."
+        if note not in self.notes:
+            self.notes.append(note)
+        return None
+
+    def _why_not(self, front):
+        """The cut text when the step must not be sent, or None."""
+        if front is None:
+            return "front not readable: no input sent"
+        package, activity, _ = front
+        if package != self.package:
+            return f"input left the app: {package}/{activity} came to the front"
+        if _listed(self.session.profile.get("blocked_screens"), activity):
+            return f"blocked screen {activity} is in front"
+        if self.boundary is not None and self.boundary.stay and self.entry.get("expectedActivity") \
+                and not self.boundary._expected(activity):
+            return f"input left the tested screen: {activity} is in front"
+        return None
 
     def _front_before_burst(self):
         """`(package, activity)` in front, or None (a note, once) when it could not be read: the burst then runs (the

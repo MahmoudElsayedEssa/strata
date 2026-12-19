@@ -353,6 +353,12 @@ class Observer:
                 return {"abort": UNWATCHED, "signal": None}
         return None
 
+    def burst_cut_seen(self, test_id):
+        """The cut text so far, or None; the watcher goes on (the burst loop asks between steps, `burst_cut` ends it)."""
+        t = self._of(test_id)
+        watcher = t.watcher if t is not None else None
+        return watcher.cut if watcher is not None else None
+
     def burst_cut(self, test_id, n):
         """The text of a cut (a blocked screen opened and Monkey was stopped), or None. Called right after Monkey ends."""
         t = self._of(test_id)

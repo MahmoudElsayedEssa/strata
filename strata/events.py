@@ -258,6 +258,22 @@ def split_steps(script: str) -> List[str]:
     return [HEADER + "".join(f"{line}\n" for line in lines) for lines in steps]
 
 
+def ends_with_back(step: str) -> bool:
+    """True when the last input event of a step is Back (markers and waits after it do not count)."""
+    last = [line for line in _script_lines(step) if _kind(line) not in _NOT_INPUT][-1:]
+    return last == [BACK_LINE]
+
+
+def drop_last_back(step: str) -> str:
+    """The step without its last input event, which must be a Back; every other line stays."""
+    lines = _script_lines(step)
+    for i in range(len(lines) - 1, -1, -1):
+        if _kind(lines[i]) not in _NOT_INPUT:
+            del lines[i]
+            break
+    return HEADER + "".join(f"{line}\n" for line in lines)
+
+
 def count_events(script: str) -> int:
     return sum(1 for line in _script_lines(script) if _kind(line) not in _NOT_INPUT)
 

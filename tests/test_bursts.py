@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strata import bursts, engine, events, measure, monkey, ready, redact
+import re
+
+from strata import bursts, engine, events, measure, monkey, ready, redact, screens
 from strata.adb import DeviceTimeout
 from strata.backend import Backend
 from strata.captures import CapturePolicy
@@ -25,6 +27,7 @@ FILE = "/data/local/tmp/strata-burst.mks"
 LS = f"ls {FILE} 2>/dev/null"
 HEREDOC = f"cat > {FILE} <<'STRATA_EOF'\n"
 MONKEY = f"monkey -p {PACKAGE} -f {FILE} --throttle 250 -v 1"
+FRONT_TASK = screens.FRONT_TASK_COMMAND
 FRONT = "dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:'"
 OPEN = f"am start -W -n {PACKAGE}/{MAIN}"
 FORCE_STOP = f"am force-stop {PACKAGE}"
@@ -76,8 +79,22 @@ class Device(FakeDevice):
         self.monkey_timeouts = []  # the timeout each Monkey command was given
         self.on_script = None      # called with the text when the heredoc runs
         self.writes = True
+        self.groups = []           # per Monkey run: how many boundary reads came before it (one value per burst)
+        self.reads = 0
+        self.depth = 2             # activities in the task, when FRONT_TASK_COMMAND is answered from FRONT
+        self.task_answers = []     # answers to the next FRONT_TASK_COMMAND reads, one each; then the default
 
     def shell(self, command, timeout=30):
+        if command == FRONT_TASK and command not in self.answers:
+            self.log.append(command)
+            if command in self.before:
+                self.before[command]()
+            answer = self.task_answers.pop(0) if self.task_answers else self._task_answer()
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        if command.startswith("dumpsys gfxinfo"):
+            self.reads += 1
         if command.startswith(HEREDOC):
             text = command[len(HEREDOC):-len("STRATA_EOF")]
             self.scripts.append(text)
@@ -89,12 +106,50 @@ class Device(FakeDevice):
             self.answers.pop(LS, None)
         elif command == MONKEY:
             self.runs += 1
+            self.groups.append(self.reads)
             self.monkey_timeouts.append(timeout)
             script = self.scripts[-1]
             cost = sum(events._cost(line) for line in events._script_lines(script))
             output = self.monkey_output(self.runs, script) if self.monkey_output else None
             self.answers[MONKEY] = output if output is not None else f"Events injected: {cost}\n// Monkey finished\n"
         return super().shell(command, timeout)
+
+
+def _burst_scripts(self):
+    """The steps sent, joined back into one list per burst (a burst with no step sent has none)."""
+    joined, last = [], None
+    for text, group in zip(self.scripts, self.groups):
+        if group != last:
+            joined.append(events.HEADER)
+            last = group
+        joined[-1] += text.split("start data >>\n", 1)[-1]
+    return joined
+
+
+Device.burst_scripts = property(_burst_scripts)
+def _burst_runs(self):
+    """`(first, last)` log index of the Monkey runs of each burst that sent any step."""
+    where = [i for i, line in enumerate(self.log) if line == MONKEY]
+    found = {}
+    for index, group in zip(where, self.groups):
+        first, _ = found.get(group, (index, index))
+        found[group] = (first, index)
+    return [found[group] for group in sorted(found)]
+
+
+Device.burst_runs = property(_burst_runs)
+Device.bursts_run = property(lambda self: len(set(self.groups)))
+
+
+def _task_answer(self):
+    """The front answer plus `depth` history records of its task (the form of `front-task-api37.txt`)."""
+    front = self.answers.get(FRONT, "")
+    found = re.search(r"ActivityRecord\{\S+ u\d+ \S+/\S+ t\d+\}", front)
+    hist = "".join(f"    * Hist  #{i}: {found.group(0)}\n" for i in range(self.depth)) if found else ""
+    return front + hist
+
+
+Device._task_answer = _task_answer
 
 
 def main_entry(**extra):
@@ -183,32 +238,34 @@ class BurstTest(unittest.TestCase):
 
         def check(text):
             saved = r.folder / "bursts" / "b001.mks"
-            seen.append(saved.exists() and saved.read_text(encoding="utf-8") == text)
+            body = text.split("start data >>\n", 1)[1]  # a step: it is part of the whole list, which is on disk already
+            seen.append(saved.exists() and body in saved.read_text(encoding="utf-8"))
 
         r.device.on_script = check
         result = r.run()
-        self.assertEqual(seen, [True])
+        self.assertEqual(seen, [True] * len(r.device.scripts))
+        self.assertGreater(len(seen), 1)
         self.assertEqual(result["bursts"][0]["eventsFile"], "bursts/b001.mks")
-        self.assertEqual((r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8"), r.device.scripts[0])
+        self.assertEqual((r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8"), r.device.burst_scripts[0])
 
     def test_bursts_spend_the_event_budget(self):
         r = rig(self, events_planned=250)
         result = r.run()
         self.assertEqual([b["events"] for b in result["bursts"]], [100, 100, 50])
         self.assertEqual(result["events"], {"planned": 250, "sent": 250})
-        self.assertEqual([events.count_events(text) for text in r.device.scripts], [100, 100, 50])
+        self.assertEqual([events.count_events(text) for text in r.device.burst_scripts], [100, 100, 50])
         self.assertEqual((result["state"], result["reason"]), ("passed", None))
         self.assertEqual([b["injected"] for b in result["bursts"]],
-                         [sum(events._cost(line) for line in events._script_lines(text)) for text in r.device.scripts])
+                         [sum(events._cost(line) for line in events._script_lines(text)) for text in r.device.burst_scripts])
 
     def test_same_seed_gives_the_same_lists(self):
         first, second, other = (rig(self, seed=seed) for seed in (7, 7, 8))
         for made in (first, second, other):
             made.run()
-        self.assertEqual(first.device.scripts, second.device.scripts)
-        self.assertNotEqual(first.device.scripts, other.device.scripts)
-        self.assertEqual(first.device.scripts[1].count("\n") > 4, True)
-        self.assertNotEqual(first.device.scripts[0], first.device.scripts[1])
+        self.assertEqual(first.device.burst_scripts, second.device.burst_scripts)
+        self.assertNotEqual(first.device.burst_scripts, other.device.burst_scripts)
+        self.assertEqual(first.device.burst_scripts[1].count("\n") > 4, True)
+        self.assertNotEqual(first.device.burst_scripts[0], first.device.burst_scripts[1])
 
     def test_no_tap_recipe_sends_only_scrolls_and_back(self):
         r = rig(self, recipe={"noTap": True, "mix": {"tap": 100, "pinch": 50, "scroll": 50, "back": 10}})
@@ -224,9 +281,13 @@ class BurstTest(unittest.TestCase):
         r.run()
         monkeys, reads = r.indexes(MONKEY), boundary_commands(r.device)
         heredocs = [i for i, line in enumerate(r.device.log) if line.startswith(HEREDOC)]
-        self.assertEqual(len(monkeys), 3)
-        for before, after in zip(monkeys, monkeys[1:] + [len(r.device.log)]):
+        self.assertEqual(r.device.bursts_run, 3)
+        self.assertEqual(len(monkeys), len(heredocs))  # a step is a list and a run
+        runs = r.device.burst_runs
+        for (_, before), after in zip(runs, [first for first, _ in runs[1:]] + [len(r.device.log)]):
             self.assertEqual(len([i for i in reads if before < i < after]), 1)
+        for first, last in runs:
+            self.assertEqual([i for i in reads if first < i < last], [])  # never between the steps of a burst
         for written, run in zip(heredocs, monkeys):
             self.assertEqual([i for i in reads if written < i < run], [])
 
@@ -234,11 +295,10 @@ class BurstTest(unittest.TestCase):
         r = rig(self, events_planned=100)
         with mock.patch.object(monkey, "run", wraps=monkey.run) as spy:
             r.run()
-        script = r.device.scripts[0]
-        cost = sum(events._cost(line) for line in events._script_lines(script))
-        self.assertGreater(cost, events.count_events(script))  # drags are many events for Monkey
-        self.assertEqual(spy.call_args.args[3], cost)
-        self.assertEqual(r.device.monkey_timeouts, [monkey.TIMEOUT_BASE_S + cost * (250 + 100) / 1000])
+        costs = [sum(events._cost(line) for line in events._script_lines(step)) for step in r.device.scripts]
+        self.assertGreater(sum(costs), events.count_events(r.device.burst_scripts[0]))  # drags are many events for Monkey
+        self.assertEqual([call.args[3] for call in spy.call_args_list], costs)  # each step is run with its own cost
+        self.assertEqual(r.device.monkey_timeouts, [monkey.TIMEOUT_BASE_S + cost * (250 + 100) / 1000 for cost in costs])
 
     def test_meter_starts_with_the_apps_pids(self):
         r = rig(self, events_planned=100)
@@ -257,12 +317,12 @@ class StressorTest(unittest.TestCase):
         table = stressor(apply=lambda session, values: marks.append(len(r.device.log)))
         r = rig(self, events_planned=300, recipe=self.recipe(), stressors={"fake": table})
         result = r.run()
-        monkeys = r.indexes(MONKEY)
+        runs = r.device.burst_runs
         self.assertEqual(len(marks), 2)  # after bursts 1 and 2, never before burst 1 or after the last
-        self.assertLess(monkeys[0], marks[0])
-        self.assertLess(marks[0], monkeys[1])
-        self.assertLess(monkeys[1], marks[1])
-        self.assertLess(marks[1], monkeys[2])
+        self.assertLess(runs[0][1], marks[0])
+        self.assertLess(marks[0], runs[1][0])
+        self.assertLess(runs[1][1], marks[1])
+        self.assertLess(marks[1], runs[2][0])
         first = result["stressors"][0]
         self.assertEqual((first["order"], first["burst"], first["name"], first["effect"]), (1, 1, "fake", "applied"))
         self.assertEqual(result["stressors"][1]["order"], 2)
@@ -275,7 +335,7 @@ class StressorTest(unittest.TestCase):
         r = rig(self, events_planned=200, recipe=self.recipe(), stressors={"fake": table})
         r.run()
         self.assertLess(boundary_commands(r.device)[0], r.index("KILL THE APP"))
-        self.assertLess(r.index("KILL THE APP"), r.indexes(MONKEY)[1])
+        self.assertLess(r.index("KILL THE APP"), r.device.burst_runs[1][0])
 
     def test_a_process_that_came_up_is_read_at_the_next_boundary_after_a_killing_stressor_or_a_reopen(self):
         both = f"  PID   RSS NAME\n 4321 150000 {PACKAGE}\n 5555 90000 {PACKAGE}:push\n"
@@ -352,7 +412,7 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual([(x["burst"], "IllegalState" in x["detail"]) for x in result["recoveries"]], [(1, True)])
         self.assertEqual(len(r.events("recovery")), 1)
         self.assertEqual(result["bursts"][0]["injected"], 7)
-        reached = events.position(r.device.scripts[0], 7)  # Monkey stopped early: only what it began counts as sent
+        reached = events.position(r.device.burst_scripts[0], 7)  # Monkey stopped early: only what it began counts as sent
         self.assertTrue(0 < reached < 100)
         self.assertEqual([b["events"] for b in result["bursts"]], [100, 100, 100, 100 - reached])
 
@@ -372,7 +432,7 @@ class RecoveryTest(unittest.TestCase):
         result = r.run()
         self.assertEqual((result["state"], result["reason"], result["signal"]),
                          ("aborted", "backend changed: api.example.com", "backend"))
-        self.assertEqual(r.device.runs, 1)
+        self.assertEqual(r.device.bursts_run, 1)
         self.assertEqual(result["findings"], [])
 
     def test_three_failed_reopens_abort_the_test(self):
@@ -386,11 +446,15 @@ class RecoveryTest(unittest.TestCase):
     def test_a_reopen_that_works_resets_the_count(self):
         r = rig(self, events_planned=800, recipe={"stay": "stay"})
 
-        def output(run, script):
-            r.device.answers[FRONT] = HOME if run % 3 != 0 else MAIN_FRONT  # runs 1, 2 leave; run 3 is back by itself
-            return None
+        opens = []
 
-        r.device.monkey_output = output
+        def back_every_third_open():  # two reopens in a row fail (the front stays away), the third works
+            opens.append(1)
+            if len(opens) % 3 == 1:
+                r.device.answers[FRONT] = MAIN_FRONT
+
+        r.device.on(OPEN, back_every_third_open)
+        r.device.monkey_output = lambda run, script: r.device.answers.update({FRONT: HOME})  # every step leaves
         result = r.run()
         self.assertEqual(result["state"], "passed")
         self.assertEqual(result["events"]["sent"], 800)
@@ -447,7 +511,7 @@ class ErrorTest(unittest.TestCase):
         self.assertEqual(result["state"], "error")
         self.assertTrue(result["reason"].startswith("Strata error: Monkey printed something unexpected"))
         self.assertEqual(result["findings"], [])
-        self.assertEqual(r.device.runs, 1)
+        self.assertEqual(r.device.bursts_run, 1)
         errors = r.events("strata-error")
         self.assertEqual([e["test"] for e in errors], ["t1"])
         self.assertIn("unexpected", errors[0]["detail"])
@@ -456,7 +520,7 @@ class ErrorTest(unittest.TestCase):
         r = rig(self, events_planned=1000)  # no time limit: it would loop for ever
         r.device.monkey_output = lambda run, script: "** Monkey aborted due to error.\nEvents injected: 1\n"
         result = r.run()
-        self.assertEqual((result["state"], len(result["bursts"]), r.device.runs), ("error", 1, 1))
+        self.assertEqual((result["state"], len(result["bursts"]), r.device.bursts_run), ("error", 1, 1))
         self.assertTrue(result["reason"].startswith("Strata error: "))
         self.assertIn("aborted due to error", result["reason"])  # the tail of Monkey's output (FR-K3)
         self.assertEqual(len(r.events("strata-error")), 1)
@@ -465,8 +529,8 @@ class ErrorTest(unittest.TestCase):
         r = rig(self, events_planned=1000)
         r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
         result = r.run()
-        self.assertEqual(events.position(r.device.scripts[0], 1), 0)  # the first event is not begun after one injected
-        self.assertEqual((result["state"], len(result["bursts"]), r.device.runs), ("error", 1, 1))
+        self.assertEqual(events.position(r.device.burst_scripts[0], 1), 0)  # the first event is not begun after one injected
+        self.assertEqual((result["state"], len(result["bursts"]), r.device.bursts_run), ("error", 1, 1))
         self.assertIn("no progress", result["reason"])
 
     def test_an_empty_read_back_of_the_event_list_ends_the_test_as_error(self):
@@ -475,7 +539,7 @@ class ErrorTest(unittest.TestCase):
         result = r.run()
         self.assertEqual(result["state"], "error")
         self.assertIn("the event list was not written to the device", result["reason"])
-        self.assertEqual(r.device.runs, 0)
+        self.assertEqual(r.device.bursts_run, 0)
         self.assertNotIn(MONKEY, r.device.log)
         self.assertEqual(result["events"]["sent"], 0)
 
@@ -506,7 +570,7 @@ class ErrorTest(unittest.TestCase):
         self.assertEqual(result["state"], "aborted")
         self.assertEqual(result["screen"]["confirmed"], "not-opened")
         self.assertIn("The app could not start it", result["reason"])
-        self.assertEqual(r.device.runs, 0)
+        self.assertEqual(r.device.bursts_run, 0)
         self.assertIsNone(result["metrics"])
         self.assertEqual(r.events("test-ended")[0]["state"], "aborted")
 
@@ -522,7 +586,7 @@ class ErrorTest(unittest.TestCase):
         r.device.answers[FRONT] = LOGIN
         result = r.run()
         self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", "logged out", "logged-out"))
-        self.assertEqual(r.device.runs, 0)
+        self.assertEqual(r.device.bursts_run, 0)
 
 
 class BoundaryTest(unittest.TestCase):
@@ -530,14 +594,15 @@ class BoundaryTest(unittest.TestCase):
         r = rig(self, events_planned=200, recipe={"stay": "stay"})
 
         def leave(run, script):
-            if run == 1:
+            if r.device.bursts_run == 1:  # the first burst: its first step leaves, the front read stops the next one
                 r.device.answers[FRONT] = HOME
                 r.device.on(OPEN, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
 
         r.device.monkey_output = lambda run, script: leave(run, script)
         result = r.run()
         self.assertEqual((result["state"], result["reopens"]), ("passed", 1))
-        self.assertEqual([b["reopened"] for b in result["bursts"]], [True, False])
+        reopened = [b["reopened"] for b in result["bursts"]]
+        self.assertEqual((reopened[0], any(reopened[1:])), (True, False))  # the cut burst sent less, so more bursts follow
 
     def test_a_lock_or_a_logged_out_screen_at_a_boundary_ends_input(self):
         for name, front, reason, signal in (("locked", LAUNCHER, "screen locked", "locked"),
@@ -553,7 +618,7 @@ class BoundaryTest(unittest.TestCase):
                 r.device.monkey_output = lambda run, script: gone(run, script)
                 result = r.run()
                 self.assertEqual((result["state"], result["reason"], result["signal"]), ("aborted", reason, signal))
-                self.assertEqual(r.device.runs, 1)
+                self.assertEqual(r.device.bursts_run, 1)
 
     def test_an_escaped_setting_is_a_finding_of_its_burst(self):
         r = rig(self, events_planned=200)
@@ -576,7 +641,14 @@ class LimitTest(unittest.TestCase):
         table = stressor()
         r = rig(self, events_planned=1000, test_extra={"maxSeconds": 50}, recipe={"stressors": {"fake": 1.0}},
                 stressors={"fake": table})
-        r.device.monkey_output = lambda run, script: r.clock.sleep(30)
+        timed = set()  # 30 s per burst, not per step
+
+        def slow(run, script):
+            if r.device.bursts_run not in timed:
+                timed.add(r.device.bursts_run)
+                r.clock.sleep(30)
+
+        r.device.monkey_output = slow
         result = r.run()
         self.assertEqual(len(result["bursts"]), 2)
         self.assertEqual([s["burst"] for s in result["stressors"]], [1])  # none after the burst that met the limit
@@ -587,7 +659,14 @@ class LimitTest(unittest.TestCase):
 
     def test_the_recipes_own_limit_counts_when_the_engine_gave_none(self):
         r = rig(self, events_planned=1000, recipe={"maxMinutes": 1})
-        r.device.monkey_output = lambda run, script: r.clock.sleep(40)
+        timed = set()  # 40 s per burst, not per step
+
+        def slow(run, script):
+            if r.device.bursts_run not in timed:
+                timed.add(r.device.bursts_run)
+                r.clock.sleep(40)
+
+        r.device.monkey_output = slow
         self.assertEqual(len(r.run()["bursts"]), 2)
 
     def test_stop_request_finishes_the_burst_and_signals_stopped(self):
@@ -623,7 +702,7 @@ class ReplayTest(unittest.TestCase):
                      test_extra={"replay": replay})
         with mock.patch.object(events, "make_burst", side_effect=AssertionError("nothing is generated")):
             result = second.run()
-        self.assertEqual(second.device.scripts, first.device.scripts)
+        self.assertEqual(second.device.burst_scripts, first.device.burst_scripts)
         self.assertEqual(again_table["calls"], table["calls"])  # the recorded values, not drawn again
         self.assertEqual([s["values"] for s in result["stressors"]], [s["values"] for s in first.run_result["stressors"]])
         self.assertEqual(result["events"]["sent"], 300)
@@ -734,7 +813,8 @@ class NewHooksTest(unittest.TestCase):
         r.run()
         heredoc = [i for i, line in enumerate(r.device.log) if line.startswith(HEREDOC)][0]
         self.assertLessEqual(seen["started"], r.index(MONKEY))
-        self.assertGreater(seen["started"], heredoc)  # after the list is on the device, before Monkey runs it
+        self.assertLessEqual(seen["started"], heredoc)  # the watcher is up before the first step is put on the device
+        self.assertLessEqual(seen["started"], r.index(FRONT_TASK))  # and before the front is read for it
         self.assertEqual(len(boundary_commands(r.device)), 1)
         self.assertLess(boundary_commands(r.device)[0], seen["measured"])
         self.assertEqual(seen["measured"], seen["boundary"])  # `measured` is the last thing before `boundary`
@@ -857,7 +937,7 @@ class LeaveBlockedTest(unittest.TestCase):
         self.assertEqual((result["state"], len(result["bursts"])), ("passed", 2))
         back = r.index(BACK)
         self.assertGreater(back, marks[0])  # after the stressor
-        self.assertLess(back, r.indexes(MONKEY)[1])  # before the second Monkey
+        self.assertLess(back, r.device.burst_runs[1][0])  # before the second burst's first Monkey
         self.assertGreater(back, started[1][1])  # and after the hook `burst_started` of burst 2: the watcher is up first
         self.assertEqual(r.indexes(BACK), [back])
         self.assertTrue(any("blocked screen %s was in front before a burst: Back" % PIN_ACTIVITY in n
@@ -873,7 +953,7 @@ class LeaveBlockedTest(unittest.TestCase):
         result = r.run()
         self.assertEqual(result["state"], "aborted")
         self.assertEqual(result["reason"], "blocked screen %s in front before a burst, after Back and a reopen" % PIN_ACTIVITY)
-        self.assertEqual((r.device.runs, started, cuts), (1, [1, 2], [1]))  # burst 2 started, Monkey did not run for it
+        self.assertEqual((r.device.bursts_run, started, cuts), (1, [1, 2], [1]))  # burst 2 started, Monkey did not run for it
         self.assertEqual(r.events("strata-error"), [])
 
     def test_no_front_read_before_a_burst_without_blocked_screens(self):
@@ -925,7 +1005,7 @@ class FrontBeforeBurstTest(unittest.TestCase):
         self.assertEqual(result["state"], "aborted")
         after = r.device.log[marks[0]:]
         self.assertEqual([c for c in after if c in (FRONT, BACK) or c.startswith("am start")], [])
-        self.assertEqual(r.device.runs, 0)
+        self.assertEqual(r.device.bursts_run, 0)
 
     def test_the_front_is_read_after_burst_started(self):
         marks = []
@@ -940,7 +1020,7 @@ class FrontBeforeBurstTest(unittest.TestCase):
     def test_an_unreadable_front_before_a_burst_is_a_note_and_the_burst_runs(self):
         cases = (("timeout", DeviceTimeout("slow"), "The front activity before a burst could not be read (slow)."),
                  ("no activity", "nothing here", "The front activity before a burst could not be read (no activity in the answer)."))
-        for name, value, note in cases:
+        for name, value, note in cases:  # (the fake keeps the bad answer until the next read of the front: that burst's step is not sent)
             with self.subTest(name):
                 state = {"armed": False, "restore": False}
                 hooks = types.SimpleNamespace(burst_started=lambda test_id, n: state.update(armed=n == 1))
@@ -950,7 +1030,7 @@ class FrontBeforeBurstTest(unittest.TestCase):
                 self.assertEqual(result["state"], "passed")
                 self.assertEqual(result["notes"].count(note), 1)
                 self.assertEqual(r.indexes(BACK), [])
-                self.assertEqual(r.device.runs, len(result["bursts"]))
+                self.assertEqual(r.device.bursts_run, len(result["bursts"]) - (name == "no activity"))
 
     def test_a_listed_class_of_another_package_in_front_is_not_left(self):
         state = {"armed": False, "restore": False}
@@ -1047,9 +1127,9 @@ class CutBurstTest(unittest.TestCase):
         r = rig(self, events_planned=1000, hooks=self.hooks(lambda n: self.CUT))
         r.device.monkey_output = lambda run, script: "Events injected: 1\n// Monkey finished\n"
         result = r.run()
-        self.assertEqual(events.position(r.device.scripts[0], 1), 0)
+        self.assertEqual(events.position(r.device.burst_scripts[0], 1), 0)
         self.assertEqual((result["state"], result["reason"]), ("aborted", self.CUT + " 3 times before any input landed"))
-        self.assertEqual((len(result["bursts"]), r.device.runs, result["events"]["sent"]), (3, 3, 0))
+        self.assertEqual((len(result["bursts"]), r.device.bursts_run, result["events"]["sent"]), (3, 3, 0))
         self.assertEqual(r.events("strata-error"), [])
 
     def test_a_cut_burst_that_landed_input_resets_the_count(self):
@@ -1057,7 +1137,7 @@ class CutBurstTest(unittest.TestCase):
             return self.CUT if n <= 5 else None
 
         def output(run, script):
-            return "Events injected: 1\n// Monkey finished\n" if run in (1, 2, 4, 5) else None
+            return "Events injected: 1\n// Monkey finished\n" if r.device.bursts_run in (1, 2, 4, 5) else None
 
         r = rig(self, events_planned=1000, hooks=self.hooks(cut))
         r.device.monkey_output = output
@@ -1084,6 +1164,155 @@ class CutBurstTest(unittest.TestCase):
         result = r.run()
         self.assertEqual(result["state"], "error")
         self.assertTrue(any("burst_cut" in e["detail"] for e in r.events("strata-error")))
+
+
+def task(package, name, depth=2, number=312):
+    """What FRONT_TASK_COMMAND answers: the resumed activity and `depth` records of its task."""
+    record = f"ActivityRecord{{1a2b3c4 u0 {package}/{name} t{number}}}"
+    return (f"  topResumedActivity={record}\n" + "".join(f"    * Hist  #{i}: {record}\n" for i in range(depth))
+            + f"    ResumedActivity: {record}\n")
+
+
+MAIN_TASK = task(PACKAGE, MAIN)
+LAUNCHER_TASK = task("com.miui.home", "com.miui.home.launcher.Launcher", 1, 1)
+PIN_TASK = task(PACKAGE, PIN_ACTIVITY)
+HOME_TASK = task(PACKAGE, "com.etisalat.view.home.HomeActivity")
+STEP_RECIPE = {"burst": 45, "mix": {"tap": 100}}   # 45 taps: three steps of 20, 20 and 5
+BACKS_RECIPE = {"burst": 20, "mix": {"tap": 50, "back": 50}}
+
+
+class StepLoopTest(unittest.TestCase):
+    """T-005 step 1b: a burst goes out in steps, the front and the task depth are read before each, input stops when
+    it is not the app's own screen, and Back goes in only where it cannot leave the app."""
+
+    CUT = "blocked screen com.etisalat.view.pin.PinActivity opened"
+
+    def test_the_front_is_read_before_every_step(self):
+        r = rig(self, recipe=STEP_RECIPE, events_planned=45)
+        r.run()
+        log = r.device.log
+        self.assertEqual(r.device.runs, 3)
+        allowed = (f"rm -f {FILE}", LS)
+        for run in r.indexes(MONKEY):
+            read = max(i for i, line in enumerate(log[:run]) if line == FRONT_TASK)
+            between = [line for line in log[read + 1:run] if line not in allowed and not line.startswith(HEREDOC)]
+            self.assertEqual(between, [])  # nothing but the event list between the read and the run
+            self.assertTrue(any(line.startswith(HEREDOC) for line in log[read + 1:run]))
+        self.assertEqual([events.count_events(text) for text in r.device.scripts], [20, 20, 5])
+        self.assertEqual(log.count(FRONT_TASK), 3)
+
+    def test_a_back_with_one_screen_in_the_task_is_left_out(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r.device.depth = 1
+        result = r.run()
+        written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+        backs = events._script_lines(written).count(events.BACK_LINE)
+        self.assertGreater(backs, 0)
+        sent = [line for text in r.device.scripts for line in events._script_lines(text)]
+        self.assertNotIn(events.BACK_LINE, sent)
+        self.assertEqual(result["bursts"][0]["backSkipped"], backs)
+        events_only = lambda lines: [line for line in lines if events._kind(line) != "RunCmd"]  # a marker may go with a left-out Back
+        self.assertEqual(events_only(sent), [line for line in events_only(events._script_lines(written)) if line != events.BACK_LINE])
+        self.assertEqual(result["bursts"][0]["eventsFile"], "bursts/b001.mks")
+        self.assertEqual((result["state"], result["events"]["sent"]), ("passed", 20))  # a left-out Back still spends its place
+
+    def test_a_back_with_two_screens_in_the_task_is_sent(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r.device.depth = 2
+        result = r.run()
+        written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+        sent = [line for text in r.device.scripts for line in events._script_lines(text)]
+        self.assertEqual(sent, events._script_lines(written))
+        self.assertGreater(sent.count(events.BACK_LINE), 0)
+        self.assertNotIn("backSkipped", result["bursts"][0])
+
+    def test_another_app_in_front_stops_the_burst_before_the_next_step(self):
+        r = rig(self, recipe=STEP_RECIPE, events_planned=45)
+        r.device.task_answers = [MAIN_TASK, LAUNCHER_TASK]
+        r.device.on(OPEN, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+        r.device.monkey_output = lambda run, script: r.device.answers.update({FRONT: LAUNCHER}) if run == 1 else None
+        result = r.run()
+        first = result["bursts"][0]
+        self.assertEqual(r.device.groups.count(r.device.groups[0]), 1)  # Monkey ran once for the first burst
+        self.assertTrue(first["cut"].startswith("input left the app:"), first["cut"])
+        self.assertIn("com.miui.home/com.miui.home.launcher.Launcher", first["cut"])
+        self.assertEqual(r.events("burst")[0]["cut"], first["cut"])
+        self.assertTrue(first["reopened"])  # the boundary check reopens the screen
+        self.assertEqual(first["injected"], sum(events._cost(line) for line in events._script_lines(r.device.scripts[0])))
+
+    def test_a_blocked_screen_in_front_stops_the_burst(self):
+        profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"], "blocked_screens": [PIN_ACTIVITY]}
+        r = rig(self, recipe=STEP_RECIPE, events_planned=45, profile=profile)
+        r.device.task_answers = [MAIN_TASK, PIN_TASK]
+        r.device.on(BACK, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+        r.device.monkey_output = lambda run, script: r.device.answers.update({FRONT: PIN_FRONT}) if run == 1 else None
+        result = r.run()
+        self.assertEqual(r.device.groups.count(r.device.groups[0]), 1)
+        self.assertIn(PIN_ACTIVITY, result["bursts"][0]["cut"])
+        self.assertEqual(r.events("burst")[0]["cut"], result["bursts"][0]["cut"])
+        self.assertTrue(r.indexes(BACK))  # the boundary leaves the blocked screen
+
+    def test_in_a_stay_test_another_screen_of_the_app_stops_the_burst(self):
+        r = rig(self, recipe={**STEP_RECIPE, "stay": "stay"}, events_planned=45)
+        r.device.task_answers = [MAIN_TASK, HOME_TASK]
+        r.device.on(OPEN, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+        r.device.monkey_output = lambda run, script: r.device.answers.update({FRONT: HOME}) if run == 1 else None
+        result = r.run()
+        self.assertEqual(r.device.groups.count(r.device.groups[0]), 1)
+        self.assertIn("com.etisalat.view.home.HomeActivity", result["bursts"][0]["cut"])
+        self.assertTrue(result["bursts"][0]["reopened"])
+
+    def test_an_unreadable_front_sends_no_step(self):
+        r = rig(self, recipe=STEP_RECIPE, events_planned=45)
+        r.device.task_answers = [MAIN_TASK, DeviceTimeout("slow")]
+        result = r.run()
+        self.assertEqual(r.device.groups.count(r.device.groups[0]), 1)  # no Monkey run for the step with no front
+        self.assertTrue(any("front activity before a step could not be read (slow)" in n for n in result["notes"]))
+        self.assertEqual(result["state"], "passed")  # one failure never stops the plan
+        self.assertEqual(len(boundary_commands(r.device)), len(result["bursts"]))  # the boundary check ran
+
+    def test_an_unreadable_answer_in_the_first_step_is_a_cut_not_a_loop(self):
+        r = rig(self, recipe=STEP_RECIPE, events_planned=45)
+        r.device.answers[FRONT_TASK] = "nothing here"
+        result = r.run()
+        self.assertEqual(r.device.runs, 0)
+        self.assertEqual(result["state"], "aborted")  # three bursts with no input end the test, not an endless loop
+        self.assertEqual(len(result["bursts"]), 3)
+
+    def test_a_watcher_cut_between_steps_stops_the_burst(self):
+        calls = []
+        state = {"cut": None}
+        hooks = types.SimpleNamespace(
+            burst_cut_seen=lambda test_id: calls.append("seen") or state["cut"],
+            burst_cut=lambda test_id, n: calls.append(("burst_cut", n)) or (self.CUT if n == 1 else None),
+            boundary=lambda test_id, n: [])
+        r = rig(self, recipe=STEP_RECIPE, events_planned=45, hooks=hooks)
+        r.device.monkey_output = lambda run, script: state.update(cut=self.CUT if run == 1 else None)
+        result = r.run()
+        self.assertEqual(r.device.groups.count(r.device.groups[0]), 1)  # step 2 was not sent
+        self.assertEqual(result["bursts"][0]["cut"], self.CUT)
+        self.assertEqual(calls.count(("burst_cut", 1)), 1)  # `burst_cut` asked once for burst 1
+
+    def test_a_crash_in_a_step_ends_the_burst_with_stopped_by(self):
+        r = rig(self, recipe=STEP_RECIPE, events_planned=45)
+        r.device.monkey_output = lambda run, script: CRASH if run == 2 else None
+        result = r.run()
+        first = result["bursts"][0]
+        self.assertEqual(r.device.groups.count(r.device.groups[0]), 2)  # step 3 was not sent
+        self.assertEqual(first["stoppedBy"]["kind"], "crash")
+        first_step, second_step = r.device.scripts[:2]
+        cost = sum(events._cost(line) for line in events._script_lines(first_step))
+        self.assertEqual(first["injected"], cost + 7)
+        self.assertEqual(result["events"]["sent"] >= events.count_events(first_step) + events.position(second_step, 7), True)
+        self.assertEqual(r.events("burst")[0]["injected"], first["injected"])
+
+    def test_three_bursts_that_left_before_any_input_abort_the_test(self):
+        r = rig(self, recipe=STEP_RECIPE, events_planned=1000)
+        r.device.answers[FRONT_TASK] = LAUNCHER_TASK
+        result = r.run()
+        self.assertEqual((result["state"], len(result["bursts"]), r.device.runs), ("aborted", 3, 0))
+        self.assertIn("3 times before any input landed", result["reason"])
+        self.assertTrue(result["reason"].startswith("input left the app:"))
 
 
 class RealHooksTest(unittest.TestCase):

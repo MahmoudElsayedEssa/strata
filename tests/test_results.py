@@ -164,6 +164,12 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(set(refused) - {"acknowledged"}, set(data) - {"acknowledged"})
         json.dumps(data)  # plain data only
 
+    def test_the_schema_lists_the_step_loop_keys(self):
+        """T-005 step 1b: `backSkipped` and the texts of `cut` are written down."""
+        text = (Path(__file__).resolve().parent.parent / "docs" / "schema.md").read_text(encoding="utf-8")
+        for word in ("backSkipped", "input left the app:", "front not readable"):
+            self.assertIn(word, text)
+
     def test_status_exit_code_and_restored_come_from_the_engine_summary(self):
         """FR-R8, FR-R9"""
         problem = {"key": "font_scale", "expected": "1.0", "actual": "1.3", "test": "t2"}
