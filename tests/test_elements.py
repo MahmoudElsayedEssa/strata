@@ -173,6 +173,39 @@ class CoverTest(unittest.TestCase):
         elements.targets(found, AREA)
 
 
+class LandsOnSkipTest(unittest.TestCase):
+    """T-005 step 2c: the point of a recorded tap against the same rules `targets` holds to."""
+
+    def setUp(self):
+        self.items = elements.parse(_load("ui-dump-pay.xml"))
+
+    def test_taps_on_skip_elements_are_found(self):
+        for x, y in ((500, 250), (500, 400), (500, 540), (500, 680), (500, 960), (500, 1100), (500, 1240), (500, 1380), (100, 1380)):
+            with self.subTest((x, y)):
+                self.assertTrue(elements.lands_on_skip(self.items, x, y))
+
+    def test_taps_elsewhere_are_not(self):
+        for x, y in ((500, 820), (500, 2390), (500, 1700), (5, 5)):  # Details, Offside, empty space, outside every control
+            with self.subTest((x, y)):
+                self.assertFalse(elements.lands_on_skip(self.items, x, y))
+
+    def test_the_screens_own_blocked_texts_and_ids_count(self):
+        self.assertFalse(elements.lands_on_skip(self.items, 500, 820))
+        self.assertTrue(elements.lands_on_skip(self.items, 500, 820, ["details"]))
+        self.assertTrue(elements.lands_on_skip(self.items, 500, 820, (), ["btn_details"]))
+
+    def test_a_tap_on_a_label_that_is_not_clickable_is_found(self):
+        xml = ("<hierarchy><node text='' resource-id='' clickable='false' bounds='[0,0][1080,2400]'>"
+               "<node text='Pay' resource-id='' clickable='false' bounds='[100,100][500,200]'/></node></hierarchy>")
+        items = elements.parse(xml)
+        self.assertTrue(elements.lands_on_skip(items, 300, 150))
+        self.assertFalse(elements.lands_on_skip(items, 800, 150))
+
+    def test_a_dump_with_nothing_to_skip_hits_nothing(self):
+        self.assertFalse(elements.lands_on_skip(elements.parse(_load("ui-dump-card-list.xml")), 540, 360))
+        self.assertFalse(elements.lands_on_skip([], 1, 1))
+
+
 class EmptyBoundsTest(unittest.TestCase):
     def test_an_element_without_size_is_not_a_target(self):
         xml = ('<hierarchy><node text="Gone" clickable="true" bounds="[500,500][500,500]"/>'

@@ -38,6 +38,18 @@ def _seconds(value):
     return value
 
 
+def _tap_point(line):
+    """`(x, y)` of a recorded Tap or PressAndHold line, else None."""
+    if events._kind(line) in ("Tap", "PressAndHold"):
+        x, y = line[line.index("(") + 1:line.index(")")].split(",")[:2]
+        return int(x), int(y)
+    return None
+
+
+def _tap_lines(step):
+    return [line for line in events._script_lines(step) if _tap_point(line)]
+
+
 def run_test(session, test):
     """Run one test and return its result (the Shared names shape). `KeyboardInterrupt` is the engine's to handle."""
     return _Test(session, test).run()
@@ -76,6 +88,9 @@ class _Test:
         self.undo = None            # (stressor table entry, its result record) of the last stressor that has an undo
         self.notes = []
         self.aimed = None           # the burst being made step by step (`"aim": "elements"`), else None
+        self.replay_aims = bool(self.replay) and recipes.aim(self.recipe) == "elements"  # a replay of an aimed test reads the tree too
+        self.dump_cut = None        # the cut text when the front moved to another app or a screen not tapped while a tree was read
+        self.depth_after = None     # the task depth read after the dump of this step, else None (G8: the newer read counts)
 
     # -- the test -------------------------------------------------------------------------------
 
@@ -195,9 +210,9 @@ class _Test:
         relative = f"bursts/b{n:03d}.mks"
         burst = {"n": n, "seed": seed, "events": count, "eventsFile": relative, "injected": 0, "stoppedBy": None,
                  "rssMb": None, "stressor": None, "findings": [], "recovery": False, "reopened": False,
-                 "back": False, "escaped": []}
+                 "back": False, "escaped": [], "steps": []}
         self.result["bursts"].append(burst)
-        if self.aimed is not None:
+        if self.aimed is not None or self.replay_aims:
             burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0}
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1); an aimed burst grows step by step
         answer = self._hook("burst_started", self.id, n)
@@ -262,6 +277,7 @@ class _Test:
             cut = self._why_not(front)
             if cut:
                 break
+            self.dump_cut = self.depth_after = None
             if self.open_depth is None:
                 self.open_depth = front[2]  # the read that passed `_why_not` is the record; no extra device call
             left = 0
@@ -269,14 +285,21 @@ class _Test:
                 step, left, cut = self._aim(aimed, plan, front, burst)
                 if cut:  # nothing of this step is sent or written
                     break
+            elif self.replay_aims and _tap_lines(step):  # a recorded tap is looked at against a fresh tree; the file stays as it is
+                step, left, cut = self._aim_replay(step, front, burst)
+                if cut:
+                    break
+            depth = front[2] if self.depth_after is None else self.depth_after  # the newer read, when the dump moved the front
             sent, skipped = step, left
-            if events.ends_with_back(step) and not self._back_allowed(front[2]):  # Back could leave the app; the file on disk is unchanged
+            if events.ends_with_back(step) and not self._back_allowed(depth):  # Back could leave the app; the file on disk is unchanged
                 sent, skipped = events.drop_last_back(step), skipped + 1
                 burst["backSkipped"] = burst.get("backSkipped", 0) + 1
             if carry:
                 sent = events.HEADER + "".join(f"{line}\n" for line in carry + events._script_lines(sent))
                 carry = []
             count = events.count_events(sent)
+            if count:
+                burst["steps"].append(count)  # what each Monkey run was given; a replay is compared with it (D6)
             if count == 0:
                 carry = events._script_lines(sent)
                 reached += skipped  # a left-out Back still spends its place, so the budget moves on
@@ -317,12 +340,8 @@ class _Test:
         """The next aimed step `(text, taps left out, cut)`: one UI dump when the step holds a tap, then the step is
         appended to the burst file (on disk before it is sent, FR-I1). A cut (the observer, or a front that moved
         while the dump was read) gives no step: nothing is built, counted or written."""
-        self.dump_cut = None
         targets = self._targets(front, burst["aim"]) if events.holds_tap(plan) else None
-        cut = self.dump_cut
-        if not cut:
-            seen = self._hook("burst_cut_seen", self.id)  # the observer may have stopped Monkey while the dump was read
-            cut = seen if isinstance(seen, str) and seen else None
+        cut = self._cut_after_dump()
         if cut:
             return None, 0, cut
         step, left = aimed.build(plan, targets)
@@ -330,9 +349,39 @@ class _Test:
         (self.folder / burst["eventsFile"]).write_bytes(aimed.text.encode("utf-8"))
         return step, left, None
 
-    def _targets(self, front, counts):
-        """The elements a tap may go to on the screen in front, from one journaled dump; `[]` (a note, once) when the
-        screen is not captured (FR-S12) or the tree cannot be read: taps are then left out, never aimed at random points (G5)."""
+    def _cut_after_dump(self):
+        """The cut text after a look at the screen, or None: the front moved to another app or a screen that is not
+        tapped, or the observer stopped Monkey while the tree was read."""
+        if self.dump_cut:
+            return self.dump_cut
+        seen = self._hook("burst_cut_seen", self.id)
+        return seen if isinstance(seen, str) and seen else None
+
+    def _aim_replay(self, step, front, burst):
+        """`(step, taps left out, cut)` for a recorded step that holds taps: one fresh tree, then each recorded Tap or
+        PressAndHold that lands on the skip list (or that cannot be checked: no tree) is left out of what is sent (G6, D5).
+        The recorded file is not touched. A cut gives nothing to send."""
+        counts = burst["aim"]
+        items = self._tree(front, counts)
+        cut = self._cut_after_dump()
+        if cut:
+            return step, 0, cut
+        blocked = self.entry.get("blocked") or {}
+        texts, ids = blocked.get("texts") or (), blocked.get("ids") or ()
+        kept, left = [], 0
+        for line in events._script_lines(step):
+            point = _tap_point(line)
+            if point and (not items or elements.lands_on_skip(items, point[0], point[1], texts, ids)):
+                left += 1
+                continue
+            kept.append(line)
+        counts["leftOut"] += left
+        return events.HEADER + "".join(f"{line}\n" for line in kept), left, None
+
+    def _tree(self, front, counts):
+        """The elements of one journaled dump of the screen in front, or `[]` (a note, once) when the screen is not
+        captured (FR-S12), the tree cannot be read or the screen moved while it was read: taps are then left out, never
+        aimed at random points (G5)."""
         activity = front[1]
         if self.entry.get("noCapture") or not self.session.policy.may_take(activity, self.entry.get("id")):
             return self._aim_note(f"Taps on {activity} were left out: its screen is not captured, so no UI tree was read to aim them.")
@@ -352,6 +401,14 @@ class _Test:
         if not items:
             counts["failed"] += 1
             return self._aim_note(f"The UI tree could not be read before a step ({problem}); its taps were left out.")
+        return items
+
+    def _targets(self, front, counts):
+        """The elements a tap may go to on the screen in front, from one journaled dump; `[]` when there is no tree."""
+        items = self._tree(front, counts)
+        if not items:
+            return []
+        activity = front[1]
         blocked = self.entry.get("blocked") or {}
         found = elements.targets(items, self.area, blocked.get("texts") or (), blocked.get("ids") or ())
         counts["targets"] += len(found)
@@ -368,12 +425,13 @@ class _Test:
             now = screens.front_task(self.device)  # the same read as the check before a step
         except DeviceTimeout:
             now = None
+        self.depth_after = now[2] if now and now[0] else 0  # an unreadable depth sends no Back (fail closed)
         if not now or not now[0]:
             return "The front could not be read after a UI tree was read; the taps of that step were left out."
         cut = self._why_not(now)
         if cut:
             self.dump_cut = cut
-            return "The screen changed while a UI tree was read to another app or a screen that is not tapped; the burst was cut."
+            return "While a UI tree was read, another app or a screen that is not tapped came to the front; the burst was cut."
         if now[:2] != front[:2]:
             return "The screen changed while a UI tree was read; the taps of that step were left out."
         if not self.session.policy.may_take(now[1], self.entry.get("id")):  # defence in depth: the same screen cannot start to be withheld

@@ -100,13 +100,9 @@ def _inside(item: Element, x: int, y: int) -> bool:
     return right > left and bottom > top and left <= x <= right and top <= y <= bottom
 
 
-def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
-            blocked_ids: Iterable[str] = ()) -> List[Element]:
-    """Clickable elements with the centre inside the area, left out when
-    - the element, any child or any parent shows a skip text or a blocked id,
-    - its centre lies inside any element (clickable or not) that shows one (a Buy bar over a row),
-    - no node in its own subtree shows text and a non-clickable sibling (or the sibling's children) does (an icon by a Pay label).
-    Matching too much is the safe side. Sorted top to bottom, then left to right, then document order."""
+def _marks(items: List[Element], blocked_texts: Iterable[str], blocked_ids: Iterable[str]):
+    """`(marked, covers)`: the nodes that show a skip text or a blocked id, and those plus every clickable ancestor of one
+    (a Buy bar takes the tap anywhere in it)."""
     words = _SKIP + tuple(fold(text) for text in blocked_texts if text)
     ids = {_short_id(text) for text in blocked_ids if text}
 
@@ -116,13 +112,38 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
             other.resource_id and _short_id(other.resource_id) in ids)
 
     marked = {other.index for other in items if shows(other)}
-    covers = set(marked)  # a marked node and every clickable ancestor of one: a Buy bar takes the tap anywhere in it
+    covers = set(marked)
     for index in marked:
         parent = items[index].parent
         while parent is not None:
             if items[parent].clickable:
                 covers.add(parent)
             parent = items[parent].parent
+    return marked, covers
+
+
+def _withheld(items: List[Element], item: Element, x: int, y: int, marked, covers) -> bool:
+    """True when a tap at (x, y) on the clickable `item` must not be sent: see `targets` for the three rules."""
+    if any(other.index in marked for other in _family(items, item)):
+        return True
+    if any(_inside(items[index], x, y) for index in covers):
+        return True
+    unlabelled = not any(part.text.strip() or part.desc.strip() for part in _subtree(items, item))
+    if unlabelled and item.parent is not None:
+        siblings = [items[i] for i in items[item.parent].children if i != item.index and not items[i].clickable]
+        if any(part.index in marked for sibling in siblings for part in _subtree(items, sibling)):
+            return True
+    return False
+
+
+def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
+            blocked_ids: Iterable[str] = ()) -> List[Element]:
+    """Clickable elements with the centre inside the area, left out when
+    - the element, any child or any parent shows a skip text or a blocked id,
+    - its centre lies inside any element (clickable or not) that shows one (a Buy bar over a row),
+    - no node in its own subtree shows text and a non-clickable sibling (or the sibling's children) does (an icon by a Pay label).
+    Matching too much is the safe side. Sorted top to bottom, then left to right, then document order."""
+    marked, covers = _marks(items, blocked_texts, blocked_ids)
     found = []
     for item in items:
         if not item.clickable:
@@ -132,18 +153,23 @@ def targets(items: List[Element], area, blocked_texts: Iterable[str] = (),
             continue
         if item.bounds[2] <= item.bounds[0] or item.bounds[3] <= item.bounds[1]:
             continue
-        if any(other.index in marked for other in _family(items, item)):
+        if _withheld(items, item, x, y, marked, covers):
             continue
-        if any(_inside(items[index], x, y) for index in covers):
-            continue
-        unlabelled = not any(part.text.strip() or part.desc.strip() for part in _subtree(items, item))
-        if unlabelled and item.parent is not None:
-            siblings = [items[i] for i in items[item.parent].children
-                        if i != item.index and not items[i].clickable]
-            if any(part.index in marked for sibling in siblings for part in _subtree(items, sibling)):
-                continue
         found.append(item)
     return sorted(found, key=lambda item: (item.bounds[1], item.bounds[0], item.index))
+
+
+def lands_on_skip(items: List[Element], x: int, y: int, blocked_texts: Iterable[str] = (),
+                  blocked_ids: Iterable[str] = ()) -> bool:
+    """True when a tap at (x, y) lands on something `targets` would not offer: a point inside an element that shows a
+    skip text or blocked id (or a clickable ancestor of one), or inside a clickable element whose family does.
+    Only the family of an element holding the point is looked at, so a big container does not withhold every tap."""
+    marked, covers = _marks(items, blocked_texts, blocked_ids)
+    if not marked:
+        return False
+    if any(_inside(items[index], x, y) for index in covers):
+        return True
+    return any(item.clickable and _inside(item, x, y) and _withheld(items, item, x, y, marked, covers) for item in items)
 
 
 def clickable_in_area(items: List[Element], area) -> int:

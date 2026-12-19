@@ -755,5 +755,146 @@ class ReplayStepsTest(unittest.TestCase):
         self.assertEqual(result["state"], "passed")
 
 
+REPLAY_AIMED = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "doubleTap": 10, "longPress": 10, "scroll": 30}, "stay": "roam"}
+
+
+class AimedReplayTest(unittest.TestCase):
+    """T-005 step 2c (G6, D5, D6): a replay of an aimed test reads a fresh UI tree before a step that holds a tap and
+    leaves out a recorded tap that lands on the skip list; the recorded file is never changed."""
+
+    def replay(self, body, xml="ui-dump-pay.xml", recipe=None, **extra):
+        from tests import test_bursts as tb
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        (folder / "bursts").mkdir()
+        self.text = HEADER + body
+        self.saved = folder / "bursts" / "b001.mks"
+        self.saved.write_bytes(self.text.encode("utf-8"))
+        replay_test = {"folder": str(folder), "bursts": [{"n": 1, "seed": None, "eventsFile": "bursts/b001.mks"}], "stressors": []}
+        r = tb.rig(self, events_planned=40, recipe=recipe if recipe is not None else REPLAY_AIMED,
+                   test_extra={"replay": replay_test, **extra})
+        if xml is not None:
+            r.device.answers[tb.CAT_DUMP] = tb.read(xml)
+        return r
+
+    def sent(self, r):
+        return [line for text in r.device.scripts for line in events._script_lines(text)]
+
+    def differences(self, result, recorded=None):
+        recorded = recorded if recorded is not None else {"n": 1}
+        found = replay.Replay(Path("."), {"tests": [{"id": "t1", "bursts": [recorded]}]}, "t1", None, {}, Path("."))
+        return replay.run_differences(found, {"tests": [result]})
+
+    def test_a_recorded_tap_on_a_skip_element_is_left_out(self):
+        from tests import test_bursts as tb
+        r = self.replay("Tap(500,250)\nTap(500,800)\nPressAndHold(500,1380,1000)\nTap(500,1380)\nTap(500,1380)\n")
+        result = r.run()
+        self.assertEqual(self.sent(r), ["Tap(500,800)"])  # Pay now, the row with a Pay label (hold and double tap) are left out
+        self.assertEqual(result["bursts"][0]["aim"]["leftOut"], 4)
+        self.assertEqual(result["bursts"][0]["aim"]["dumps"], 1)
+        self.assertEqual(self.saved.read_bytes(), self.text.encode("utf-8"))  # the recorded file is unchanged
+        self.assertEqual((r.folder / "bursts" / "b001.mks").read_bytes(), self.text.encode("utf-8"))
+        self.assertEqual(result["state"], "passed")
+        differs = self.differences(result)
+        self.assertEqual(len(differs), 1, differs)
+        self.assertIn("4 recorded taps were left out", differs[0])
+        self.assertIn("skip list", differs[0])
+        # the order of one step: front, dump, front again, then the step is sent
+        log = r.device.log
+        run = log.index(tb.MONKEY)
+        dump = log.index(tb.DUMP)
+        self.assertLess(log.index(tb.FRONT_TASK), dump)
+        self.assertIn(tb.FRONT_TASK, log[dump:run])
+
+    def test_the_class_is_best_effort_and_differs_names_it(self):
+        r = self.replay("Tap(500,250)\nTap(500,800)\n")
+        differs = self.differences(r.run())
+        recorded = {"start": {"screen": {"id": "Main"}}, "stressors": [], "bursts": []}
+        cls, listed = replay.classify(recorded, recorded, differs)
+        self.assertEqual(cls, "best-effort")
+        self.assertEqual(listed[:len(differs)], differs)
+        self.assertEqual(replay.classify(recorded, recorded, []), replay.classify(recorded, recorded))
+
+    def test_a_replay_with_no_skip_hit_stays_same_input(self):
+        r = self.replay("Tap(500,800)\nTap(500,1700)\nDispatchPress(KEYCODE_BACK)\n")
+        result = r.run()
+        self.assertEqual(self.sent(r), ["Tap(500,800)", "Tap(500,1700)", "DispatchPress(KEYCODE_BACK)"])
+        self.assertEqual(result["bursts"][0]["aim"]["leftOut"], 0)
+        self.assertEqual(self.differences(result, {"n": 1, "steps": [3]}), [])
+
+    def test_a_random_recipe_replay_reads_no_dump(self):
+        from tests import test_bursts as tb
+        r = self.replay("Tap(500,250)\nTap(500,800)\n", recipe={"name": "mix", "burst": 40, "mix": {"tap": 50, "scroll": 50}})
+        result = r.run()
+        self.assertEqual(self.sent(r), ["Tap(500,250)", "Tap(500,800)"])
+        self.assertNotIn(tb.DUMP, r.device.log)
+        self.assertNotIn("aim", result["bursts"][0])
+
+    def test_a_screen_not_captured_leaves_the_taps_out_with_no_dump(self):
+        from tests import test_bursts as tb
+        r = self.replay("Tap(500,800)\n", screen=tb.main_entry(noCapture=True))
+        result = r.run()
+        self.assertEqual(self.sent(r), [])
+        self.assertNotIn(tb.DUMP, r.device.log)
+        self.assertEqual(result["bursts"][0]["aim"]["leftOut"], 1)
+
+    def test_a_tree_that_cannot_be_read_leaves_the_taps_out(self):
+        r = self.replay("Tap(500,800)\nDrag(500,1500,500,900,20)\n", xml=None)
+        result = r.run()
+        self.assertEqual(self.sent(r), ["Drag(500,1500,500,900,20)"])  # only what is not a tap
+        self.assertEqual(result["bursts"][0]["aim"]["failed"], 1)
+        self.assertEqual(result["bursts"][0]["aim"]["leftOut"], 1)
+        self.assertEqual(result["state"], "passed")
+
+    def test_the_front_is_read_again_after_the_dump_and_another_app_cuts_the_burst(self):
+        from tests import test_bursts as tb
+        r = self.replay("Tap(500,800)\n")
+        home = r.device.answers[tb.FRONT]
+        other = tb.activity("com.other.app", "com.other.app.Main")
+        r.device.on(tb.CAT_DUMP, lambda: r.device.answers.update({tb.FRONT: other if r.device.answers[tb.FRONT] == home else home}))
+        result = r.run()
+        self.assertEqual(result["bursts"][0]["cut"], "input left the app: com.other.app/com.other.app.Main came to the front")
+        self.assertEqual(r.device.scripts, [])
+        self.assertEqual(len(self.differences(result)), 1)  # a cut where the recording had none
+
+    def test_a_step_with_no_tap_reads_no_dump(self):
+        from tests import test_bursts as tb
+        r = self.replay("Drag(500,1500,500,900,20)\nDispatchPress(KEYCODE_BACK)\n")
+        r.run()
+        self.assertNotIn(tb.DUMP, r.device.log)
+
+    def test_the_steps_sent_are_recorded_in_the_result(self):
+        r = self.replay("Tap(500,800)\nDispatchPress(KEYCODE_BACK)\nTap(500,800)\nTap(500,1700)\n")
+        result = r.run()
+        self.assertEqual(result["bursts"][0]["steps"], [2, 2])
+
+    def test_a_back_left_out_or_a_cut_that_the_recording_did_not_have_is_best_effort(self):
+        base = {"n": 1, "steps": [2]}
+        sent = {"n": 1, "steps": [2]}
+        self.assertEqual(self.differences({"id": "t1", "bursts": [sent]}, base), [])
+        for label, now, then, word in (
+                ("back", {**sent, "backSkipped": 1}, base, "Back"),
+                ("fewer back", sent, {**base, "backSkipped": 2}, "Back"),
+                ("cut", {**sent, "cut": "input left the app: x/y came to the front"}, base, "cut"),
+                ("steps", {"n": 1, "steps": [1, 1]}, base, "steps")):
+            with self.subTest(label):
+                found = self.differences({"id": "t1", "bursts": [now]}, then)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(word, found[0])
+                self.assertIn("burst 1", found[0])
+        same = {**base, "backSkipped": 1, "cut": "x"}
+        self.assertEqual(self.differences({"id": "t1", "bursts": [dict(same)]}, same), [])
+
+    def test_a_recording_without_steps_is_not_compared_on_steps(self):
+        self.assertEqual(self.differences({"id": "t1", "bursts": [{"n": 1, "steps": [3]}]}, {"n": 1}), [])
+
+    def test_hand_edited_results_do_not_raise(self):
+        for recorded in ({"tests": None}, {"tests": [{"id": "t1", "bursts": "x"}]}, {}, {"tests": [None]}):
+            found = replay.Replay(Path("."), recorded, "t1", None, {}, Path("."))
+            self.assertEqual(replay.run_differences(found, {"tests": [{"id": "t1", "bursts": [{"n": 1, "cut": "x"}]}]}), [])
+            self.assertEqual(replay.run_differences(found, None), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -260,7 +260,7 @@ def _after_replay(options, env, outcome, found, printed=None):
         returned = replays.came_back(found, new_results)
         try:
             cls, differs = replays.classify(found.manifest, manifest.read_manifest(
-                outcome.folder / runfolder.TESTS / "t1" / replays.MANIFEST))
+                outcome.folder / runfolder.TESTS / "t1" / replays.MANIFEST), replays.run_differences(found, new_results))
         except Refused:
             if printed is None:
                 raise

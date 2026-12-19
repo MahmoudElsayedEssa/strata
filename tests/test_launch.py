@@ -409,7 +409,7 @@ class ReplayCase(LaunchCase):
     def new_runs(self):
         return [path for path in self.run_folders() if path != self.original]
 
-    def replay_test(self, came_back=True, logged_in=True, seen=None, ran=True):
+    def replay_test(self, came_back=True, logged_in=True, seen=None, ran=True, burst_extra=None):
         """A `run_test` that writes the manifest like the real one and, when asked, finds the recorded crash again."""
         def run_test(session, test):
             if seen is not None:
@@ -428,7 +428,7 @@ class ReplayCase(LaunchCase):
                 state = "found"
             result = engine.blank_result(test, state, None)
             if ran:
-                result["bursts"] = [{"n": 1, "seed": test["seed"], "events": 1}]
+                result["bursts"] = [{"n": 1, "seed": test["seed"], "events": 1, **(burst_extra or {})}]
                 result["events"]["sent"] = 1
             else:
                 state = result["state"] = "aborted"
@@ -505,6 +505,14 @@ class ReplayTest(ReplayCase):
         self.assertEqual(sorted(last), ["cameBack", "class", "target", "type"])
         self.assertEqual((last["type"], last["target"], last["cameBack"]), ("replay-recorded", "F-0001", False))
         self.assertEqual(last["class"], self.original_finding()["replay"]["class"])
+
+    def test_a_replay_that_left_out_recorded_taps_is_recorded_best_effort(self):
+        """T-005 step 2c: what the run's own bursts say (taps left out) reaches the class recorded in the finding."""
+        extra = {"aim": {"dumps": 1, "failed": 0, "leftOut": 2}}
+        launch.replay(self.replay_options(), self.env(run_test=self.replay_test(False, burst_extra=extra)))
+        shown = self.original_finding()["replay"]
+        self.assertEqual(shown["class"], "best-effort")
+        self.assertTrue(any("2 recorded taps were left out" in line for line in shown["differs"]), shown["differs"])
 
     def test_a_replay_whose_run_was_refused_records_nothing(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]  # a production backend: never tapped

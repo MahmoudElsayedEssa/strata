@@ -1689,6 +1689,23 @@ class AimedBurstTest(unittest.TestCase):
                 self.assertGreater(burst["aim"]["failed"], 0)
                 written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
                 self.assertEqual(events.split_steps(written), r.device.scripts)  # nothing unsent on disk
+                self.assertIn("While a UI tree was read, another app or a screen that is not tapped came to the front; the burst was cut.",
+                              result["notes"])
+
+    def test_a_cut_after_a_dump_does_not_cut_the_next_burst(self):
+        r = self.rig(events_planned=80)
+        home = r.device.answers[FRONT]
+        reads = []
+
+        def once():  # the second read of the front (after the first tree) shows another app; every later one the app again
+            reads.append(1)
+            r.device.answers[FRONT] = activity("com.other.app", "com.other.app.Main") if len(reads) == 2 else home
+
+        r.device.on(FRONT_TASK, once)
+        result = r.run()
+        self.assertIn("cut", result["bursts"][0])
+        self.assertNotIn("cut", result["bursts"][1])
+        self.assertTrue(self.taps(r))
 
     def test_a_front_that_cannot_be_read_after_the_dump_leaves_the_taps_out(self):
         r = self.rig()
@@ -1717,6 +1734,30 @@ class AimedBurstTest(unittest.TestCase):
         self.assertEqual(result["bursts"][0]["aim"]["leftOut"], 0)
         written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
         self.assertEqual(events.split_steps(written), r.device.scripts)  # the cut step is not on disk
+
+    def test_a_back_after_a_dump_that_moved_the_front_uses_the_newer_depth(self):
+        """B1: the depth read after the dump is the one that counts; the screen under the tested one is gone."""
+        back = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "back": 50}, "stay": "roam"}
+        r = self.rig(recipe=back)
+        r.device.on(CAT_DUMP, lambda: setattr(r.device, "depth", 1))  # the task has one screen left once the tree is read
+        result = r.run()
+        burst = result["bursts"][0]
+        self.assertGreater(burst["backSkipped"], 0)
+        self.assertFalse([line for text in r.device.scripts for line in events._script_lines(text) if "KEYCODE_BACK" in line])
+
+    def test_a_back_goes_when_the_depth_after_the_dump_still_allows_it(self):
+        back = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "back": 50}, "stay": "roam"}
+        r = self.rig(recipe=back)
+        result = r.run()
+        self.assertNotIn("backSkipped", result["bursts"][0])
+        self.assertTrue([line for text in r.device.scripts for line in events._script_lines(text) if "KEYCODE_BACK" in line])
+
+    def test_a_front_unreadable_after_the_dump_sends_no_back(self):
+        back = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "back": 50}, "stay": "roam"}
+        r = self.rig(recipe=back)
+        r.device.on(CAT_DUMP, lambda: r.device.task_answers.append(DeviceTimeout("front")))
+        result = r.run()
+        self.assertGreater(result["bursts"][0]["backSkipped"], 0)
 
     def test_the_burst_file_holds_the_whole_burst_and_splits_into_the_steps_sent(self):
         r = self.rig()

@@ -319,16 +319,51 @@ def current_manifest(app, facts, environment, backend, start):
     return manifests.Manifest("", made.app, made.backend, made.device, start, None, None).to_dict()
 
 
-def classify(recorded, current):
+def _tests_bursts(results, test_id):
+    """`{n: burst}` of one test in a results file, `{}` when the shape is not as Strata writes it."""
+    listed = results.get("tests") if isinstance(results, dict) else None
+    test = next((t for t in listed if isinstance(t, dict) and t.get("id") == test_id), None) if isinstance(listed, list) else None
+    shown = test.get("bursts") if isinstance(test, dict) else None
+    return {b["n"]: b for b in shown if isinstance(b, dict) and isinstance(b.get("n"), int)} if isinstance(shown, list) else {}
+
+
+def run_differences(found, new_results):
+    """The sentences for what the replay sent that the recording did not (D6, G6): a recorded tap left out on the skip
+    list, a Back left out or a burst cut that differs, steps cut another way. Compared burst by burst, with the
+    recorded test's bursts in the original `results.json` and the replay's own (`t1`). A recorded burst or key that is
+    missing is not compared; `[]` when nothing differs."""
+    before, now = _tests_bursts(found.results, found.test_id), _tests_bursts(new_results, "t1")
+    out = []
+    for n in sorted(now):
+        burst, then = now[n], before.get(n)
+        aim = burst.get("aim")
+        left = aim.get("leftOut") if isinstance(aim, dict) else 0
+        if isinstance(left, int) and not isinstance(left, bool) and left > 0:
+            out.append("burst %d: %d recorded tap%s %s left out (they land on the skip list, or the UI tree could not be "
+                       "read to check them)" % (n, left, "" if left == 1 else "s", "was" if left == 1 else "were"))
+        if then is None:
+            continue
+        skipped, recorded_skips = burst.get("backSkipped", 0), then.get("backSkipped", 0)
+        if skipped != recorded_skips:
+            out.append("burst %d: Back left out %s time(s), %s when recorded" % (n, skipped, recorded_skips))
+        if burst.get("cut") != then.get("cut"):
+            out.append("burst %d: cut %s, %s when recorded" % (
+                n, "(%s)" % burst["cut"] if burst.get("cut") else "never", "(%s)" % then["cut"] if then.get("cut") else "never"))
+        if isinstance(burst.get("steps"), list) and isinstance(then.get("steps"), list) and burst["steps"] != then["steps"]:
+            out.append("burst %d: sent in steps of %s events, %s when recorded" % (n, burst["steps"], then["steps"]))
+    return out
+
+
+def classify(recorded, current, run_changed=()):
     """`(class, differs)` of a replay. The lists are sent unchanged; a stressor that failed when recorded is sent
-    again, which is a change the class says (`best-effort`)."""
+    again, which is a change the class says (`best-effort`); so is anything in `run_changed` (`run_differences`)."""
     start = recorded.get("start") if isinstance(recorded, dict) else None
     if start is not None and not isinstance(start, dict) or isinstance(start, dict) and not isinstance(
             start.get("screen", {}), (dict, type(None))):
         raise Refused("The manifest of this test has a start or a start screen that is not a record, so it cannot be "
                       "compared.")
     changed = ["stressor %s after burst %d failed when recorded; sent again" % (s["name"], s["burst"])
-               for s in check_stressors(recorded) if s["effect"] == "failed"]
+               for s in check_stressors(recorded) if s["effect"] == "failed"] + list(run_changed)
     return findings.replay_class(recorded, current, lists_changed=changed)
 
 
