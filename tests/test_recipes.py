@@ -63,6 +63,17 @@ class BuiltInTest(unittest.TestCase):
         self.assertTrue(recipes.load_recipe("bigtext")["capturesEveryBurst"])
 
 
+class TypesTextTest(unittest.TestCase):
+    def test_only_a_text_weight_above_zero_counts_as_typing(self):
+        cases = [({"name": "r"}, False), ({"mix": "tap"}, False), ({"mix": None}, False), ({"mix": {"tap": 1}}, False),
+                 ({"mix": {"text": 0}}, False), ({"mix": {"text": True}}, False), ({"mix": {"text": "1"}}, False),
+                 ({"mix": {"text": -1}}, False), ({"mix": {"text": 1}}, True), ({"mix": {"text": 0.5}}, True),
+                 (None, False), ("recipe", False)]
+        for recipe, expected in cases:
+            with self.subTest(recipe=recipe):
+                self.assertIs(bool(recipes.types_text(recipe)), expected)
+
+
 class CheckTest(RecipeCase):
     def test_defaults_are_filled(self):
         recipe = recipes.check_recipe({"name": "mine", "mix": {"tap": 1}}, "r.json")

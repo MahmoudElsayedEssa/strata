@@ -12,6 +12,7 @@ from strata.adb import DeviceTimeout
 from strata.boundary import Boundary, _listed
 from strata.engine import blank_result
 from strata.guard import Guard
+from strata.observe import BACKEND_CHANGED
 
 MAX_FAILED_REOPENS = 3  # in a row (FR-K2)
 MAX_RECOVERIES = 10     # the 11th crash ends the test (FR-K2)
@@ -318,7 +319,7 @@ class _Test:
             if kind in RECOVERY_KINDS:
                 triggers.append(f"{kind} found in the log")
         if backend is not None:
-            self._end("aborted", f"backend changed: {backend.get('host') or 'unknown host'}", "backend")
+            self._end("aborted", f"{BACKEND_CHANGED}: {backend.get('host') or 'unknown host'}", "backend")
         return triggers
 
     # -- recovery and reopen --------------------------------------------------------------------

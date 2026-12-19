@@ -271,6 +271,16 @@ class ReportTest(unittest.TestCase):
         running = text_of(report.render(fixture("20261216-1555")))
         self.assertIn("running", running)
 
+    def test_the_header_says_taps_were_sent_to_production(self):
+        both = text_of(report.render(small(acknowledged="--allow-production-backend --allow-production-taps")))
+        self.assertIn("Taps", both)
+        self.assertIn("random taps were sent to a production backend at the owner's risk; blocked screens lower the "
+                      "risk, they do not remove it.", both)
+        only = text_of(report.render(small(acknowledged="--allow-production-backend")))
+        self.assertNotIn("random taps were sent", only)
+        self.assertNotRegex(only, r"\bTaps\b")
+        self.assertNotIn("random taps were sent", text_of(report.render(small())))
+
     def test_log_text_is_escaped(self):
         evil = "<script>alert(1)</script>"
         results = small(findings=[finding(stack=[evil], signature=evil, frame=evil,

@@ -256,6 +256,9 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(self.by_id(production)["backend"]["state"], "warning")
             self.assertIn("mab.etisalat.com.eg", self.by_id(production)["backend"]["detail"])
             self.assertIs(production["ok"], True)
+            fix = self.by_id(production)["backend"]["fix"]
+            self.assertIn("--allow-production-taps", fix)
+            self.assertNotIn("Only no-tap recipes run", fix)
         with self.subTest("nothing seen is unknown, a warning, never test"):
             unknown = self.check(device=FakeDevice(answers=self.answers(**{RECENT: ""})))
             self.assertEqual(unknown["backend"]["class"], "unknown")

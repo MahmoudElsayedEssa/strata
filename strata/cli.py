@@ -52,7 +52,11 @@ def _device_flags(p):
 def _safety_flags(p):
     p.add_argument("--yes", action="store_true", help="Answer the first-run question on a phone with yes.")
     p.add_argument("--allow-production-backend", action="store_true",
-                   help="Acknowledge a production or unknown backend (only no-tap recipes may run on it).")
+                   help="Acknowledge a production or unknown backend; recipes with taps also need "
+                        "--allow-production-taps.")
+    p.add_argument("--allow-production-taps", action="store_true",
+                   help="With --allow-production-backend: let recipes with taps run on a production or unknown "
+                        "backend, this run only.")
     p.add_argument("--no-captures", action="store_true", help="Take no screenshots.")
 
 
@@ -332,7 +336,8 @@ def run_recipes(args):
 
 def _flags(args):
     return dict(device=args.device, package=args.package, json=args.json, yes=args.yes, no_captures=args.no_captures,
-                allow_production_backend=args.allow_production_backend, runs=args.runs)
+                allow_production_backend=args.allow_production_backend,
+                allow_production_taps=args.allow_production_taps, runs=args.runs)
 
 
 def run_run(args):

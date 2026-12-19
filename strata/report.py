@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from strata import redact
+from strata import redact, rules
 from strata.errors import Refused
 from strata.measure import COMPARE_NOTE
 
@@ -29,6 +29,8 @@ SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps, raw log li
                   "It keeps redacted stacks, signatures, statistics and replay commands. "
                   "Redaction is best effort: stacks, signatures and notes may still hold personal data; "
                   "read it before you send it.")
+TAPS_SENT = ("random taps were sent to a production backend at the owner's risk; blocked screens lower the risk, "
+             "they do not remove it.")
 BATTERY_NOTE = "battery temperature not available"
 STACK_LINES = 200
 NOISE_NOTE = "A test flagged with noise had a heap dump or a hot device: its frame and CPU figures are skewed."
@@ -293,6 +295,8 @@ def _header(results, shareable):
     ]
     if results.get("acknowledged"):
         rows.append(_row("Acknowledged", _e(results.get("acknowledged"))))
+        if rules.TAPS_FLAG in str(results.get("acknowledged")):
+            rows.append(_row("Taps", _e(TAPS_SENT)))
     rows += [
         _row("Plan", _e(_plan_words(_dict(results.get("plan"))))),
         _row("Duration", _e(_duration(results.get("startedAt"), results.get("endedAt")))),

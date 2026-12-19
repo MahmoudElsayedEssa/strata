@@ -36,7 +36,7 @@ Status: draft, 2026-12-19 (catalogue and finding fields extended for spec draft 
 | `device` | object | `serial, model, manufacturer, android, api, abi, emulator, connection, screen{widthPx, heightPx, density}, battery{level, tempC}` |
 | `app` | object | `package, versionName, versionCode, buildType, flavor, debuggable` |
 | `backend` | object | `class` (`test`\|`production`\|`unknown`), `decidedAt` (`HH:MM:SS`), `evidence[{host, kind, calls}]` (`kind`: `production`\|`test`\|`neutral`\|`unlisted`), `reason`, `notSeen` |
-| `acknowledged` | string \| absent | Only when `--allow-production-backend` was given on a production or unknown backend: the flag text `--allow-production-backend` |
+| `acknowledged` | string \| absent | Only when `--allow-production-backend` was given and the backend was production or unknown at the start or changed to one during the run: the flag text `--allow-production-backend`, followed by ` --allow-production-taps` only when tap tests ran on that backend |
 | `plan` | object | `name` (plan file or null), `tests` (count) |
 | `tests[]` | object | below |
 | `findings[]` | object | below |
