@@ -247,6 +247,14 @@ class RunFolderTest(unittest.TestCase):
         (folder / runfolder.PID).write_text("garbage")
         self.assertIsNone(runfolder.read_pid(folder))
 
+    def test_clear_pid_removes_the_file_and_is_quiet_when_it_is_missing(self):
+        folder = self.root / "r"
+        folder.mkdir(parents=True)
+        runfolder.clear_pid(folder)
+        runfolder.write_pid(folder, 4321)
+        runfolder.clear_pid(folder)
+        self.assertFalse((folder / runfolder.PID).exists())
+
     def test_file_names_are_the_shared_names(self):
         self.assertEqual(
             [runfolder.EVENTS, runfolder.RESULTS, runfolder.REPORT, runfolder.REPORT_SHAREABLE, runfolder.REQUEST,

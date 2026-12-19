@@ -469,7 +469,7 @@ class RunTest(RunCase):
         self.assertEqual(self.fake_run.calls, [])
         self.assertEqual(self.event_types(outcome)[-1]["type"], "run-ended")
         self.assertEqual(self.event_types(outcome)[-1]["status"], "refused")
-        self.assertEqual(runfolder.read_pid(folder), os.getpid())
+        self.assertIsNone(runfolder.read_pid(folder))  # F3: results are written, the pid file is gone
         self.assertTrue((folder / "report.html").exists())
         self.assertEqual(self.locks_left(), [])
 
@@ -508,7 +508,7 @@ class RunTest(RunCase):
         self.assertEqual([r["runId"] for r in index["runs"]], [outcome.run_id])
         self.assertTrue((folder / "tests" / "t1" / "manifest.json").exists())
         self.assertTrue((folder / "tests" / "t1" / "bursts" / "b001.mks").exists())
-        self.assertEqual(runfolder.read_pid(folder), os.getpid())
+        self.assertIsNone(runfolder.read_pid(folder))  # F3: results are written, the pid file is gone
         again, given = runner.options_from_request(json.loads((folder / "request.json").read_text(encoding="utf-8")))
         self.assertEqual(again, options)
         self.assertEqual([t["id"] for t in given], ["t1"])

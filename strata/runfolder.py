@@ -188,6 +188,16 @@ def write_pid(folder, pid=None):
     write_json(Path(folder) / PID, {"pid": os.getpid() if pid is None else pid})
 
 
+def clear_pid(folder):
+    """Remove `run.pid` once the run's final `results.json` is written: a finished run must not look alive."""
+    try:
+        (Path(folder) / PID).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass  # best effort: `control.status` trusts final results over the pid file
+
+
 def read_pid(folder):
     """The pid in `run.pid`, or None when the file is missing or unreadable."""
     try:
