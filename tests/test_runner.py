@@ -12,6 +12,7 @@ from unittest import mock
 from strata import (device as device_module, engine, events, history, manifests, observe, plan, prepare, report,
                     results, runfolder)
 from strata import runner
+from strata.observe import BACKEND_CHANGED
 from strata.errors import Refused
 from strata.detectors import Detection
 from strata.evidence import DATE_COMMAND
@@ -200,7 +201,8 @@ class RequestTest(RunnerCase):
         values = dict(profile="shop", device="emulator-5554", package=PACKAGE, screens=("Home", "PayBill"),
                       recipes=("taps", "sweep"), plan="checkout", events=120, seed=9, max_minutes=2.5,
                       dry_run=True, detach=True, json=True, yes=True, allow_production_backend=True,
-                      allow_production_taps=True,                      skip_refused=True, no_captures=True, runs="out", from_request="/x/y",
+                      allow_production_taps=True, skip_refused=True, no_captures=True, runs="out",
+                      from_request="/x/y",
                       replay={"target": "F-0001", "run": "r1", "untilFirst": True})
         self.assertEqual(sorted(values), sorted(DESIGNED))
         return runner.Options(**values)
@@ -566,11 +568,16 @@ class RunTest(RunCase):
         self.assertEqual(outcome.exit_code, 2)
         self.assertIn("--allow-production-backend", self.results_of(outcome)["reason"])
 
-    def test_a_switch_to_production_that_keeps_tap_tests_records_the_taps_opt_in(self):
+    def switched_run(self, profile_without=None, **flags):
+        """A run that starts on test; t1 ends because the backend turned to production; t2 and t3 come after."""
         self.ready_profile()
+        if profile_without:
+            path = self.profile_folder / "profile.json"
+            profile = json.loads(path.read_text(encoding="utf-8"))
+            del profile[profile_without]
+            path.write_text(json.dumps(profile), encoding="utf-8")
         self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
-        why = "backend changed: mab.etisalat.com.eg"
-        switch = self.fake_test(state="aborted", reason=why)
+        switch = self.fake_test(state="aborted", reason="%s: mab.etisalat.com.eg" % BACKEND_CHANGED)
         passed = self.fake_test()
 
         def run_test(session, test):
@@ -579,13 +586,45 @@ class RunTest(RunCase):
             result = switch(session, test)
             result["signal"] = "backend"
             return result
-        options = self.run_options(screens=("Home", "PayBill"), allow_production_backend=True,
-                                   allow_production_taps=True)
+        options = self.run_options(screens=("Home", "PayBill"), recipes=("taps", "sweep"), **flags)
         outcome = runner.run(options, self.env(run_test=run_test))
-        data = self.results_of(outcome)
+        return outcome, self.results_of(outcome), (outcome.folder / "report.html").read_text(encoding="utf-8")
+
+    def test_a_switch_to_production_that_keeps_tap_tests_records_the_taps_opt_in(self):
+        _, data, page = self.switched_run(allow_production_backend=True, allow_production_taps=True)
         self.assertEqual(data["backend"]["class"], "test")
-        self.assertEqual([t["state"] for t in data["tests"]][1:], ["passed"])
+        self.assertEqual(data["tests"][1]["state"], "passed")
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
+        self.assertIn("random taps were sent", page)
+
+    def test_a_switch_with_only_the_backend_flag_drops_tap_tests_and_records_no_taps(self):
+        _, data, page = self.switched_run(allow_production_backend=True)
+        self.assertNotIn("taps", data.get("acknowledged", ""))
+        self.assertNotIn("random taps were sent", page)
+        self.assertEqual({t["id"]: t["state"] for t in data["tests"] if t["recipe"]["name"] == "taps"}["t3"], "notrun")
+
+    def test_a_switch_with_both_flags_but_no_login_activities_drops_tap_tests(self):
+        _, data, page = self.switched_run(profile_without="login_activities", allow_production_backend=True,
+                                          allow_production_taps=True)
+        self.assertNotIn("taps", data.get("acknowledged", ""))
+        self.assertNotIn("random taps were sent", page)
+        self.assertEqual([t["state"] for t in data["tests"] if t["recipe"]["name"] == "taps"][1:], ["notrun"])
+
+    def test_a_run_refused_for_the_profile_says_no_taps_were_sent(self):
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        options = self.run_options(allow_production_backend=True, allow_production_taps=True)
+        outcome = runner.run(options, self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 2)
+        self.assertNotIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
+        self.assertNotIn("taps", self.results_of(outcome).get("acknowledged", ""))
+
+    def test_a_run_of_no_tap_recipes_with_both_flags_has_no_taps_row(self):
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        options = self.run_options(recipes=("sweep",), allow_production_backend=True, allow_production_taps=True)
+        outcome = runner.run(options, self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual(data["acknowledged"], "--allow-production-backend")
+        self.assertNotIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
 
     def test_a_run_on_test_without_a_switch_records_no_acknowledgement(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]

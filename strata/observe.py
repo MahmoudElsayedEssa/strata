@@ -74,6 +74,8 @@ from strata.boundary import _listed
 from strata.backend import BackendWatch
 from strata.evidence import _CLOCK, DATE_COMMAND, LOG_AFTER_S, Evidence
 from strata.findings import Findings
+
+BACKEND_CHANGED = "backend changed"  # the start of the reason of a test that ended because the backend changed
 from strata.http import HttpTracker
 from strata.logstream import _ANR_HEADER, _TOMBSTONE_OWNER, Keeper, LogStream
 
@@ -334,7 +336,7 @@ class Observer:
                 # the lines logged since the last test stopped are read now, before any input: a production line in them stops this test
                 self._guard(current, "log", lambda: self._drain(current, [], gap_only=True))
         if self._stop is not None:
-            return {"abort": "backend changed: %s" % self._stop["host"], "signal": "backend"}
+            return {"abort": "%s: %s" % (BACKEND_CHANGED, self._stop["host"]), "signal": "backend"}
         if (self._unwatched is not None and self._unwatched == test_id) or (current is not None and current.dead):
             return {"abort": UNWATCHED, "signal": None}
         if current is not None and current.stream is not None and not current.dead and self.profile.get("blocked_screens"):
@@ -493,7 +495,7 @@ class Observer:
                     notes.append(note)
                 return
             result["state"] = "aborted"
-            result["reason"] = "backend changed: %s" % self._stop["host"]
+            result["reason"] = "%s: %s" % (BACKEND_CHANGED, self._stop["host"])
             result["signal"] = "backend"
         self._stop = None
 

@@ -254,8 +254,10 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
                        "Run `strata doctor --launch` again; if it repeats, report it."), backend)
     state = "ok" if cls == "test" and not refusal else "warning"
     if cls == "production":
-        title, fix = "The backend is production", ("Use a build that calls a test server. Recipes with taps run here only with --allow-production-taps "
-                      "(and --allow-production-backend), chosen for that run.")
+        title = "The backend is production"
+        fix = ("Use a build that calls a test server. Recipes with taps run here only with --allow-production-taps "
+               "(and --allow-production-backend) and a profile that lists blocked_screens and login_activities, "
+               "chosen for that run.")
     elif cls == "unknown":
         title = "The backend is not known yet"
         fix = refusal_fix or "Run `strata doctor --launch` to start the app and read its first calls, or open the app and run doctor again."

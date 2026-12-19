@@ -26,6 +26,7 @@ from typing import NamedTuple, Optional
 from strata import (captures, console, control, engine, history, lock, manifests, observe, plan, prepare,
                     profile as profile_module, recipes, recorder, redact, report, results, rules, runfolder)
 from strata.errors import Refused
+from strata.observe import BACKEND_CHANGED
 from strata.runlog import RunLog
 
 SCHEMA = "strata/1"
@@ -418,27 +419,23 @@ def _has_kept_capture(findings, tests):
     return any(kept(f.get("evidence")) for f in findings) or any(kept(t) for t in tests)
 
 
-def _acknowledged(options):
-    """The flags the person gave for a production or unknown backend, as the results show them (FR-S3)."""
-    both = options.allow_production_taps is True and options.allow_production_backend is True
-    return rules.ACK_FLAG + (" " + rules.TAPS_FLAG if both else "")
-
-
-def _taps_after_a_switch(options, context, tests):
-    """A run that began on a test backend and kept tap tests after a switch to production records both flags (FR-S3)."""
+def _taps_sent(options, context, tests, cls):
+    """Record the taps opt-in only when a tap test ended on a production or unknown backend (FR-S3, FR-R9): a refused
+    run, or a plan of no-tap recipes, sent no taps. `cls` is the class at the cold start; a switch is read from the
+    reason of an ended test."""
     by_id = {t["id"]: t for t in tests}
-    seen = {"switched": False}
+    seen = {"production": cls != "test"}
 
     def listen(record):
-        if record.get("type") != "test-ended" or "acknowledged" in context:
+        if record.get("type") != "test-ended":
             return
-        if record.get("state") != "notrun" and seen["switched"]:
+        if record.get("state") != "notrun" and seen["production"] and options.allow_production_backend is True \
+                and options.allow_production_taps is True:
             recipe = (by_id.get(record.get("test")) or {}).get("recipe")
-            if isinstance(recipe, dict) and recipe.get("noTap") is not True and options.allow_production_taps is True \
-                    and options.allow_production_backend is True:
-                context["acknowledged"] = _acknowledged(options)
-        if str(record.get("reason") or "").startswith("backend changed"):
-            seen["switched"] = True
+            if isinstance(recipe, dict) and recipe.get("noTap") is not True:
+                context["acknowledged"] = rules.ACK_FLAG + " " + rules.TAPS_FLAG
+        if str(record.get("reason") or "").startswith(BACKEND_CHANGED):
+            seen["production"] = True
     return listen
 
 
@@ -674,8 +671,8 @@ def run(options, env=None, tests=None):
                                 json_mode=options.json, ask=env.ask, folder=env.consent_folder)
             cold = prepare.cold_start(prepared, env.clock, env.sleep, env.spawn or _in_a_daemon_thread)
             context["backend"] = results.backend_block(cold.backend, cold.calls, cold.decided_at)
-            if options.allow_production_backend and cold.backend.cls != "test":
-                context["acknowledged"] = _acknowledged(options)
+            if options.allow_production_backend is True and cold.backend.cls != "test":
+                context["acknowledged"] = rules.ACK_FLAG
             observer = observe.Observer(prepared.device, prepared.journal, prepared.profile, prepared.app,
                                         prepared.policy, recording, cold.backend, run_id, spawn=env.spawn,
                                         clock=env.clock, sleep=env.sleep,
@@ -688,7 +685,7 @@ def run(options, env=None, tests=None):
             recording.add(results_writer)
             recording.add(manifest_writer)
             recording.add(observer.on_event)
-            recording.add(_taps_after_a_switch(options, context, tests))
+            recording.add(_taps_sent(options, context, tests, cold.backend.cls))
             recording.add(lambda record: ended.update(
                 {record.get("test"): (record.get("state"), record.get("reason"))}) if record.get("type") == "test-ended" else None)
             hooks = recorder.Hooks(observer, manifest_writer, report=lambda test_id, detail: recording.emit(
