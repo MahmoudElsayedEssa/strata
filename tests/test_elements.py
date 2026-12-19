@@ -264,7 +264,11 @@ class InnerPointsTest(unittest.TestCase):
     def test_lands_on_skip_agrees_with_inner_points(self):
         for xml in (_load("ui-dump-big-card.xml"),
                     _card(_label("Data", 60, 300) + _label("Info", 560, 300),
-                          extra='<node text="Pay" clickable="false" bounds="[0,290][1080,400]"/>')):
+                          extra='<node text="Pay" clickable="false" bounds="[0,290][1080,400]"/>'),
+                    # an unlabelled clickable beside (under) a Pay label: no target may land on the label
+                    _card(_label("Data", 60, 300),
+                          extra='<node text="" clickable="true" bounds="[600,290][1000,400]"/>'
+                                '<node text="Pay" clickable="false" bounds="[560,290][1040,400]"/>')):
             items = elements.parse(xml)
             for texts in ((), ("Minutes",)):
                 for item in elements.targets(items, AREA, texts):
