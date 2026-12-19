@@ -9,31 +9,62 @@ from strata.errors import Refused
 
 NOT_ALLOWED = "not run: not allowed on this backend"
 ACK_FLAG = "--allow-production-backend"
+TAPS_FLAG = "--allow-production-taps"
+NO_TYPING = "not run: typing is not allowed on this backend"
+TAPS_KEYS = ("blocked_screens", "login_activities")
 
 
-def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool) -> Tuple[list, list]:
+def _has_name(value) -> bool:
+    return isinstance(value, list) and any(isinstance(v, str) and v.strip() for v in value)
+
+
+def taps_missing(profile) -> list:
+    """The profile keys that are empty or absent and that tap tests on production need (FR-S9)."""
+    data = profile if isinstance(profile, dict) else {}
+    return [key for key in TAPS_KEYS if not _has_name(data.get(key))]
+
+
+def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool, taps: bool = False,
+            profile=None) -> Tuple[list, list]:
     """Return (to_run, not_run). Only the class "test" is trusted; any other value gets production rules."""
     if cls == "test":
         return list(tests), []
     if not acknowledged:
         raise Refused(
-            "The backend is %s: only no-tap recipes may run, and only with %s. "
-            "Add the flag if you know where you are." % (cls, ACK_FLAG)
+            "The backend is %s: nothing may run without %s; recipes with taps also need %s. "
+            "Add the flag if you know where you are." % (cls, ACK_FLAG, TAPS_FLAG)
         )
-    to_run = [t for t in tests if t.get("no_tap") is True]
-    refused = [t for t in tests if t.get("no_tap") is not True]
-    if not refused:
+    to_run, not_run, typing, no_taps = [], [], [], []
+    for t in tests:
+        if t.get("types") is True:
+            typing.append(t)
+            not_run.append((t, NO_TYPING))
+        elif t.get("no_tap") is True or taps is True:
+            to_run.append(t)
+        else:
+            no_taps.append(t)
+            not_run.append((t, NOT_ALLOWED))
+    if taps is True and any(t.get("no_tap") is not True for t in to_run):
+        missing = taps_missing(profile)
+        if missing:
+            raise Refused(
+                "Taps on a %s backend need the app profile to list %s; they are empty or missing. "
+                "Fill them in, or run without %s." % (cls, " and ".join(missing), TAPS_FLAG)
+            )
+    if not not_run:
         return to_run, []
     if skip_refused and to_run:
-        return to_run, [(t, NOT_ALLOWED) for t in refused]
-    names = ", ".join(str(t.get("name", "?")) for t in refused)
-    raise Refused(
-        "Recipe with taps is not allowed on a %s backend, even with %s: %s. "
-        "Remove it from the plan%s." % (
-            cls, ACK_FLAG, names,
-            "" if skip_refused else ", or add --skip-refused to run the others",
-        )
-    )
+        return to_run, not_run
+    parts = []
+    if no_taps:
+        parts.append("Recipe with taps is not allowed on a %s backend without %s (and %s): %s." % (
+            cls, TAPS_FLAG, ACK_FLAG, ", ".join(str(t.get("name", "?")) for t in no_taps)))
+    if typing:
+        parts.append("Recipe with typing is not allowed on a %s backend: %s." % (
+            cls, ", ".join(str(t.get("name", "?")) for t in typing)))
+    raise Refused("%s Remove %s from the plan%s." % (
+        " ".join(parts), "them" if len(no_taps) + len(typing) > 1 else "it",
+        "" if skip_refused else ", or add --skip-refused to run the others"))
 
 
 def _consent_file(serial: str, folder) -> Path:

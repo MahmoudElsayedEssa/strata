@@ -310,6 +310,13 @@ class DryRunTest(PlanCase):
         self.assertEqual(report["captureNotes"], [])
         self.assertEqual(report["estimate"], plan.estimate([tests[0]]))
 
+    def test_dry_run_with_taps_flag_lists_tap_recipes_as_running(self):
+        tests = plan.grid(self.catalogue, ["Home"], ["sweep", "taps"], seed=1)
+        ready = {"blocked_screens": ["a.B"], "login_activities": ["a.L"]}
+        report = plan.dry_run(tests, "production", True, [], taps=True, profile=ready)
+        self.assertEqual([t["recipe"] for t in report["tests"]], ["sweep", "taps"])
+        self.assertEqual(report["refused"], [])
+
     def test_capture_notes_come_from_the_recipes_that_will_run(self):
         tests = plan.grid(self.catalogue, ["Home"], ["bigtext", "bigtext", "taps"], seed=1)
         report = plan.dry_run(tests, "test", False, [])

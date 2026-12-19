@@ -4,7 +4,9 @@ from pathlib import Path
 
 from strata.errors import Refused
 from strata.rules import (
+    NO_TYPING,
     NOT_ALLOWED,
+    TAPS_FLAG,
     allowed,
     consent_needed,
     consent_question,
@@ -70,6 +72,85 @@ class AllowedTest(unittest.TestCase):
         with self.assertRaises(Refused) as caught:
             allowed([SWEEP], "production", False, True)
         self.assertIn(FLAG, str(caught.exception))
+
+
+READY = {"blocked_screens": ["com.x.Pay"], "login_activities": ["com.x.Login"]}
+
+
+class ProductionTapsTest(unittest.TestCase):
+    def test_taps_flag_runs_tap_recipes_on_production(self):
+        self.assertEqual(allowed([SWEEP, MONKEY], "production", True, False, taps=True, profile=READY),
+                         ([SWEEP, MONKEY], []))
+
+    def test_taps_flag_runs_tap_recipes_on_unknown(self):
+        self.assertEqual(allowed([SWEEP, MONKEY], "unknown", True, False, taps=True, profile=READY),
+                         ([SWEEP, MONKEY], []))
+
+    def test_without_taps_flag_tap_recipe_is_refused_naming_the_taps_flag(self):
+        with self.assertRaises(Refused) as caught:
+            allowed([SWEEP, MONKEY], "production", True, False, profile=READY)
+        self.assertIn(TAPS_FLAG, str(caught.exception))
+        self.assertIn("monkey", str(caught.exception))
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertEqual(TAPS_FLAG, "--allow-production-taps")
+
+    def test_taps_flag_without_backend_acknowledgement_is_refused(self):
+        with self.assertRaises(Refused) as caught:
+            allowed([MONKEY], "production", False, False, taps=True, profile=READY)
+        self.assertIn(FLAG, str(caught.exception))
+        self.assertEqual(caught.exception.exit_code, 2)
+
+    def test_taps_flag_is_ignored_on_a_test_backend(self):
+        for taps in (True, False):
+            self.assertEqual(allowed([SWEEP, MONKEY], "test", False, False, taps=taps), ([SWEEP, MONKEY], []))
+
+    def test_missing_blocked_screens_or_login_activities_refuses_the_run(self):
+        cases = [({"blocked_screens": [], "login_activities": ["a"]}, ["blocked_screens"]),
+                 ({"blocked_screens": ["a"], "login_activities": []}, ["login_activities"]),
+                 ({}, ["blocked_screens", "login_activities"]),
+                 (None, ["blocked_screens", "login_activities"])]
+        for profile, keys in cases:
+            for skip in (False, True):
+                with self.subTest(profile=profile, skip=skip):
+                    with self.assertRaises(Refused) as caught:
+                        allowed([SWEEP, MONKEY], "production", True, skip, taps=True, profile=profile)
+                    self.assertEqual(caught.exception.exit_code, 2)
+                    for key in keys:
+                        self.assertIn(key, str(caught.exception))
+
+    def test_a_profile_key_counts_only_as_a_list_with_a_real_name(self):
+        for bad in ([" "], [""], "com.x.Pay", {"a": 1}, [1], None):
+            for key in ("blocked_screens", "login_activities"):
+                profile = dict(READY, **{key: bad})
+                with self.subTest(key=key, bad=bad):
+                    with self.assertRaises(Refused) as caught:
+                        allowed([MONKEY], "production", True, False, taps=True, profile=profile)
+                    self.assertIn(key, str(caught.exception))
+
+    def test_only_a_real_true_enables_taps(self):
+        for taps in ("false", "true", 1, [1]):
+            with self.subTest(taps=taps):
+                with self.assertRaises(Refused) as caught:
+                    allowed([MONKEY], "production", True, False, taps=taps, profile=READY)
+                self.assertIn(TAPS_FLAG, str(caught.exception))
+
+    def test_missing_acknowledgement_names_both_flags(self):
+        with self.assertRaises(Refused) as caught:
+            allowed([SWEEP], "production", False, False)
+        self.assertIn("recipes with taps also need --allow-production-taps", str(caught.exception))
+
+    def test_profile_is_not_needed_when_no_tap_test_runs(self):
+        self.assertEqual(allowed([SWEEP], "production", True, False, taps=True, profile={}), ([SWEEP], []))
+
+    def test_a_typing_recipe_is_refused_on_production_even_with_taps(self):
+        typer = {"name": "typer", "no_tap": False, "types": True}
+        with self.assertRaises(Refused) as caught:
+            allowed([SWEEP, typer], "production", True, False, taps=True, profile=READY)
+        self.assertIn("typer", str(caught.exception))
+        to_run, not_run = allowed([SWEEP, MONKEY, typer], "production", True, True, taps=True, profile=READY)
+        self.assertEqual(to_run, [SWEEP, MONKEY])
+        self.assertEqual(not_run, [(typer, NO_TYPING)])
+        self.assertEqual(NO_TYPING, "not run: typing is not allowed on this backend")
 
 
 class ConsentTest(unittest.TestCase):

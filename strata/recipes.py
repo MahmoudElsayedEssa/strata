@@ -42,6 +42,12 @@ def is_number(value):
         return False
 
 
+def types_text(recipe):
+    """True when the recipe's mix sends text (weight above 0); a bad mix counts as typing only if its text weight is above 0."""
+    mix = recipe.get("mix") if isinstance(recipe, dict) else None
+    return isinstance(mix, dict) and is_number(mix.get("text")) and mix["text"] > 0
+
+
 def chance_above_zero(value):
     """True for a number above 0: the one rule for which stressors count (consent, dry run, replay and the draw)."""
     return is_number(value) and value > 0
