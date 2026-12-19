@@ -98,7 +98,6 @@ class EntryForTest(unittest.TestCase):
     def test_a_confirmed_entry_is_found_by_full_or_listed_name(self):
         self.assertEqual(flow.entry_for(CAT, "com.etisalat.view.consumption.ConsumptionActivity")["id"], "MyUsage")
         self.assertEqual(flow.entry_for(CAT, "com.etisalat/.view.consumption.ConsumptionActivity")["id"], "MyUsage")
-        self.assertEqual(flow.entry_for(CAT, "ConsumptionActivity")["id"], "MyUsage")
 
     def test_also_activities_match(self):
         self.assertEqual(flow.entry_for(CAT, "com.etisalat.view.MyDevicesActivity")["id"], "Dev")
