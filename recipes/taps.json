@@ -3,6 +3,11 @@
   "description": "Taps at the buttons, fields and rows on screen, and swipes, at a human pace.",
   "noTap": false,
   "aim": "elements",
+  "follow": {
+    "depth": 2,
+    "stepsPerScreen": 5
+  },
+  "tapsPerStep": 1,
   "events": 1000,
   "burst": 100,
   "throttleMs": 250,

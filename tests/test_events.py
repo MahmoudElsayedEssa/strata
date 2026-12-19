@@ -483,3 +483,78 @@ class AimedStepTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TapCapTest(unittest.TestCase):
+    """T-006 step 1b (D19): `tapsPerStep` ends an aimed step after that many tap groups, with a step mark."""
+
+    AREA = Area(64, 192, 1015, 2207)
+    MIX = {"tap": 20, "doubleTap": 15, "longPress": 15, "scroll": 20, "fling": 10, "pinch": 5, "back": 10, "text": 5}
+    TARGETS = [types.SimpleNamespace(centre=c) for c in ((100, 300), (540, 800), (900, 1500))]
+
+    def make(self, cap=1, count=130, seed=2, mix=None):
+        recipe = {"mix": mix or self.MIX, "tapsPerStep": cap}
+        return events.AimedBurst(seed, recipe, self.AREA, count, "t1b1")
+
+    def run_steps(self, aimed):
+        out = []
+        while True:
+            plan = aimed.plan()
+            if not plan:
+                return out
+            out.append(aimed.build(plan, self.TARGETS)[0])
+
+    def taps(self, step):
+        """Tap lines of a step (a double tap is two) and presses."""
+        return [l for l in body(step) if kind(l) in ("Tap", "PressAndHold")]
+
+    def plain(self, step):
+        return [kind(l) for l in body(step) if not l.startswith("RunCmd(log -t STRATA t1b1") and not l.startswith("RunCmd(log -t STRATA m")]
+
+    def test_an_aimed_step_ends_after_its_tap_cap(self):
+        out = self.run_steps(self.make(cap=1))
+        self.assertGreater(len(out), 5)
+        capped = 0
+        for step in out:
+            lines = body(step)
+            self.assertLessEqual(len(self.taps(step)), 2)  # one group: a tap, a press or a double tap
+            if self.taps(step):
+                capped += 1
+                self.assertEqual(lines[-1], events.STEP_MARK)
+        self.assertGreater(capped, 3)
+        doubles = self.run_steps(self.make(cap=1, mix={"doubleTap": 1}, count=20))
+        self.assertEqual(len(doubles), 10)
+        for step in doubles:
+            self.assertEqual(self.plain(step), ["Tap", "Tap", "RunCmd"])
+        three = self.run_steps(self.make(cap=3, mix={"tap": 1}, count=9))
+        self.assertEqual([events.count_events(s) for s in three], [3, 3, 3])
+        self.assertTrue(all(body(s)[-1] == events.STEP_MARK for s in three))
+
+    def test_split_steps_ends_a_step_after_the_mark(self):
+        script = events.HEADER + "".join(l + "\n" for l in (
+            "Tap(1,2)", events.STEP_MARK, "Tap(3,4)", "RunCmd(log -t STRATA m1)", "Tap(5,6)", events.STEP_MARK, "Tap(7,8)"))
+        steps = split_steps(script)
+        self.assertEqual([events.count_events(s) for s in steps], [1, 2, 1])
+        self.assertEqual(body(steps[0])[-1], events.STEP_MARK)
+        self.assertEqual("".join(body_text(s) for s in steps), body_text(script))
+        # a burst without marks splits as before
+        plain = make_burst(3, {"mix": self.MIX}, self.AREA, 120, "m")
+        self.assertNotIn(events.STEP_MARK, plain)
+        self.assertEqual("".join(body_text(s) for s in split_steps(plain)), body_text(plain))
+
+    def test_capped_aimed_steps_join_into_a_burst_that_splits_the_same_way(self):
+        for seed in range(8):
+            for cap in (1, 2):
+                with self.subTest(seed=seed, cap=cap):
+                    aimed = self.make(cap=cap, count=130, seed=seed)
+                    out = self.run_steps(aimed)
+                    joined = events.HEADER + "".join(body_text(step) for step in out)
+                    self.assertEqual(aimed.text, joined)
+                    self.assertEqual(split_steps(joined), out)
+
+    def test_the_mark_is_not_input(self):
+        script = events.HEADER + "Tap(1,2)\n" + events.STEP_MARK + "\nTap(3,4)\n"
+        self.assertEqual(events.count_events(script), 2)
+        self.assertEqual(events.position(script, 2), 1)
+        self.assertEqual(events.position(script, 3), 1)
+        self.assertEqual(events.position(script, 4), 2)

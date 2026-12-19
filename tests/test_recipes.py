@@ -243,3 +243,57 @@ class AimTest(RecipeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FollowKeyTest(RecipeCase):
+    """T-006 step 1b (D03, D19): the keys `follow` and `tapsPerStep`."""
+
+    AIMED = {"aim": "elements"}
+
+    def test_follow_takes_depth_and_steps_per_screen(self):
+        for follow in ({"depth": 0}, {"depth": 2, "stepsPerScreen": 5}, {"depth": 5, "stepsPerScreen": 50},
+                       {"stepsPerScreen": 1}, {}):
+            with self.subTest(follow=follow):
+                recipe = recipes.check_recipe({**self.AIMED, "follow": follow}, "r.json")
+                self.assertEqual(recipe["follow"], follow)
+
+    def test_follow_out_of_range_or_unknown_inner_key_is_refused(self):
+        bad = [{"depth": -1}, {"depth": 6}, {"depth": "2"}, {"depth": True}, {"stepsPerScreen": 0},
+               {"stepsPerScreen": 51}, {"stepsPerScreen": True}, {"levels": 2}, "2", None, [1]]
+        for follow in bad:
+            with self.subTest(follow=follow):
+                self.assertIn("follow", self.refused({**self.AIMED, "follow": follow}))
+        self.assertIn('Did you mean "depth"?', self.refused({**self.AIMED, "follow": {"depht": 2}}))
+
+    def test_follow_needs_aim_elements(self):
+        for extra in ({}, {"aim": "random"}):
+            with self.subTest(extra=extra):
+                self.assertIn('follow needs "aim": "elements".', self.refused({**extra, "follow": {"depth": 1}}))
+
+    def test_follow_helper(self):
+        def follow(value):
+            return recipes.follow(recipes.check_recipe({**self.AIMED, **value}, "r.json"))
+        self.assertEqual(follow({"follow": {"depth": 2, "stepsPerScreen": 5}}), (2, 5))
+        self.assertIsNone(follow({}))
+        self.assertIsNone(follow({"follow": {"depth": 0, "stepsPerScreen": 5}}))
+        self.assertIsNone(follow({"follow": {}}))
+        self.assertEqual(follow({"follow": {"depth": 1}}), (1, 5))
+
+    def test_taps_per_step_range(self):
+        for value in (1, 5, 20):
+            with self.subTest(value=value):
+                recipe = recipes.check_recipe({"tapsPerStep": value}, "r.json")
+                self.assertEqual(recipes.taps_per_step(recipe), value)
+        for value in (0, 21, -1, 1.5, "1", True, None):
+            with self.subTest(value=value):
+                self.assertIn("tapsPerStep", self.refused({"tapsPerStep": value}))
+        self.assertIsNone(recipes.taps_per_step(recipes.check_recipe({}, "r.json")))
+        self.assertNotIn("tapsPerStep", recipes.check_recipe({}, "r.json"))
+
+    def test_taps_recipe_follows_and_taps_once_per_step(self):
+        recipe = recipes.load_recipe("taps")
+        self.assertEqual(recipe["follow"], {"depth": 2, "stepsPerScreen": 5})
+        self.assertEqual(recipe["tapsPerStep"], 1)
+        for name in recipes.BUILT_IN:
+            if name != "taps":
+                self.assertNotIn("follow", recipes.load_recipe(name))

@@ -16,7 +16,7 @@ MIX_KEYS = ("tap", "doubleTap", "longPress", "scroll", "fling", "pinch", "back",
 MAX_BURST = 500
 MAX_EVENTS = 1000000
 KEYS = ("name", "description", "noTap", "events", "burst", "throttleMs", "mix", "stressors", "stressorOrder",
-        "stay", "markerEvery", "maxMinutes", "capturesEveryBurst", "aim")
+        "stay", "markerEvery", "maxMinutes", "capturesEveryBurst", "aim", "follow", "tapsPerStep")
 NO_TAP_MIX = ("scroll", "back")
 AIMS = ("random", "elements")
 NAME = re.compile(r"[a-z0-9_-]+")
@@ -28,6 +28,24 @@ def aim(recipe):
     """`random` (taps at random points, the default) or `elements` (taps at the controls of the UI tree)."""
     value = recipe.get("aim") if isinstance(recipe, dict) else None
     return value if value in AIMS else "random"
+
+
+FOLLOW_KEYS = ("depth", "stepsPerScreen")
+FOLLOW_STEPS = 5  # stepsPerScreen when `follow` names none
+
+
+def follow(recipe):
+    """`(depth, stepsPerScreen)` when the recipe follows the screens its taps open, else None (absent or depth 0)."""
+    value = recipe.get("follow") if isinstance(recipe, dict) else None
+    if not isinstance(value, dict) or not value.get("depth"):
+        return None
+    return value["depth"], value.get("stepsPerScreen", FOLLOW_STEPS)
+
+
+def taps_per_step(recipe):
+    """Tap groups an aimed step holds at most (a double tap is one), or None for no limit beyond the step size."""
+    value = recipe.get("tapsPerStep") if isinstance(recipe, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _fail(where, key, problem):
@@ -100,6 +118,20 @@ def _stressors(value, where):
     return dict(value)
 
 
+def _follow(value, recipe, where):
+    if not isinstance(value, dict):
+        _fail(where, "follow", "must be an object with depth and stepsPerScreen.")
+    for key in value:
+        if key not in FOLLOW_KEYS:
+            _fail(where, "follow." + str(key), "unknown key." + closest(str(key), FOLLOW_KEYS))
+    for key, low, high in (("depth", 0, 5), ("stepsPerScreen", 1, 50)):
+        if key in value:
+            if isinstance(value[key], bool) or not isinstance(value[key], int) or not low <= value[key] <= high:
+                _fail(where, "follow." + key, "must be a whole number from %d to %d." % (low, high))
+    if recipe.get("aim") != "elements":
+        _fail(where, "follow", 'follow needs "aim": "elements".')
+
+
 def _choice(data, where, key, options):
     if data[key] not in options:
         _fail(where, key, "must be %s." % " or ".join('"%s"' % o for o in options))
@@ -131,6 +163,10 @@ def check_recipe(data, where) -> dict:
         _choice(recipe, where, "stay", ("stay", "roam"))
     if "aim" in recipe:
         _choice(recipe, where, "aim", AIMS)
+    if "follow" in recipe:
+        _follow(recipe["follow"], recipe, where)
+    if "tapsPerStep" in recipe:
+        _whole(recipe, where, "tapsPerStep", 1, 20)
     if "maxMinutes" in recipe and not minutes_ok(recipe["maxMinutes"]):
         _fail(where, "maxMinutes", MINUTES_PROBLEM)
     taps = sorted(k for k, weight in recipe["mix"].items() if weight and k not in NO_TAP_MIX)

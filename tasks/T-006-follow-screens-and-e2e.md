@@ -254,6 +254,7 @@ The lead creates branch `T-006` from `main`, starts 1a, 1b, 2 and 3 as parallel 
 
 ## Progress Log (append-only)
 - 2026-12-19 Plan (planner (Opus)): task written from the owner's words, run 2026-12-19_18-23-05 (target count, cut destinations, `Canceled` calls) and T-005; steps 1a, 1b, 2, 3, 4a, 4b, 4c, 5, 6a, 6b, M1 to M3, F, R; decisions D01 to D20.
+- 2026-12-19 Step 1b (builder): `follow` and `tapsPerStep` in `recipes.py` (checks, `follow()`, `taps_per_step()`), built-in `taps` follows and taps once per step; `events.STEP_MARK`, `AimedBurst` cap, `split_steps` ends a step after the mark; schema recipes line. Ran `tests.test_recipes tests.test_events tests.test_bursts tests.test_cli tests.test_replay tests.test_history tests.test_plan`: 398 OK. No pin edits were needed.
 
 ## Handoff (READ FIRST if resuming)
 - Current Step: create `T-006`, wave 1 (1a, 1b, 2, 3) in parallel, M1 with the owner's yes.
