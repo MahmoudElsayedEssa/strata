@@ -618,13 +618,22 @@ class RunTest(RunCase):
         self.assertNotIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
         self.assertNotIn("taps", self.results_of(outcome).get("acknowledged", ""))
 
-    def test_a_tap_test_cut_off_by_an_interrupt_or_a_failure_still_records_the_taps(self):
-        for name, error in (("interrupt", KeyboardInterrupt()), ("failure", RuntimeError("boom"))):
+    def test_a_tap_test_cut_off_before_its_end_still_records_the_taps(self):
+        """`run_plan` fails after a tap test started and before it ended: the run goes to `_ended_early`."""
+        for name, error in (("a Strata failure", RuntimeError("boom")), ("a second Ctrl-C", KeyboardInterrupt())):
             with self.subTest(name):
                 self.ready_profile()
                 self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+
+                def cut(session, tests, *args, **kwargs):
+                    test = tests[0]
+                    session.runlog.emit("test-started", test=test["id"], screen=test["screen"]["id"],
+                                        recipe=test["recipe"]["name"])
+                    raise error
                 options = self.run_options(allow_production_backend=True, allow_production_taps=True)
-                outcome = runner.run(options, self.env(run_test=self.fake_test(raises=error)))
+                with mock.patch.object(engine, "run_plan", cut):
+                    outcome = runner.run(options, self.env())
+                self.assertNotIn("test-ended", [e["type"] for e in self.event_types(outcome)])
                 data = self.results_of(outcome)
                 self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
                 self.assertIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
