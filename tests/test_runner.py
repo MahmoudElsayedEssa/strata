@@ -658,6 +658,24 @@ class RunTest(RunCase):
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
         self.assertIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
 
+    def test_a_tap_test_whose_start_never_reached_the_listeners_still_records_the_taps(self):
+        """R17: the run log fails at `test-started` (listeners never see it); the started hook still ran."""
+        change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+
+        def cut(session, tests, *args, **kwargs):
+            test = tests[0]
+            session.hooks.test_started(test, session.runlog.test_folder(test["id"]))
+            raise RuntimeError("the log write failed")
+        options = self.run_options(allow_production_backend=True, allow_production_taps=True)
+        with mock.patch.object(engine, "run_plan", cut), \
+                mock.patch.object(observe.Observer, "end_run", return_value=change):
+            outcome = runner.run(options, self.env())
+        self.assertNotIn("test-started", [e["type"] for e in self.event_types(outcome)])
+        self.assertEqual(self.results_of(outcome)["acknowledged"],
+                         "--allow-production-backend --allow-production-taps")
+
     def test_a_run_refused_for_the_profile_says_no_taps_were_sent(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
         options = self.run_options(allow_production_backend=True, allow_production_taps=True)

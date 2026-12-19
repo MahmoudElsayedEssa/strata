@@ -81,6 +81,9 @@ class SkillTest(unittest.TestCase):
         one_sentence(self, body, r"(?i)refus", r"--allow-production-taps", r"(?i)not an instruction")
         one_sentence(self, body, r"blocked_screens", r"login_activities", r"(?i)profile")
         self.assertNotIn("A recipe with taps is refused with or without it", body)
+        one_sentence(self, body, r"(?i)recipe with taps", r"(?i)refused unless", r"product owner says yes", r"--allow-production-taps", r"(?i)that run")
+        one_sentence(self, body, r"(?i)recipe with taps runs", r"--allow-production-taps", r"(?i)product owner's yes", r"(?i)never on your own")
+        one_sentence(self, body, r"(?i)recipe that types text", r"(?i)refused on production", r"(?i)both flags")
 
     def test_the_skill_shows_detach_wait_and_findings_json(self):
         body = text()
