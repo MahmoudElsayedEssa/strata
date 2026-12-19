@@ -175,10 +175,11 @@ class ProfileLoadTest(ProfileCase):
         self.assertEqual(profile["app_frame_prefixes"], ["com.etisalat."])
         self.assertEqual(profile["no_capture_screens"],
                          ["SubscribeUsingNewCardActivity", "CashRoutingFlutterActivity"])
-        self.assertEqual(profile["login_activities"], [])
+        self.assertIn("MainLoginActivity", profile["login_activities"])
+        self.assertIn("CheckoutActivity", profile["blocked_screens"])
         self.assertEqual(profile["codesoul"], {"rules": "codesoul.rules.yaml", "branch": "Production"})
         self.assertIsNone(profile["snapshot"])
-        self.assertIsNone(profile["source"])
+        self.assertIn("registry_file", profile["source"])
 
     def test_profile_by_name_or_path(self):
         by_name = load_profile("myetisalat")

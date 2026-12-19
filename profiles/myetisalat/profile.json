@@ -1,19 +1,91 @@
 {
   "schema": "strata/1",
   "name": "myetisalat",
-  "packages": ["com.etisalat", "com.etisalat_testing"],
+  "packages": [
+    "com.etisalat",
+    "com.etisalat_testing"
+  ],
   "hosts": {
-    "production": ["mab.etisalat.com.eg"],
-    "test": ["stg.etisalat.eg"],
-    "neutral": ["api.twistmena.com"]
+    "production": [
+      "mab.etisalat.com.eg"
+    ],
+    "test": [
+      "stg.etisalat.eg"
+    ],
+    "neutral": [
+      "api.twistmena.com"
+    ]
   },
   "open": {
     "entry_activity": "com.etisalat.view.splash.SplashActivity",
     "deeplink_template": "https://app.eand.com.eg/?appScreen={id}"
   },
-  "app_frame_prefixes": ["com.etisalat."],
-  "no_capture_screens": ["SubscribeUsingNewCardActivity", "CashRoutingFlutterActivity"],
-  "login_activities": [],
-  "codesoul": {"rules": "codesoul.rules.yaml", "branch": "Production"},
-  "snapshot": null
+  "app_frame_prefixes": [
+    "com.etisalat."
+  ],
+  "no_capture_screens": [
+    "SubscribeUsingNewCardActivity",
+    "CashRoutingFlutterActivity"
+  ],
+  "login_activities": [
+    "MainLoginActivity",
+    "PasswordActivity",
+    "RegistrationActivity",
+    "RegistrationTypesActivity",
+    "NotEtisalatRegistrationActivity",
+    "SetPasswordActivity",
+    "ResetPasswordActivity",
+    "ChangePasswordActivity",
+    "WalletRegistrationStepsActivity"
+  ],
+  "codesoul": {
+    "rules": "codesoul.rules.yaml",
+    "branch": "Production"
+  },
+  "snapshot": null,
+  "source": {
+    "registry_file": "MyEtisalat/saytar/src/main/java/com/etisalat/deeplinking/models/DeeplinkRegistry.kt",
+    "registry_pattern": "cls = (?P<cls>[\\w.]+)::class\\.java,[^()]*?screenIdentifier = \"(?P<id>[^\"]+)\""
+  },
+  "blocked_screens": [
+    "CheckoutActivity",
+    "PaymentModuleActivity",
+    "PaymentMethodsActivity",
+    "GeneralPaymentMethodsActivity",
+    "GenericPaymentActivity",
+    "PayBillActivity",
+    "PayBillForOtherActivity",
+    "PayBillForOtherEntryActivity",
+    "PayBillPaymentMethodsActivity",
+    "PayWithNewCardActivity",
+    "ScratchCardPaymentActivity",
+    "ManageCreditCardsActivity",
+    "RechargePrepaidCreditCardActivity",
+    "RechargeOrPaymentActivity",
+    "BillPaymentActivity",
+    "AdslPayBillActivity",
+    "FawryPayBillActivity",
+    "CashPayBillActivity",
+    "CashPayBillOptionsActivity",
+    "CashPayBillForOthersActivity",
+    "CashRechargeActivity",
+    "CashRoutingFlutterActivity",
+    "CashResetPinActivity",
+    "RenewBundleWalletPinCodeActivity",
+    "BalanceTransferActivity",
+    "GatedCommunitiesPaymentActivity",
+    "SubscribeUsingNewCardActivity",
+    "HarleyConfirmBuyAddOnActivity",
+    "HarleyPurchasePlanConfirmationActivity",
+    "OTPWebViewActivity",
+    "PayfortOTPViewActivity",
+    "ValuOTPActivity",
+    "ValuPaymentMethodsActivity",
+    "CoinsPaymentActivity",
+    "WaffarhaPaymentMethodsActivity",
+    "SpecialDealsPaymentMethodsActivity",
+    "NFCCreditCardScannerActivity",
+    "PurchaseCallTonesBottomSheet",
+    "VerifayYourIdentityActivity"
+  ]
 }
