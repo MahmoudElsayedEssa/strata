@@ -1,7 +1,7 @@
 """The run folder: where one run keeps its files, and how to find, read and write them (FR-R1, FR-K5).
 
 `<runs>/<YYYY-MM-DD_HH-MM-SS>/` holds `events.ndjson`, `results.json`, the reports, the run's request, its pid
-file and its stop requests. Nothing here talks to a device. Every JSON file is written whole or not at all, so a
+file (removed once the final `results.json` is written) and its stop requests. Nothing here talks to a device. Every JSON file is written whole or not at all, so a
 reader (the report, `status`, the web page) never sees half a file.
 """
 import json
@@ -186,6 +186,22 @@ def write_pid(folder, pid=None):
     On Windows a venv launcher can be the first and the real interpreter the second; both live as long as the run.
     """
     write_json(Path(folder) / PID, {"pid": os.getpid() if pid is None else pid})
+
+
+def clear_pid(folder):
+    """Remove `run.pid` once the run's final `results.json` is written: a finished run must not look alive."""
+    try:
+        (Path(folder) / PID).unlink()
+    except OSError:  # a missing file included
+        pass  # best effort: `control.status` trusts final results over the pid file
+
+
+def results_final(folder):
+    """True when the `results.json` on disk has a final status (not missing, unreadable or `running`)."""
+    try:
+        return read_json(Path(folder) / RESULTS).get("status") not in (None, "running")
+    except (Refused, AttributeError):
+        return False
 
 
 def read_pid(folder):

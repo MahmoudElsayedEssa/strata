@@ -469,9 +469,16 @@ class RunTest(RunCase):
         self.assertEqual(self.fake_run.calls, [])
         self.assertEqual(self.event_types(outcome)[-1]["type"], "run-ended")
         self.assertEqual(self.event_types(outcome)[-1]["status"], "refused")
-        self.assertEqual(runfolder.read_pid(folder), os.getpid())
+        self.assertIsNone(runfolder.read_pid(folder))  # F3: results are written, the pid file is gone
         self.assertTrue((folder / "report.html").exists())
         self.assertEqual(self.locks_left(), [])
+
+    def test_the_pid_stays_when_the_final_results_are_not_saved(self):
+        """F3 R1/R3"""
+        with mock.patch.object(runner, "_save"):
+            outcome = runner.run(self.run_options(screens=("app",)), self.env())
+        self.assertFalse(runfolder.results_final(outcome.folder))
+        self.assertEqual(runfolder.read_pid(outcome.folder), os.getpid())
 
     def test_given_tests_skip_the_plan_loader_but_not_its_checks(self):
         _, _, _, tests = runner.tests_for(self.run_options(), self.env())
@@ -508,7 +515,7 @@ class RunTest(RunCase):
         self.assertEqual([r["runId"] for r in index["runs"]], [outcome.run_id])
         self.assertTrue((folder / "tests" / "t1" / "manifest.json").exists())
         self.assertTrue((folder / "tests" / "t1" / "bursts" / "b001.mks").exists())
-        self.assertEqual(runfolder.read_pid(folder), os.getpid())
+        self.assertIsNone(runfolder.read_pid(folder))  # F3: results are written, the pid file is gone
         again, given = runner.options_from_request(json.loads((folder / "request.json").read_text(encoding="utf-8")))
         self.assertEqual(again, options)
         self.assertEqual([t["id"] for t in given], ["t1"])

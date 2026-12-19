@@ -379,6 +379,14 @@ class ControlTest(unittest.TestCase):
         imported = [name for name in vars(control) if name in ("adb", "device", "prepare", "journal")]
         self.assertEqual(imported, [])
 
+    def test_a_finished_run_without_a_pid_file_keeps_its_results_status(self):
+        """F3"""
+        runfolder.write_pid(self.folder, 77)
+        runfolder.write_json(self.folder / runfolder.RESULTS, {"runId": RUN_ID, "status": "completed", "exitCode": 0,
+                                                              "restored": True, "tests": [], "findings": []})
+        runfolder.clear_pid(self.folder)
+        data = control.status(self.root, "latest", alive=lambda pid: self.fail("no pid to ask"))
+        self.assertEqual((data["status"], data["exitCode"]), ("completed", 0))
 
     def test_the_first_stop_asks_to_finish_and_the_second_to_stop_at_once(self):
         """FR-K4"""

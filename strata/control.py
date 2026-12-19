@@ -27,7 +27,7 @@ def detach(folder, popen=subprocess.Popen, os_name=os.name, executable=sys.execu
     Its output is appended to `<folder>/strata.log` (private); it has no stdin, no terminal and, on Windows, no window.
     `run.pid` holds the pid of the launched process or of the run itself, written before this returns (the run writes
     its own pid again at its start): on Windows a venv launcher can be the first and the real interpreter the second;
-    both live as long as the run. A child that dies before writing anything reads `interrupted`. On Windows the child breaks away from the job its parent
+    both live as long as the run. A child that dies before writing anything reads `interrupted`. Accepted race: the child may finish and remove `run.pid` before the parent writes it; status then trusts the final results. On Windows the child breaks away from the job its parent
     is in; where the job forbids that, it starts without breaking away.
     """
     folder = Path(folder)

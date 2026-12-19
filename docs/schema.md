@@ -103,7 +103,7 @@ Built-in recipes (`recipes/`): `bigtext`, `chaos`, `fast`, `largescreen` (stress
 ## request.json, run.pid, stop
 
 - `request.json`: `{"schema": "strata/1", "options": {<every run option, snake_case>}, "tests"?: [...], "plan"?: "<name>"}`; unknown option keys are refused. A detached run reads it back with the hidden `run --from-request <folder>`.
-- `run.pid`: `{"pid": <n>}`, written by the launcher with the child's pid, then by the run itself. A run whose pid is gone and whose `results.json` still says `running` reads `interrupted`.
+- `run.pid`: `{"pid": <n>}`, written by the launcher with the child's pid, then by the run itself; removed once the final `results.json` is written. A run whose pid is gone and whose `results.json` still says `running` reads `interrupted`.
 - `stop`: one `stop` line per request; level 1 means finish the current step, put the device back and write the report; level 2 (two lines, at most) stops at once, and the device is still put back.
 
 ## Command output under `--json`
