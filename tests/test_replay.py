@@ -744,8 +744,9 @@ class ReplayStepsTest(unittest.TestCase):
         replay_test = {"folder": str(folder), "bursts": [{"n": 1, "seed": None, "eventsFile": "bursts/b001.mks"}], "stressors": []}
         r = tb.rig(self, events_planned=3, test_extra={"replay": replay_test})
         result = r.run()
-        self.assertEqual(r.device.scripts, [HEADER + "Tap(100,200)\nDispatchPress(KEYCODE_BACK)\n",
-                                            HEADER + "Tap(300,400)\nTap(310,410)\n"])
+        # a `stay` test: the first read (depth 2) is the record, so the Back that ends step 1 is cut from what is sent; the recorded file keeps it (T-005 1c)
+        self.assertEqual(r.device.scripts, [HEADER + "Tap(100,200)\n", HEADER + "Tap(300,400)\nTap(310,410)\n"])
+        self.assertEqual(result["bursts"][0]["backSkipped"], 1)
         self.assertEqual(r.device.log.count(tb.FRONT_TASK), 2)  # the front is read before each step
         for run in r.indexes(tb.MONKEY):
             self.assertIn(tb.FRONT_TASK, r.device.log[:run])

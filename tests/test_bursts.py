@@ -233,7 +233,7 @@ def boundary_commands(device):
 
 class BurstTest(unittest.TestCase):
     def test_event_list_is_saved_in_the_test_folder_before_it_is_sent(self):
-        r = rig(self, events_planned=100)
+        r = rig(self, events_planned=100, recipe={"stay": "roam"})
         seen = []
 
         def check(text):
@@ -249,7 +249,7 @@ class BurstTest(unittest.TestCase):
         self.assertEqual((r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8"), r.device.burst_scripts[0])
 
     def test_bursts_spend_the_event_budget(self):
-        r = rig(self, events_planned=250)
+        r = rig(self, events_planned=250, recipe={"stay": "roam"})
         result = r.run()
         self.assertEqual([b["events"] for b in result["bursts"]], [100, 100, 50])
         self.assertEqual(result["events"], {"planned": 250, "sent": 250})
@@ -1217,7 +1217,7 @@ class StepLoopTest(unittest.TestCase):
         self.assertEqual((result["state"], result["events"]["sent"]), ("passed", 20))  # a left-out Back still spends its place
 
     def test_a_back_with_two_screens_in_the_task_is_sent(self):
-        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r = rig(self, recipe={**BACKS_RECIPE, "stay": "roam"}, events_planned=20)
         r.device.depth = 2
         result = r.run()
         written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
@@ -1352,6 +1352,99 @@ class StepLoopTest(unittest.TestCase):
         self.assertEqual((result["state"], len(result["bursts"]), r.device.runs), ("aborted", 3, 0))
         self.assertIn("3 times before any input landed", result["reason"])
         self.assertTrue(result["reason"].startswith("input left the app:"))
+
+
+class StayBackTest(unittest.TestCase):
+    """T-005 step 1c (G8, D9): in a `stay` test Back goes in only when the task holds more screens than when the
+    tested screen was opened; a roam test keeps the two-screen rule."""
+
+    def sent(self, r):
+        return [line for text in r.device.scripts for line in events._script_lines(text)]
+
+    def test_a_back_at_the_opened_depth_is_left_out(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r.device.depth = 2
+        result = r.run()
+        written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+        backs = events._script_lines(written).count(events.BACK_LINE)
+        self.assertGreater(backs, 0)
+        self.assertNotIn(events.BACK_LINE, self.sent(r))
+        first = result["bursts"][0]
+        self.assertEqual(first["backSkipped"], backs)
+        self.assertNotIn("cut", first)
+        self.assertEqual(result["reopens"], 0)
+        self.assertEqual(result["events"]["sent"], 20)
+
+    def test_a_back_above_the_opened_depth_is_sent(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r.device.task_answers = [MAIN_TASK]  # the first read (depth 2) is the record
+        r.device.depth = 3
+        result = r.run()
+        self.assertIn(events.BACK_LINE, self.sent(r))
+        self.assertGreater(len(r.device.scripts), 1)
+        self.assertNotIn("cut", result["bursts"][0])
+
+    def test_the_opened_depth_is_read_again_after_each_open(self):
+        r = rig(self, recipe={"burst": 45, "mix": {"tap": 50, "back": 50}}, events_planned=135)
+        r.device.task_answers = [MAIN_TASK, LAUNCHER_TASK]  # burst 1 opens at depth 2, then another app comes to the front
+        r.device.depth = 3                                  # every read after that says 3
+        r.device.on(OPEN, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+        r.device.monkey_output = lambda run, script: r.device.answers.update({FRONT: LAUNCHER}) if run == 1 else None
+        result = r.run()
+        self.assertTrue(result["bursts"][0]["reopened"])
+        later = r.device.burst_scripts[1:]
+        self.assertTrue(later)
+        for text in later:
+            self.assertNotIn(events.BACK_LINE, events._script_lines(text))  # the record is 3 now, not 2
+        self.assertTrue(any(b.get("backSkipped") for b in result["bursts"][1:]))
+
+    def test_the_first_step_after_an_open_never_sends_its_back(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "bursts").mkdir()
+        text = events.HEADER + f"Tap(1,1)\n{events.BACK_LINE}\nTap(2,2)\n"
+        (Path(folder.name) / "bursts" / "b001.mks").write_text(text, encoding="utf-8")
+        replay = {"folder": folder.name, "bursts": [{"n": 1, "seed": None, "eventsFile": "bursts/b001.mks"}], "stressors": []}
+        r = rig(self, events_planned=3, test_extra={"replay": replay})
+        r.device.depth = 3  # the first read is the record, so the Back is at the opened depth
+        result = r.run()
+        self.assertEqual(r.device.scripts, [events.HEADER + "Tap(1,1)\n", events.HEADER + "Tap(2,2)\n"])
+        self.assertEqual(result["bursts"][0]["backSkipped"], 1)
+
+    def test_a_depth_that_reads_zero_never_permits_back(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r.device.task_answers = [task(PACKAGE, MAIN, 0)]  # the record is 0 (no Hist lines)
+        r.device.depth = 1                                # every later read is 1: above 0, but only one screen
+        result = r.run()
+        self.assertNotIn(events.BACK_LINE, self.sent(r))
+        self.assertGreater(result["bursts"][0]["backSkipped"], 0)
+
+    def test_the_record_holds_across_bursts_with_no_reopen(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=40)
+        r.device.task_answers = [MAIN_TASK]  # burst 1 reads depth 2: the record
+        r.device.depth = 3                   # burst 2 reads depth 3
+        result = r.run()
+        self.assertEqual(result["reopens"], 0)
+        self.assertGreater(len(result["bursts"]), 1)
+        self.assertNotIn(events.BACK_LINE, events._script_lines(r.device.scripts[0]))
+        self.assertIn(events.BACK_LINE, events._script_lines("".join(r.device.scripts[1:])))
+
+    def test_the_record_is_the_passing_read_when_the_first_read_is_cut(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=40)
+        r.device.task_answers = [task("com.miui.home", "com.miui.home.launcher.Launcher", 5, 1), MAIN_TASK]
+        r.device.depth = 3
+        result = r.run()
+        self.assertTrue(result["bursts"][0]["cut"].startswith("input left the app:"))
+        self.assertIn(events.BACK_LINE, self.sent(r))  # the record is 2 (the passing read), not the cut read's 5
+
+    def test_a_roam_test_keeps_the_two_screen_rule(self):
+        r = rig(self, recipe={**BACKS_RECIPE, "stay": "roam"}, events_planned=20)
+        r.device.depth = 2
+        result = r.run()
+        written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
+        self.assertEqual(self.sent(r), events._script_lines(written))
+        self.assertIn(events.BACK_LINE, self.sent(r))
+        self.assertNotIn("backSkipped", result["bursts"][0])
 
 
 class RealHooksTest(unittest.TestCase):
