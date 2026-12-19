@@ -196,6 +196,19 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((options.plan, options.yes, options.allow_production_backend, options.json, options.dry_run),
                          ("nightly", True, True, True, True))
 
+    def test_allow_production_taps_reaches_the_runner(self):
+        run = self.patch("strata.runner.run")
+        call("run", "--allow-production-backend", "--allow-production-taps")
+        self.assertIs(run.call_args[0][0].allow_production_taps, True)
+        run.reset_mock()
+        call("run")
+        self.assertIs(run.call_args[0][0].allow_production_taps, False)
+        replay = self.patch("strata.launch.replay", return_value=runner.Outcome(0, "run-2", None))
+        call("replay", "t1", "--run", "x", "--allow-production-backend", "--allow-production-taps")
+        self.assertIs(replay.call_args[0][0].allow_production_taps, True)
+        call("replay", "t1", "--run", "x")
+        self.assertIs(replay.call_args[0][0].allow_production_taps, False)
+
     def test_run_detach_and_the_hidden_from_request_go_to_launch(self):
         run = self.patch("strata.runner.run")
         detach = self.patch("strata.launch.detach", return_value=runner.Outcome(0, "run-1", None))
@@ -587,7 +600,8 @@ class CommandLineTest(unittest.TestCase):
             cli.parser().parse_args(["run", "--a", "--y", "--from", "X"])
         for argv in (["run", "--a"], ["run", "--y"], ["run", "--allow"], ["run", "--allow-prod"], ["run", "--from", "X"],
                      ["replay", "t1", "--run", "x", "--a"], ["replay", "t1", "--run", "x", "--y"],
-                     ["run", "--det"], ["run", "--dry"]):
+                     ["run", "--det"], ["run", "--dry"], ["run", "--allow-production-t"],
+                     ["replay", "t1", "--run", "x", "--allow-production-t"]):
             with self.subTest(argv=argv):
                 code, out, err = call(*argv)
                 self.assertEqual(code, 2)

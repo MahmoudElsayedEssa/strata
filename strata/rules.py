@@ -29,7 +29,7 @@ def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool, taps:
     """Return (to_run, not_run). Only the class "test" is trusted; any other value gets production rules."""
     if cls == "test":
         return list(tests), []
-    if not acknowledged:
+    if acknowledged is not True:
         raise Refused(
             "The backend is %s: nothing may run without %s; recipes with taps also need %s. "
             "Add the flag if you know where you are." % (cls, ACK_FLAG, TAPS_FLAG)

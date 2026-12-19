@@ -134,6 +134,13 @@ class ProductionTapsTest(unittest.TestCase):
                     allowed([MONKEY], "production", True, False, taps=taps, profile=READY)
                 self.assertIn(TAPS_FLAG, str(caught.exception))
 
+    def test_only_a_real_true_acknowledges_the_backend(self):
+        for acknowledged in (1, "true", [1], "yes"):
+            with self.subTest(acknowledged=acknowledged):
+                with self.assertRaises(Refused) as caught:
+                    allowed([SWEEP], "production", acknowledged, False)
+                self.assertIn(FLAG, str(caught.exception))
+
     def test_missing_acknowledgement_names_both_flags(self):
         with self.assertRaises(Refused) as caught:
             allowed([SWEEP], "production", False, False)

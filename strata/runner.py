@@ -29,7 +29,8 @@ from strata.errors import Refused
 from strata.runlog import RunLog
 
 SCHEMA = "strata/1"
-_FLAGS = ("dry_run", "detach", "json", "yes", "allow_production_backend", "skip_refused", "no_captures")
+_FLAGS = ("dry_run", "detach", "json", "yes", "allow_production_backend", "allow_production_taps",
+          "skip_refused", "no_captures")
 _TEXT_LISTS = ("screens", "recipes")
 _TEXT_OR_NONE = ("profile", "device", "package", "plan", "from_request")
 _WHOLE_OR_NONE = ("events", "seed")
@@ -51,6 +52,7 @@ class Options:
     json: bool = False
     yes: bool = False
     allow_production_backend: bool = False
+    allow_production_taps: bool = False
     skip_refused: bool = False
     no_captures: bool = False
     runs: str = "strata-runs"
@@ -176,7 +178,8 @@ def dry_run(options, env=None, tests=None):
             env=env.environ, journal_folder=env.journal_folder)
         cold = prepare.passive_backend(prepared)
         report = plan.dry_run(tests, cold.backend.cls, options.allow_production_backend, prepared.skipped,
-                              captures_off=options.no_captures)
+                              captures_off=options.no_captures, taps=options.allow_production_taps,
+                              profile=prepared.profile)
     except Refused as error:
         return refusal(options, env, error)
     if options.json:
@@ -415,6 +418,30 @@ def _has_kept_capture(findings, tests):
     return any(kept(f.get("evidence")) for f in findings) or any(kept(t) for t in tests)
 
 
+def _acknowledged(options):
+    """The flags the person gave for a production or unknown backend, as the results show them (FR-S3)."""
+    both = options.allow_production_taps is True and options.allow_production_backend is True
+    return rules.ACK_FLAG + (" " + rules.TAPS_FLAG if both else "")
+
+
+def _taps_after_a_switch(options, context, tests):
+    """A run that began on a test backend and kept tap tests after a switch to production records both flags (FR-S3)."""
+    by_id = {t["id"]: t for t in tests}
+    seen = {"switched": False}
+
+    def listen(record):
+        if record.get("type") != "test-ended" or "acknowledged" in context:
+            return
+        if record.get("state") != "notrun" and seen["switched"]:
+            recipe = (by_id.get(record.get("test")) or {}).get("recipe")
+            if isinstance(recipe, dict) and recipe.get("noTap") is not True and options.allow_production_taps is True \
+                    and options.allow_production_backend is True:
+                context["acknowledged"] = _acknowledged(options)
+        if str(record.get("reason") or "").startswith("backend changed"):
+            seen["switched"] = True
+    return listen
+
+
 def _end_observer(observer, recording, errors, ending):
     """The observer's end of the run (a backend change left, the leak wait, the findings), done once; never raises.
 
@@ -648,7 +675,7 @@ def run(options, env=None, tests=None):
             cold = prepare.cold_start(prepared, env.clock, env.sleep, env.spawn or _in_a_daemon_thread)
             context["backend"] = results.backend_block(cold.backend, cold.calls, cold.decided_at)
             if options.allow_production_backend and cold.backend.cls != "test":
-                context["acknowledged"] = rules.ACK_FLAG
+                context["acknowledged"] = _acknowledged(options)
             observer = observe.Observer(prepared.device, prepared.journal, prepared.profile, prepared.app,
                                         prepared.policy, recording, cold.backend, run_id, spawn=env.spawn,
                                         clock=env.clock, sleep=env.sleep,
@@ -661,6 +688,7 @@ def run(options, env=None, tests=None):
             recording.add(results_writer)
             recording.add(manifest_writer)
             recording.add(observer.on_event)
+            recording.add(_taps_after_a_switch(options, context, tests))
             recording.add(lambda record: ended.update(
                 {record.get("test"): (record.get("state"), record.get("reason"))}) if record.get("type") == "test-ended" else None)
             hooks = recorder.Hooks(observer, manifest_writer, report=lambda test_id, detail: recording.emit(
@@ -673,7 +701,7 @@ def run(options, env=None, tests=None):
                 before_run_ended=lambda: _end_observer(observer, recording, results_writer.strata_errors, ending))
             summary = engine.run_plan(
                 session, tests, cold.backend.cls, acknowledged=options.allow_production_backend,
-                skip_refused=options.skip_refused, max_minutes=meta["maxMinutes"], run_id=run_id,
+                taps=options.allow_production_taps, skip_refused=options.skip_refused, max_minutes=meta["maxMinutes"], run_id=run_id,
                 run_test=env.run_test)
         except Refused as error:  # NotRestored too
             _guarded(lambda: _drop_writers(recording))  # as on the success path

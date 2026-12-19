@@ -27,8 +27,8 @@ from tests.test_prepare import (ADB, APP_PID, CLOCK_NOW, PACKAGE, PROFILE, PS, S
 PLANS = Path(__file__).parent / "fixtures" / "plans"
 RECENT = "logcat -d -t 2000"
 DESIGNED = ("profile", "device", "package", "screens", "recipes", "plan", "events", "seed", "max_minutes", "dry_run",
-            "detach", "json", "yes", "allow_production_backend", "skip_refused", "no_captures", "runs",
-            "from_request", "replay")
+            "detach", "json", "yes", "allow_production_backend", "allow_production_taps", "skip_refused", "no_captures",
+            "runs", "from_request", "replay")
 
 
 class RunnerCase(unittest.TestCase):
@@ -200,7 +200,7 @@ class RequestTest(RunnerCase):
         values = dict(profile="shop", device="emulator-5554", package=PACKAGE, screens=("Home", "PayBill"),
                       recipes=("taps", "sweep"), plan="checkout", events=120, seed=9, max_minutes=2.5,
                       dry_run=True, detach=True, json=True, yes=True, allow_production_backend=True,
-                      skip_refused=True, no_captures=True, runs="out", from_request="/x/y",
+                      allow_production_taps=True,                      skip_refused=True, no_captures=True, runs="out", from_request="/x/y",
                       replay={"target": "F-0001", "run": "r1", "untilFirst": True})
         self.assertEqual(sorted(values), sorted(DESIGNED))
         return runner.Options(**values)
@@ -234,6 +234,8 @@ class RequestTest(RunnerCase):
             ("no options", {"schema": "strata/1"}, "options"),
             ("an unknown option", {"schema": "strata/1", "options": {"dry_runs": True}}, "dry_runs"),
             ("a text flag", {"schema": "strata/1", "options": {"yes": "true"}}, "yes"),
+            ("a text taps flag", {"schema": "strata/1", "options": {"allow_production_taps": "true"}},
+             "allow_production_taps"),
             ("a text for screens", {"schema": "strata/1", "options": {"screens": "home"}}, "screens"),
             ("a number among the screens", {"schema": "strata/1", "options": {"screens": ["Home", 1]}}, "screens"),
             ("a number among the recipes", {"schema": "strata/1", "options": {"recipes": ["taps", 1]}}, "recipes"),
@@ -520,8 +522,83 @@ class RunTest(RunCase):
         self.assertFalse([c for c in self.device.log if c.startswith("monkey")])
         self.assertEqual(self.locks_left(), [])
         self.assertTrue(any("strata: " in line for line in self.err))
+        self.assertIn("--allow-production-taps", data["reason"])
         self.assertTrue((outcome.folder / "report.html").exists())
         self.assertEqual(Journal(self.device, EMULATOR_SERIAL, self.journal).pending(), [])
+
+    def ready_profile(self):
+        path = self.profile_folder / "profile.json"
+        profile = json.loads(path.read_text(encoding="utf-8"))
+        profile.update({"blocked_screens": ["com.shop.PayActivity"], "login_activities": ["com.shop.LoginActivity"]})
+        path.write_text(json.dumps(profile), encoding="utf-8")
+
+    def test_a_tap_recipe_on_production_runs_with_both_flags(self):
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        options = self.run_options(allow_production_backend=True, allow_production_taps=True)
+        outcome = runner.run(options, self.env(run_test=self.fake_test()))
+        data = self.results_of(outcome)
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
+        self.assertEqual(data["tests"][0]["state"], "passed")
+        self.assertIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
+
+    def test_a_tap_recipe_on_production_with_both_flags_needs_the_profile_lists(self):
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        options = self.run_options(allow_production_backend=True, allow_production_taps=True)
+        outcome = runner.run(options, self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 2)
+        self.assertIn("blocked_screens", self.results_of(outcome)["reason"])
+        self.assertFalse([c for c in self.device.log if c.startswith("monkey")])
+
+    def test_yes_and_json_never_stand_in_for_the_taps_flag(self):
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        options = self.run_options(allow_production_backend=True, yes=True, json=True)
+        outcome = runner.run(options, self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 2)
+        self.assertIn("--allow-production-taps", self.results_of(outcome)["reason"])
+
+    def test_a_taps_flag_without_the_backend_flag_is_refused(self):
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
+        outcome = runner.run(self.run_options(allow_production_taps=True), self.env(run_test=self.fake_test()))
+        self.assertEqual(outcome.exit_code, 2)
+        self.assertIn("--allow-production-backend", self.results_of(outcome)["reason"])
+
+    def test_a_switch_to_production_that_keeps_tap_tests_records_the_taps_opt_in(self):
+        self.ready_profile()
+        self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+        why = "backend changed: mab.etisalat.com.eg"
+        switch = self.fake_test(state="aborted", reason=why)
+        passed = self.fake_test()
+
+        def run_test(session, test):
+            if test["id"] != "t1":
+                return passed(session, test)
+            result = switch(session, test)
+            result["signal"] = "backend"
+            return result
+        options = self.run_options(screens=("Home", "PayBill"), allow_production_backend=True,
+                                   allow_production_taps=True)
+        outcome = runner.run(options, self.env(run_test=run_test))
+        data = self.results_of(outcome)
+        self.assertEqual(data["backend"]["class"], "test")
+        self.assertEqual([t["state"] for t in data["tests"]][1:], ["passed"])
+        self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
+
+    def test_a_run_on_test_without_a_switch_records_no_acknowledgement(self):
+        self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
+        options = self.run_options(allow_production_backend=True, allow_production_taps=True)
+        outcome = runner.run(options, self.env(run_test=self.fake_test()))
+        self.assertNotIn("acknowledged", self.results_of(outcome))
+
+    def test_options_from_request_takes_allow_production_taps_only_as_true(self):
+        options, _ = runner.options_from_request({"schema": "strata/1", "options": {"allow_production_taps": True}})
+        self.assertIs(options.allow_production_taps, True)
+        with self.assertRaises(Refused) as caught:
+            runner.options_from_request({"schema": "strata/1", "options": {"allow_production_taps": "true"}})
+        self.assertIn("allow_production_taps", str(caught.exception))
 
     def test_skip_refused_runs_the_rest_and_marks_the_others(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
