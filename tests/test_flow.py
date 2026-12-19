@@ -75,6 +75,16 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(flow.Flow().to_dict(), {"screens": [], "moves": [], "maxLevel": 0})
 
 
+class RelabelTest(unittest.TestCase):
+    def test_relabel_merges_the_labels_into_an_existing_move(self):  # R10
+        f = flow.Flow()
+        f.move("a.A", "a.B", 1, "left", "tap", ["x"])
+        f.move("a.A", "a.B", 1, "followed", "tap", ["y", "z"])
+        f.relabel(("a.A", "a.B"), "followed", "left")
+        moves = f.to_dict()["moves"]
+        self.assertEqual([(m["outcome"], m["count"], m["via"]) for m in moves], [("left", 2, ["x", "y", "z"])])
+
+
 class LevelTest(unittest.TestCase):
     def test_level_is_depth_above_the_opened_depth(self):
         self.assertEqual(flow.level(3, 2), 1)

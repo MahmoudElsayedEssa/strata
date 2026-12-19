@@ -1295,6 +1295,40 @@ class EndTest(unittest.TestCase):
                 self.assertEqual([f["kind"] for f in found if f["kind"] == "http-error"], expected)
                 self.assertEqual(r.end()["metrics"]["http"]["killedByStress"], killed)
 
+    def socket_closed(self, time, tid=7, pid=PID):
+        return [line(time, "--> GET https://staging.example.test/api/a", "okhttp.OkHttpClient", level="D", tid=tid, pid=pid),
+                line(time, "<-- HTTP FAILED: java.net.SocketException: Socket closed", "okhttp.OkHttpClient", level="D", tid=tid, pid=pid)]
+
+    def test_socket_closed_at_event_1_after_a_recovery_is_counted_not_a_finding(self):  # F1 R1
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.observer.on_event({"type": "recovery", "test": "t1", "burst": 1, "detail": "force-stop"})
+        found = r.burst(2, [marker("10:00:03.000", "t1b2e1")] + self.socket_closed("10:00:03.100"), pids=(PID + 1,), now="10:00:04.000")
+        self.assertEqual([f["kind"] for f in found if f["kind"] == "http-error"], [])
+        self.assertEqual(r.end()["metrics"]["http"]["killedByStress"], 1)
+
+    def test_a_kill_does_not_carry_over_into_the_burst_after_next(self):  # F1 R1
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.observer.on_event({"type": "stressor", "test": "t1", "burst": 2, "name": "process_death", "label": "x",
+                             "effect": "applied", "detail": "", "values": {}})
+        r.burst(2, [marker("10:00:03.000", "t1b2e1")], pids=(PID + 1,), now="10:00:04.000")
+        found = r.burst(3, [marker("10:00:05.000", "t1b3e1")] + self.socket_closed("10:00:05.100", pid=PID + 1), pids=(PID + 1,), now="10:00:06.000")
+        self.assertEqual([f["kind"] for f in found if f["kind"] == "http-error"], ["http-error"])
+        self.assertEqual(r.end()["metrics"]["http"]["killedByStress"], 0)
+
+    def test_event_11_is_not_event_1_in_the_real_marker_shape(self):  # F1 R2
+        r = Rig(self)
+        r.start()
+        r.burst(1, [line("10:00:01.000", "tick")], now="10:00:02.000")
+        r.observer.on_event({"type": "stressor", "test": "t1", "burst": 2, "name": "process_death", "label": "x",
+                             "effect": "applied", "detail": "", "values": {}})
+        rows = [marker("10:00:03.000", "t1b2e1"), marker("10:00:03.100", "t1b2e11")] + self.socket_closed("10:00:03.200")
+        found = r.burst(2, rows, pids=(PID + 1,), now="10:00:04.000")
+        self.assertEqual([f["kind"] for f in found if f["kind"] == "http-error"], ["http-error"])
+
     def test_end_run_adds_nothing_in_this_step(self):
         r = Rig(self)
         self.assertEqual(r.observer.end_run(), [])

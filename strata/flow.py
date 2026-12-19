@@ -131,6 +131,25 @@ class Flow:
         if level is not None:
             self._max = max(self._max, level)
 
+    def relabel(self, pair, old, new):
+        """One move (from, to) of outcome `old` is counted under `new` instead (the outcome is known later)."""
+        if not pair:
+            return
+        key = (full(pair[0]), full(pair[1]), old)
+        item = self._moves.get(key)
+        if item is None:
+            return
+        item["count"] -= 1
+        if item["count"] <= 0:
+            del self._moves[key]
+        target = self._moves.get((key[0], key[1], new))
+        if target is None:
+            target = self._moves[(key[0], key[1], new)] = dict(item, count=0, via=list(item["via"]), outcome=new)
+        target["count"] += 1
+        for name in item["via"]:
+            if name not in target["via"] and len(target["via"]) < VIA_MAX:
+                target["via"].append(name)
+
     def left(self, activity, reason):
         item = self._screen(activity)
         if item is None:

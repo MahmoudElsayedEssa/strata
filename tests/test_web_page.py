@@ -858,10 +858,6 @@ class PageTextTest(unittest.TestCase):
         self.assertIn("flex: none", rule)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 FLOW = {"screens": [{"activity": "ConsumptionActivity", "screen": "s1", "level": 0, "visits": 2, "steps": 5, "events": 9, "left": {"cut": 1}, "tree": None},
                     {"activity": "MobileInternetActivity", "screen": None, "level": 1, "visits": 1, "steps": 2, "events": 3, "left": {}, "tree": None}],
         "moves": [{"from": "ConsumptionActivity", "to": "MobileInternetActivity", "level": 1, "count": 3, "by": "tap", "via": ["Buy <b>x</b>"], "outcome": "followed"}],
@@ -881,7 +877,7 @@ class FlowViewTest(unittest.TestCase):
         self.assertIn("Buy <b>x</b>", text)  # shown as text
         self.assertIn("testDetail", read("app.js"))
         self.assertIn("flowView(t.flow)", snippet(read("app.js"), "testDetail"))
-        self.assertEqual(run_node(FAKE_DOM + "\n" + pieces(self.NAMES) + "\nconsole.log(JSON.stringify([flowView(undefined), flowView({})]));")[0], None)
+        self.assertEqual(run_node(FAKE_DOM + "\n" + pieces(self.NAMES) + "\nconsole.log(JSON.stringify([flowView(undefined), flowView({})]));"), [None, None])
 
     def test_live_shows_the_last_screen_event(self):
         names = ["own", "MAX_ROWS", "newModel", "testOf", "burstOf", "foldEvents", "h", "append", "PROPS", "mono", "said", "fmt", "screenNow"]
@@ -893,9 +889,29 @@ console.log(JSON.stringify([screenNow(m).text, screenNow(newModel())]));""")
         self.assertIn("followed", out[0])
         self.assertIsNone(out[1])
 
+    def test_live_shows_via_and_forgets_the_screen_when_a_test_starts(self):  # 6b R1
+        names = ["own", "MAX_ROWS", "newModel", "testOf", "burstOf", "foldEvents", "h", "append", "PROPS", "mono", "said", "fmt", "screenNow"]
+        out = run_node(FAKE_DOM + "\n" + pieces(names) + """
+const m = newModel();
+foldEvents(m, [{type: 'screen', test: 't1', burst: 2, from: 'A', to: 'B', level: 1, outcome: 'cut', by: 'tap', via: ['Go']}]);
+const shown = screenNow(m).text;
+foldEvents(m, [{type: 'test-started', test: 't2', screen: 's', recipe: 'r', bursts: 1}]);
+console.log(JSON.stringify([shown, screenNow(m)]));""")
+        self.assertIn("Go", out[0])
+        self.assertIsNone(out[1])
+
+    def test_a_flow_with_screens_only_has_no_empty_moves_list(self):  # 6b R1
+        names = FlowViewTest.NAMES
+        out = run_node(FAKE_DOM + "\n" + pieces(names) + "\nconsole.log(JSON.stringify(flowView(%s).kids.filter(c => c && c.tag === 'ul').length));" % json.dumps({"screens": FLOW["screens"], "moves": []}))
+        self.assertEqual(out, 1)
+
     def test_flow_labels_go_through_the_safe_element_helper(self):  # FR-S10
         script = read("app.js")
         for name in ("flowView", "screenNow"):
             body = snippet(script, name)
             self.assertNotRegex(body, r"innerHTML|outerHTML|insertAdjacentHTML|document\.write")
             self.assertIn("h(", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

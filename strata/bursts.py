@@ -8,6 +8,7 @@ Strata ends only this test, in exactly one state (FR-K6); the plan goes on (the 
 """
 from pathlib import Path
 
+import os
 import re
 
 from strata import elements, events, flow, measure, monkey, ready, recipes, redact, screens
@@ -15,7 +16,6 @@ from strata.adb import DeviceTimeout
 from strata.boundary import BACK_COMMAND, Boundary, _listed
 from strata.captures import make_private_folder
 from strata.engine import blank_result
-from strata.evidence import _write_private
 from strata.guard import Guard
 from strata.observe import BACKEND_CHANGED
 
@@ -29,6 +29,7 @@ DEFAULT_THROTTLE_MS = 250
 EXPECTED_AFTER_CUT = "Monkey printed something unexpected"  # what a Monkey that was killed prints (monkey.py makes it alone)
 HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
 TESTED_CUT = "input left the tested screen"  # the cut of a stay test; with `follow` it may be a screen to follow (D02)
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"COM{n}" for n in range(1, 10)} | {f"LPT{n}" for n in range(1, 10)}
 BACK_SETTLE = 0.3  # seconds after a leaving Back, before the front is read again
 BLOCKED_OPENED = re.compile(r"^blocked screen (\S+) opened$")  # the log watcher's cut text
 
@@ -113,6 +114,7 @@ class _Test:
         self.on_followed = False    # the step being built goes to a followed screen, not the tested one
         self.follow_entry = {}      # the catalogue entry of that screen (D06), else {}
         self.after_front = None     # the front read after the dump of this step, else None
+        self.followed_move = None   # (from, to) of the last move into a followed screen
         self.leaving = False        # the front read being fed to the flow is a followed screen that is left without a tap
         self.leave_reason = None    # why the dump of a followed screen sends no step (D05), else None
         self.moved_reason = None    # the leave reason the read after the dump found (the screen is no longer captured), else None
@@ -169,7 +171,7 @@ class _Test:
     def _open(self):
         s = self.session
         self.open_depth = None  # the first front read after each open (start, reopen, recovery) records it (G8)
-        self.last_screen = None  # a reopen is not a move
+        self.last_screen = self.followed_move = None  # a reopen is not a move
         try:
             opened = screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, self.journal,
                                          s.policy, s.clock, s.sleep)
@@ -261,7 +263,7 @@ class _Test:
         reached, landed, run, cut, stopped_by = sent
         if cut:
             burst["cut"] = cut
-            self.last_screen = None  # the boundary leaves the cut screen (Back or reopen): that return is no move
+            self.last_screen = self.followed_move = None  # the boundary leaves the cut screen (Back or reopen): that return is no move
         burst["stoppedBy"] = stopped_by
         self.crashed = self.crashed or stopped_by is not None
         self.empty_cuts = self.empty_cuts + 1 if cut and landed == 0 else 0
@@ -344,7 +346,7 @@ class _Test:
                     if after is None:
                         cut = "front not readable: no input sent"
                         break
-                    if flow.full(after[1]) != flow.full(front[1]) or not self._back_allowed(after[2]) \
+                    if after[:2] != front[:2] or not self._back_allowed(after[2]) \
                             or (flow.level(after[2], self.open_depth) or 0) < 1:
                         changed += 1
                         if changed > self.follow[0] + 1:
@@ -352,9 +354,14 @@ class _Test:
                             break
                         pending = plan  # the screen is not the one dumped: the next front read decides, no Back now
                         continue
+                    if backs == 0 and self.visit[1] == 0 and self.followed_move \
+                            and flow.full(self.followed_move[1]) == flow.full(front[1]):
+                        self.flow.relabel(self.followed_move, "followed", "left")  # the dump decided: the way in was a left screen
+                        self.followed_move = None
                     backs, cut = self._leave_followed(front, self.leave_reason, burst, backs)
                     if cut:
                         break
+                    changed = 0  # a Back was sent: the next changes count from zero
                     pending = plan
                     continue
             elif self.replay_aims and _tap_lines(step):  # a recorded tap is looked at against a fresh tree; the file stays as it is
@@ -502,15 +509,29 @@ class _Test:
         if not key or key in self.trees or self.folder is None:
             return
         base = re.sub(r"[^A-Za-z0-9_$-]", "_", flow.simple(key)) or "screen"
-        name, number = base, 1
-        while f"screens/{name}.ui.xml" in self.trees.values():
-            number += 1
-            name = f"{base}-{number}"
-        relative = f"screens/{name}.ui.xml"
+        if base.split(".")[0].upper() in WINDOWS_RESERVED:
+            base = f"{base}_"  # CON, NUL, COM1 ... cannot be file names on Windows
+        taken = {value.lower() for value in self.trees.values()}  # file systems may ignore case
         try:
             make_private_folder(str(self.folder / "screens"))
+            taken |= {f"screens/{name}".lower() for name in os.listdir(str(self.folder / "screens"))}
             patterns = tuple(self.session.profile.get("redact_patterns") or ())
-            _write_private(str(self.folder / relative), redact.redact(text or "", patterns).encode("utf-8"))
+            data = redact.redact(text or "", patterns).encode("utf-8")
+            number = 1
+            while True:
+                name = base if number == 1 else f"{base}-{number}"
+                relative = f"screens/{name}.ui.xml"
+                number += 1
+                if relative.lower() in taken:
+                    continue
+                try:
+                    descriptor = os.open(str(self.folder / relative),
+                                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+                except FileExistsError:
+                    continue  # never overwrite or follow what is already there
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(data)
+                break
         except Exception:
             return
         self.trees[key] = relative
@@ -532,7 +553,7 @@ class _Test:
         counts["targets"] += len(found)
         counts["skipped"] += elements.withheld_count(items, self.area, texts, ids)  # inner points are copies, not clickable in the dump
         counts["outside"] += elements.outside_count(items, self.area)
-        counts["inner"] += elements.inner_count(items, self.area, texts, ids)
+        counts["inner"] += sum(1 for item in found if item.inner)
         if not found:
             return self._aim_note(f"No element on {activity} may be tapped (none, or all on the skip list); its taps were left out.")
         return found
@@ -689,6 +710,8 @@ class _Test:
         by = by or self.last_by
         via = self.last_via if by == self.last_by else []
         self.flow.move(frm, to, level, outcome, by, via)
+        if outcome == "followed":
+            self.followed_move = (frm, to)
         self._emit("screen", test=self.id, burst=self.burst_n, **{"from": flow.simple(frm)}, to=flow.simple(to),
                    level=level, outcome=outcome, by=by, via=list(via))
 

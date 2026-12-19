@@ -608,7 +608,8 @@ class Observer:
 
             collect(step("scanner", lambda: t.scanner.feed(row)))
             if own:
-                t.tracker.killed_by_stress = t.killed and not t.past_first  # event 1 after a kill by Strata (F1)
+                t.tracker.killed_by_stress = t.killed and not t.past_first  # F1: the window runs from the kill (a killing stressor applied, or a recovery's force-stop) until the second marker
+                # (event 2 or later) of that burst or the burst's boundary, whichever comes first; it never reaches the next burst
                 collect(step("http", lambda: t.tracker.feed(row)))
             added = found[mark:]
             good = [detection for detection in added if isinstance(detection, detectors.Detection)]

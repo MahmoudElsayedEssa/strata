@@ -918,6 +918,7 @@ function foldEvents(model, events) {
       t.recipe = e.recipe;
       t.planned = Number.isInteger(e.bursts) ? e.bursts : 0;
       t.state = 'running';
+      model.screen = null;  // the last move of the test before is not this test's
     } else if (e.type === 'stressor' && b) {
       b.stressor = { label: e.label || e.name, effect: e.effect, detail: e.detail };
     } else if (e.type === 'burst' && b) {
@@ -1448,14 +1449,14 @@ function flowView(flow) {
     h('h4', { class: 'small' }, 'Screens reached'),
     h('ul', { class: 'small' }, screens.map(s => h('li', null, mono(said(s.activity, 'screen not named')), ' · level ' + fmt(s.level) + ' · ' + plural(s.visits || 0, 'visit', 'visits') + ' · ' + fmt(s.steps) + ' steps · ' + fmt(s.events) + ' events' + (left(s) ? ' · left: ' + left(s) : '')))),
     moves.length ? h('h4', { class: 'small' }, 'Moves') : null,
-    h('ul', { class: 'small' }, moves.map(m => h('li', null, mono(said(m.from, '?') + ' → ' + said(m.to, '?')), ' · ' + said(m.outcome, '') + ' · by ' + said(m.by, 'none') + ' · x' + fmt(m.count) + ' · level ' + fmt(m.level),
-      Array.isArray(m.via) && m.via.length ? h('span', { class: 'muted' }, ' · tapped: ' + m.via.map(String).join(', ')) : null))));
+    moves.length ? h('ul', { class: 'small' }, moves.map(m => h('li', null, mono(said(m.from, '?') + ' → ' + said(m.to, '?')), ' · ' + said(m.outcome, '') + ' · by ' + said(m.by, 'none') + ' · x' + fmt(m.count) + ' · level ' + fmt(m.level),
+      Array.isArray(m.via) && m.via.length ? h('span', { class: 'muted' }, ' · tapped: ' + m.via.map(String).join(', ')) : null))) : null);
 }
 // The last move the run made, for the Live place.
 function screenNow(model) {
   const s = model.screen;
   if (!s) return null;
-  return h('p', { class: 'small' }, 'Screen now: ', mono(said(s.to, '?')), ' · from ' + said(s.from, '?') + ' · ' + said(s.outcome, '') + ' · by ' + said(s.by, 'none') + ' · level ' + fmt(s.level));
+  return h('p', { class: 'small' }, 'Screen now: ', mono(said(s.to, '?')), ' · from ' + said(s.from, '?') + ' · ' + said(s.outcome, '') + ' · by ' + said(s.by, 'none') + ' · level ' + fmt(s.level), Array.isArray(s.via) && s.via.length ? h('span', { class: 'muted' }, ' · tapped: ' + s.via.map(String).join(', ')) : null);
 }
 function testDetail(t) {
   const m = t.metrics;

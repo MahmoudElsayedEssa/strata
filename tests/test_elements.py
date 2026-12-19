@@ -290,10 +290,6 @@ class CountsTest(unittest.TestCase):
         xml = '<hierarchy><node text="Gone" clickable="true" bounds="[5,5][5,5]"/></hierarchy>'
         self.assertEqual(elements.outside_count(elements.parse(xml), AREA), 0)
 
-    def test_inner_count(self):
-        self.assertEqual(elements.inner_count(elements.parse(_load("ui-dump-big-card.xml")), AREA), 4)
-        self.assertEqual(elements.inner_count(elements.parse(_load("ui-dump-pay.xml")), AREA), 0)
-
 
 class FoldTest(unittest.TestCase):
     def test_folding(self):

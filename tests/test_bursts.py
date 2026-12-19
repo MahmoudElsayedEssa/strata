@@ -2258,8 +2258,11 @@ class FollowLeftoversTest(unittest.TestCase):
                 return calls["n"] <= 2  # allowed before the dump (verdict and tree), withheld after it
             return real(activity, screen_id)
         r.session.policy.may_take = may_take
-        burst = r.run()["bursts"][0]
+        result = r.run()
+        burst = result["bursts"][0]
         self.assertEqual(burst["follow"]["left"], {"noCapture": 1})
+        self.assertEqual({s["activity"]: s["tree"] for s in result["flow"]["screens"]}["MobileInternetActivity"], None)  # 4c R3
+        self.assertFalse((r.folder / "screens" / "MobileInternetActivity.ui.xml").exists())
 
     def test_the_read_after_the_dump_asks_with_the_followed_screens_entry(self):  # R12 (R5)
         r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
@@ -2292,6 +2295,121 @@ class FollowLeftoversTest(unittest.TestCase):
         r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MAIN_TASK], events_planned=1)
         self.assertEqual(result["bursts"][0]["follow"]["left"], {"end": 1})
         self.assertIn(("MobileInternetActivity", "left"),[(m["to"], m["outcome"]) for m in result["flow"]["moves"]])
+
+
+class TreeNameTest(unittest.TestCase):
+    """T-006 step CL (4c R1, R2): tree file names are safe, unique ignoring case, and never overwrite."""
+
+    def runner(self):
+        r = rig(self)
+        test = bursts._Test(r.session, r.test)
+        test.folder = r.folder
+        r.folder.mkdir(parents=True)
+        return r, test
+
+    def test_hostile_activity_names_make_safe_distinct_files(self):
+        r, test = self.runner()
+        for activity in ("a.b.CON", "a.b.Main", "a.c.main", "a.d.MAIN", "a.b.Nul", "a.b.Evil/../..", "a.b.Bad Name\\x", "a.b."):
+            test._keep_tree(activity, "<hierarchy/>")
+        names = [value for value in test.trees.values()]
+        self.assertEqual(len(names), 8)
+        self.assertEqual(len({n.lower() for n in names}), 8)  # unique ignoring case
+        for name in names:
+            self.assertRegex(name, r"^screens/[A-Za-z0-9_$-]+\.ui\.xml$")
+            self.assertNotIn(name.split("/")[1].split(".")[0].upper(), ("CON", "NUL", "PRN", "AUX"))
+        self.assertEqual(sorted(p.name for p in (r.folder / "screens").iterdir()), sorted(n.split("/")[1] for n in names))
+
+    def test_an_existing_file_is_never_overwritten(self):
+        r, test = self.runner()
+        (r.folder / "screens").mkdir()
+        (r.folder / "screens" / "Main.ui.xml").write_text("keep", encoding="utf-8")  # same case, on any file system
+        test._keep_tree("a.b.Main", "<hierarchy/>")
+        self.assertEqual((r.folder / "screens" / "Main.ui.xml").read_text(encoding="utf-8"), "keep")
+        self.assertEqual(test.trees["a.b.Main"], "screens/Main-2.ui.xml")
+
+    def test_a_file_differing_only_in_case_is_not_reused(self):  # R9
+        r, test = self.runner()
+        (r.folder / "screens").mkdir()
+        (r.folder / "screens" / "main.ui.xml").write_text("keep", encoding="utf-8")
+        test._keep_tree("a.b.Main", "<hierarchy/>")
+        self.assertEqual(test.trees["a.b.Main"], "screens/Main-2.ui.xml")
+
+    def test_built_in_redaction_works_with_no_profile_patterns(self):
+        r, test = self.runner()
+        test._keep_tree("a.b.Main", '<node text="call 0501234567" />')
+        text = (r.folder / "screens" / "Main.ui.xml").read_text(encoding="utf-8")
+        self.assertNotIn("0501234567", text)
+        self.assertIn("<redacted>", text)
+
+
+class CleanupLeftoversTest(unittest.TestCase):
+    """T-006 step CL (4b R4, R6, R7)."""
+
+    def test_a_followed_screen_the_dump_leaves_is_recorded_left(self):  # R1
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        r.device.answers[CAT_DUMP] = read("ui-dump-pay.xml")  # holds skip words
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK]
+        moves = [(m["from"], m["to"], m["outcome"], m["count"]) for m in r.run()["flow"]["moves"]]
+        self.assertIn(("MainActivity", "MobileInternetActivity", "left", 1), moves)
+        self.assertNotIn("followed", [m[2] for m in moves if m[1] == "MobileInternetActivity"])
+
+    def test_a_skip_word_after_a_step_on_the_followed_screen_leaves_the_move_followed(self):  # R8a
+        r = rig(self, recipe={**FOLLOW_RECIPE, "burst": 3}, events_planned=3)
+        good, pay, count = read("ui-dump-card-list.xml"), read("ui-dump-pay.xml"), []
+        r.device.on(DUMP, lambda: count.append(1) or r.device.answers.update({CAT_DUMP: good if len(count) < 3 else pay}))
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK, MAIN_TASK]
+        result = r.run()
+        outcomes = [m["outcome"] for m in result["flow"]["moves"] if m["to"] == "MobileInternetActivity"]
+        self.assertEqual(result["bursts"][0]["follow"]["left"], {"money": 1})
+        self.assertEqual(outcomes, ["followed"])
+
+    def test_a_reopen_forgets_the_move_into_a_followed_screen(self):  # R8b
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        test = bursts._Test(r.session, r.test)
+        test.followed_move = ("a.A", "a.B")
+        test._open()
+        self.assertIsNone(test.followed_move)
+
+    def test_a_return_to_the_tested_screen_stays_tested(self):  # R1
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        r.device.answers[CAT_DUMP] = read("ui-dump-pay.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK]
+        moves = [(m["from"], m["to"], m["outcome"]) for m in r.run()["flow"]["moves"]]
+        self.assertIn(("MobileInternetActivity", "MainActivity", "tested"), moves)
+
+    def test_another_package_with_the_same_class_after_the_dump_sends_no_back(self):  # 4b R5
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        good, count = read("ui-dump-card-list.xml"), []
+        r.device.on(DUMP, lambda: count.append(1) or r.device.answers.update({CAT_DUMP: good if len(count) == 1 else ""}))
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, task("com.other", MI, 3)] + [MAIN_TASK] * 10
+        burst = r.run()["bursts"][0]
+        self.assertEqual(BACKS(r), 0)
+        self.assertEqual(burst["follow"]["left"], {})
+
+    def test_conin_and_conout_are_reserved_names(self):  # R6
+        r = rig(self)
+        test = bursts._Test(r.session, r.test)
+        test.folder = r.folder
+        r.folder.mkdir(parents=True)
+        for activity in ("a.b.CONIN$", "a.b.CONOUT$"):
+            test._keep_tree(activity, "<hierarchy/>")
+        for name in test.trees.values():
+            self.assertNotIn(name.split("/")[1].split(".")[0].upper(), ("CONIN$", "CONOUT$"))
+
+    def test_the_changed_count_starts_again_after_a_leaving_back(self):  # R6
+        r = rig(self, recipe={**FOLLOW_RECIPE, "burst": 4}, events_planned=4)
+        good, count = read("ui-dump-card-list.xml"), []
+        r.device.on(DUMP, lambda: count.append(1) or r.device.answers.update({CAT_DUMP: good if len(count) == 1 else ""}))
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MAIN_TASK, MI_TASK, MAIN_TASK, MI_TASK, MI_TASK,
+                                 MI_TASK, MAIN_TASK, MI_TASK, MAIN_TASK] + [MAIN_TASK] * 20
+        burst = r.run()["bursts"][0]
+        self.assertNotIn("front kept changing", burst.get("cut", ""))
+
+    def test_inner_points_are_counted_from_the_targets_found(self):  # R7
+        r = rig(self, recipe=AIMED, events_planned=10)
+        r.device.answers[CAT_DUMP] = read(BIG_CARD)
+        aim = r.run()["bursts"][0]["aim"]
+        self.assertEqual(aim["inner"], 4 * aim["dumps"])
 
 
 if __name__ == "__main__":
