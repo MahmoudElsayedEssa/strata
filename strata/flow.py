@@ -146,6 +146,9 @@ class Flow:
         if target is None:
             target = self._moves[(key[0], key[1], new)] = dict(item, count=0, via=list(item["via"]), outcome=new)
         target["count"] += 1
+        for name in item["via"]:
+            if name not in target["via"] and len(target["via"]) < VIA_MAX:
+                target["via"].append(name)
 
     def left(self, activity, reason):
         item = self._screen(activity)

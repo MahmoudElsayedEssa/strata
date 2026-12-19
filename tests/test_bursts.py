@@ -2327,6 +2327,13 @@ class TreeNameTest(unittest.TestCase):
         self.assertEqual((r.folder / "screens" / "Main.ui.xml").read_text(encoding="utf-8"), "keep")
         self.assertEqual(test.trees["a.b.Main"], "screens/Main-2.ui.xml")
 
+    def test_a_file_differing_only_in_case_is_not_reused(self):  # R9
+        r, test = self.runner()
+        (r.folder / "screens").mkdir()
+        (r.folder / "screens" / "main.ui.xml").write_text("keep", encoding="utf-8")
+        test._keep_tree("a.b.Main", "<hierarchy/>")
+        self.assertEqual(test.trees["a.b.Main"], "screens/Main-2.ui.xml")
+
     def test_built_in_redaction_works_with_no_profile_patterns(self):
         r, test = self.runner()
         test._keep_tree("a.b.Main", '<node text="call 0501234567" />')
@@ -2345,6 +2352,23 @@ class CleanupLeftoversTest(unittest.TestCase):
         moves = [(m["from"], m["to"], m["outcome"], m["count"]) for m in r.run()["flow"]["moves"]]
         self.assertIn(("MainActivity", "MobileInternetActivity", "left", 1), moves)
         self.assertNotIn("followed", [m[2] for m in moves if m[1] == "MobileInternetActivity"])
+
+    def test_a_skip_word_after_a_step_on_the_followed_screen_leaves_the_move_followed(self):  # R8a
+        r = rig(self, recipe={**FOLLOW_RECIPE, "burst": 3}, events_planned=3)
+        good, pay, count = read("ui-dump-card-list.xml"), read("ui-dump-pay.xml"), []
+        r.device.on(DUMP, lambda: count.append(1) or r.device.answers.update({CAT_DUMP: good if len(count) < 3 else pay}))
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK, MAIN_TASK]
+        result = r.run()
+        outcomes = [m["outcome"] for m in result["flow"]["moves"] if m["to"] == "MobileInternetActivity"]
+        self.assertEqual(result["bursts"][0]["follow"]["left"], {"money": 1})
+        self.assertEqual(outcomes, ["followed"])
+
+    def test_a_reopen_forgets_the_move_into_a_followed_screen(self):  # R8b
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        test = bursts._Test(r.session, r.test)
+        test.followed_move = ("a.A", "a.B")
+        test._open()
+        self.assertIsNone(test.followed_move)
 
     def test_a_return_to_the_tested_screen_stays_tested(self):  # R1
         r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)

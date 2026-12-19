@@ -171,7 +171,7 @@ class _Test:
     def _open(self):
         s = self.session
         self.open_depth = None  # the first front read after each open (start, reopen, recovery) records it (G8)
-        self.last_screen = None  # a reopen is not a move
+        self.last_screen = self.followed_move = None  # a reopen is not a move
         try:
             opened = screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, self.journal,
                                          s.policy, s.clock, s.sleep)
@@ -263,7 +263,7 @@ class _Test:
         reached, landed, run, cut, stopped_by = sent
         if cut:
             burst["cut"] = cut
-            self.last_screen = None  # the boundary leaves the cut screen (Back or reopen): that return is no move
+            self.last_screen = self.followed_move = None  # the boundary leaves the cut screen (Back or reopen): that return is no move
         burst["stoppedBy"] = stopped_by
         self.crashed = self.crashed or stopped_by is not None
         self.empty_cuts = self.empty_cuts + 1 if cut and landed == 0 else 0
@@ -354,8 +354,10 @@ class _Test:
                             break
                         pending = plan  # the screen is not the one dumped: the next front read decides, no Back now
                         continue
-                    if backs == 0:
+                    if backs == 0 and self.visit[1] == 0 and self.followed_move \
+                            and flow.full(self.followed_move[1]) == flow.full(front[1]):
                         self.flow.relabel(self.followed_move, "followed", "left")  # the dump decided: the way in was a left screen
+                        self.followed_move = None
                     backs, cut = self._leave_followed(front, self.leave_reason, burst, backs)
                     if cut:
                         break

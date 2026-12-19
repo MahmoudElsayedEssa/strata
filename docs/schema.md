@@ -76,7 +76,7 @@ One JSON object per line, `t` = seconds since the log was opened (the host's mon
 | `burst` | `test`, `burst`, `events`, `rssMb`, `seed`, `eventsFile` (relative to the test folder, `bursts/b001.mks`), `injected`, `cut` (only when Strata stopped the burst; same text as in `results.json`) |
 | `finding` | `test`, `burst`, `finding`, `kind`, `signature`, `frame` |
 | `recovery` | `test`, `burst`, `detail` |
-| `screen` | `test`, `burst`, `from`, `to` (simple class names), `level` (null when unknown), `outcome`, `by`, `via` (labels): one per move of the flow |
+| `screen` | `test`, `burst`, `from`, `to` (simple class names), `level` (null when unknown), `outcome`, `by`, `via` (labels): one per move of the flow | The `outcome` of a `screen` event is the outcome at the read; `flow.moves` may later count that move as `left` when the dump of the followed screen decides to leave it (no correcting event).
 | `test-ended` | `test`, `state`, `reason`. A test can have a second `test-ended`: after a device disconnect or restart (`aborted`, reason `device disconnected` or `device restarted`) and for a late finding (`found`); the last one wins |
 | `leak-wait` | `test`, `limitS` (120): the run waits for LeakCanary's analysis |
 | `strata-error` | `test` (null when not about one test), `detail` (a failure inside Strata; the plan goes on) |
