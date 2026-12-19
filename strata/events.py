@@ -225,17 +225,30 @@ def _cost(line: str) -> int:
 
 
 STEP_EVENTS = 20
+STEP_MARK = "RunCmd(log -t STRATA_STEP end)"  # last line of an aimed step ended by `tapsPerStep` (D19); not input
 BACK_LINE = "DispatchPress(KEYCODE_BACK)"
 
 
 def split_steps(script: str) -> List[str]:
     """Split a burst into steps of at most STEP_EVENTS input events; a step ends after a Back. Each step has the header.
 
-    Markers and waits stay with the event after them; lines after the last event join the last step.
+    Markers and waits stay with the event after them; lines after the last event join the last step. A step mark
+    (`STEP_MARK`) ends the step it follows (an aimed burst made with `tapsPerStep`).
     """
     lines = _script_lines(script)
     steps, current, pending, held = [], [], [], 0
     for i, line in enumerate(lines):
+        if line == STEP_MARK:
+            if held or current:
+                current.extend(pending)
+                current.append(line)
+                steps.append(current)
+                current, pending, held = [], [], 0
+            elif steps and not pending:  # the step was closed already (20 events, a Back): the mark ends it
+                steps[-1].append(line)
+            else:
+                pending.append(line)
+            continue
         if _kind(line) in _NOT_INPUT:
             pending.append(line)
             continue
@@ -310,6 +323,7 @@ class AimedBurst:
         self.rng = random.Random(seed)
         self.weights, self.no_tap = _weights(recipe), recipe.get("noTap") is True
         self.every = max(1, int(recipe.get("markerEvery") or DEFAULT_MARKER_EVERY))
+        self.cap = recipes.taps_per_step(recipe)  # tap groups per step, or None
         self.area, self.count, self.marker = area, count, marker
         self.placed = 0        # places planned so far
         self.text = HEADER
@@ -317,7 +331,7 @@ class AimedBurst:
 
     def plan(self):
         """The groups `(kind, room, place, size)` of the next step; empty when the burst is complete."""
-        step, held = [], 0
+        step, held, taps = [], 0, 0
         while self._carry is not None or self.placed < self.count:
             if self._carry is not None:
                 group, self._carry = self._carry, None
@@ -331,7 +345,8 @@ class AimedBurst:
                 break
             step.append(group)
             held += group[3]
-            if held >= STEP_EVENTS or group[0] == "back":
+            taps += group[0] in TAP_KINDS
+            if held >= STEP_EVENTS or group[0] == "back" or (self.cap and taps >= self.cap):
                 break
         return step
 
@@ -352,6 +367,8 @@ class AimedBurst:
             if any((place + i) % self.every == 0 for i in range(len(group))) or (group[0].startswith("Tap(") and group[0] == last):
                 lines.append(f"RunCmd(log -t STRATA {self.marker}e{place + 1})")
             lines.extend(group)
+        if self.cap and sum(1 for g in plan if g[0] in TAP_KINDS) >= self.cap and lines:
+            lines.append(STEP_MARK)  # the step ended at its tap cap: a replay cuts the file the same way
         body = "".join(f"{line}\n" for line in lines)
         self.text += body
         return HEADER + body, left

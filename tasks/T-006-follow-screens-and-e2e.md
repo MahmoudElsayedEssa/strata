@@ -256,11 +256,13 @@ The lead creates branch `T-006` from `main`, starts 1a, 1b, 2 and 3 as parallel 
 - 2026-12-19 Plan (planner (Opus)): task written from the owner's words, run 2026-12-19_18-23-05 (target count, cut destinations, `Canceled` calls) and T-005; steps 1a, 1b, 2, 3, 4a, 4b, 4c, 5, 6a, 6b, M1 to M3, F, R; decisions D01 to D20.
 - 2026-12-19 Step 1a (builder): added `strata/flow.py` and `tests/test_flow.py` (13 tests, contract names); `python3 -m unittest tests.test_flow` OK. Notes: flow keys screens and moves by simple class name; `seen` counts a visit when the activity differs from the last seen; a move keeps the level of its first record; `entry_for` takes the catalogue dict or its screens list.
 - 2026-12-19 Step 3 (builder): `IOException: Canceled` failures count in `metrics.http.cancelled` and per endpoint, no finding, not in `errors` (`strata/http.py`); 3 new tests in `CancelledTest`, pins updated (`cancelled: 0` at 3 endpoint dicts), `docs/schema.md` updated. Ran `tests.test_http tests.test_observe`: 176 OK. No gate.
+- 2026-12-19 Step 1b (builder): `follow` and `tapsPerStep` in `recipes.py` (checks, `follow()`, `taps_per_step()`), built-in `taps` follows and taps once per step; `events.STEP_MARK`, `AimedBurst` cap, `split_steps` ends a step after the mark; schema recipes line. Ran `tests.test_recipes tests.test_events tests.test_bursts tests.test_cli tests.test_replay tests.test_history tests.test_plan`: 398 OK. No pin edits were needed.
+- 2026-12-19 Step 1b review fixes: R1 `replay._check_events` accepts `STEP_MARK` (test with a capped recording); R2 `split_steps` puts a mark that follows a closed step on that step (cap 20 and 10 cases added); R3 new test classes above the `__main__` guard; R4 `tapsPerStep` needs `aim: elements`. Same 7 modules: 400 OK.
 
 ## Handoff (READ FIRST if resuming)
 - Step 3 done on branch T-006--s3; awaits verifier.
 - Current Step: create `T-006`, wave 1 (1a, 1b, 2, 3) in parallel, M1 with the owner's yes.
-- What's done: Intent, findings, design, Contract.
+- What's done: Intent, findings, design, Contract; step 1b built (branch T-006--s1b).
 - What's unfinished (exact): every step.
 - What was tried and failed: the run folder holds no tree of MyUsage, so the target-count cause is a hypothesis until 4c and M2.
 - Next command: `sh scripts/agent/board.sh`
