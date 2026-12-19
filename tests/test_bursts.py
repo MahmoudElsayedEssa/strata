@@ -1411,6 +1411,32 @@ class StayBackTest(unittest.TestCase):
         self.assertEqual(r.device.scripts, [events.HEADER + "Tap(1,1)\n", events.HEADER + "Tap(2,2)\n"])
         self.assertEqual(result["bursts"][0]["backSkipped"], 1)
 
+    def test_a_depth_that_reads_zero_never_permits_back(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=20)
+        r.device.task_answers = [task(PACKAGE, MAIN, 0)]  # the record is 0 (no Hist lines)
+        r.device.depth = 1                                # every later read is 1: above 0, but only one screen
+        result = r.run()
+        self.assertNotIn(events.BACK_LINE, self.sent(r))
+        self.assertGreater(result["bursts"][0]["backSkipped"], 0)
+
+    def test_the_record_holds_across_bursts_with_no_reopen(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=40)
+        r.device.task_answers = [MAIN_TASK]  # burst 1 reads depth 2: the record
+        r.device.depth = 3                   # burst 2 reads depth 3
+        result = r.run()
+        self.assertEqual(result["reopens"], 0)
+        self.assertGreater(len(result["bursts"]), 1)
+        self.assertNotIn(events.BACK_LINE, events._script_lines(r.device.scripts[0]))
+        self.assertIn(events.BACK_LINE, events._script_lines("".join(r.device.scripts[1:])))
+
+    def test_the_record_is_the_passing_read_when_the_first_read_is_cut(self):
+        r = rig(self, recipe=BACKS_RECIPE, events_planned=40)
+        r.device.task_answers = [task("com.miui.home", "com.miui.home.launcher.Launcher", 5, 1), MAIN_TASK]
+        r.device.depth = 3
+        result = r.run()
+        self.assertTrue(result["bursts"][0]["cut"].startswith("input left the app:"))
+        self.assertIn(events.BACK_LINE, self.sent(r))  # the record is 2 (the passing read), not the cut read's 5
+
     def test_a_roam_test_keeps_the_two_screen_rule(self):
         r = rig(self, recipe={**BACKS_RECIPE, "stay": "roam"}, events_planned=20)
         r.device.depth = 2

@@ -293,9 +293,9 @@ class _Test:
 
     def _back_allowed(self, depth):
         """G2, G8: a roam test sends Back with two screens or more in the task; a stay test only above the depth the
-        screen was opened at (fail closed: no record, no Back)."""
+        screen was opened at and with two screens or more (fail closed: no record, or an unreadable depth, no Back)."""
         if self.boundary is not None and self.boundary.stay:
-            return self.open_depth is not None and depth > self.open_depth
+            return self.open_depth is not None and depth >= 2 and depth > self.open_depth  # a read of 0 (no Hist lines) never permits Back
         return depth >= 2
 
     def _steps_failed(self, n, detail, closed):
