@@ -324,7 +324,7 @@ class ChildTest(LaunchCase):
         done = launch.child(folder, self.env(run_test=self.fake_test()))
         self.assertEqual(done.exit_code, 0)
         self.assertEqual((done.run_id, done.folder), (outcome.run_id, folder))
-        self.assertEqual(runfolder.read_pid(folder), os.getpid())
+        self.assertIsNone(runfolder.read_pid(folder))  # F3: written at the start, removed after the results
         data = self.results_in(folder)
         self.assertEqual((data["status"], data["exitCode"], data["runId"]), ("completed", 0, outcome.run_id))
         self.assertEqual(self.run_folders(), [folder])  # the same folder, no second run
