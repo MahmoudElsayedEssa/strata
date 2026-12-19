@@ -481,10 +481,6 @@ class AimedStepTest(unittest.TestCase):
             self.assertNotIn(events.BACK_LINE, inputs_[:-1])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TapCapTest(unittest.TestCase):
     """T-006 step 1b (D19): `tapsPerStep` ends an aimed step after that many tap groups, with a step mark."""
 
@@ -543,10 +539,11 @@ class TapCapTest(unittest.TestCase):
         self.assertEqual("".join(body_text(s) for s in split_steps(plain)), body_text(plain))
 
     def test_capped_aimed_steps_join_into_a_burst_that_splits_the_same_way(self):
+        tap_only, doubles = {"tap": 1}, {"tap": 1, "doubleTap": 1, "scroll": 1}
         for seed in range(8):
-            for cap in (1, 2):
-                with self.subTest(seed=seed, cap=cap):
-                    aimed = self.make(cap=cap, count=130, seed=seed)
+            for cap, mix in ((1, None), (2, None), (20, tap_only), (10, doubles)):
+                with self.subTest(seed=seed, cap=cap, mix=mix):
+                    aimed = self.make(cap=cap, count=130, seed=seed, mix=mix)
                     out = self.run_steps(aimed)
                     joined = events.HEADER + "".join(body_text(step) for step in out)
                     self.assertEqual(aimed.text, joined)
@@ -558,3 +555,7 @@ class TapCapTest(unittest.TestCase):
         self.assertEqual(events.position(script, 2), 1)
         self.assertEqual(events.position(script, 3), 1)
         self.assertEqual(events.position(script, 4), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -315,6 +316,23 @@ class BuildTest(ReplayCase):
                         self.write_burst("t1", n, text)
                     test = replay.build_test(self.load("t1"), self.catalogue, False)
                     self.assertEqual(test["events"], sum(events.count_events(text) for text in texts))
+
+    def test_a_capped_taps_recording_with_step_marks_is_accepted(self):
+        area = events.Area(0, 100, 1079, 2299)
+        recipe = {"mix": {"tap": 60, "scroll": 30, "back": 5}, "markerEvery": 3, "tapsPerStep": 1}
+        self.set_recipe("t1", noTap=False, mix=recipe["mix"], burst=50)
+        aimed = events.AimedBurst(4, recipe, area, 50, "t1b1")
+        targets = [types.SimpleNamespace(centre=(300, 600)), types.SimpleNamespace(centre=(500, 900))]
+        while True:
+            plan = aimed.plan()
+            if not plan:
+                break
+            aimed.build(plan, targets)
+        self.assertIn(events.STEP_MARK, aimed.text)
+        for n in (1, 2):
+            self.write_burst("t1", n, aimed.text)
+        test = replay.build_test(self.load("t1"), self.catalogue, False)
+        self.assertEqual(test["events"], 2 * events.count_events(aimed.text))
 
     def test_a_file_with_only_markers_is_refused(self):
         self.write_burst("t1", 2, HEADER + "RunCmd(log -t STRATA t1b2e1)\n")

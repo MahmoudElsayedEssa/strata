@@ -238,11 +238,16 @@ def split_steps(script: str) -> List[str]:
     lines = _script_lines(script)
     steps, current, pending, held = [], [], [], 0
     for i, line in enumerate(lines):
-        if line == STEP_MARK and (held or current):
-            current.extend(pending)
-            current.append(line)
-            steps.append(current)
-            current, pending, held = [], [], 0
+        if line == STEP_MARK:
+            if held or current:
+                current.extend(pending)
+                current.append(line)
+                steps.append(current)
+                current, pending, held = [], [], 0
+            elif steps and not pending:  # the step was closed already (20 events, a Back): the mark ends it
+                steps[-1].append(line)
+            else:
+                pending.append(line)
             continue
         if _kind(line) in _NOT_INPUT:
             pending.append(line)

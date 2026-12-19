@@ -241,10 +241,6 @@ class AimTest(RecipeCase):
         self.assertEqual(recipes.load_recipe("taps")["aim"], "elements")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FollowKeyTest(RecipeCase):
     """T-006 step 1b (D03, D19): the keys `follow` and `tapsPerStep`."""
 
@@ -282,13 +278,19 @@ class FollowKeyTest(RecipeCase):
     def test_taps_per_step_range(self):
         for value in (1, 5, 20):
             with self.subTest(value=value):
-                recipe = recipes.check_recipe({"tapsPerStep": value}, "r.json")
+                recipe = recipes.check_recipe({**self.AIMED, "tapsPerStep": value}, "r.json")
                 self.assertEqual(recipes.taps_per_step(recipe), value)
         for value in (0, 21, -1, 1.5, "1", True, None):
             with self.subTest(value=value):
-                self.assertIn("tapsPerStep", self.refused({"tapsPerStep": value}))
+                self.assertIn("tapsPerStep", self.refused({**self.AIMED, "tapsPerStep": value}))
         self.assertIsNone(recipes.taps_per_step(recipes.check_recipe({}, "r.json")))
         self.assertNotIn("tapsPerStep", recipes.check_recipe({}, "r.json"))
+
+    def test_taps_per_step_needs_aim_elements(self):
+        for extra in ({}, {"aim": "random"}):
+            with self.subTest(extra=extra):
+                self.assertIn('tapsPerStep needs "aim": "elements".', self.refused({**extra, "tapsPerStep": 1}))
+        self.assertEqual(recipes.check_recipe({**self.AIMED, "tapsPerStep": 1}, "r.json")["tapsPerStep"], 1)
 
     def test_taps_recipe_follows_and_taps_once_per_step(self):
         recipe = recipes.load_recipe("taps")
@@ -297,3 +299,7 @@ class FollowKeyTest(RecipeCase):
         for name in recipes.BUILT_IN:
             if name != "taps":
                 self.assertNotIn("follow", recipes.load_recipe(name))
+
+
+if __name__ == "__main__":
+    unittest.main()

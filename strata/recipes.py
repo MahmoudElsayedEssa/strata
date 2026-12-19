@@ -167,6 +167,8 @@ def check_recipe(data, where) -> dict:
         _follow(recipe["follow"], recipe, where)
     if "tapsPerStep" in recipe:
         _whole(recipe, where, "tapsPerStep", 1, 20)
+        if recipe.get("aim") != "elements":
+            _fail(where, "tapsPerStep", 'tapsPerStep needs "aim": "elements".')
     if "maxMinutes" in recipe and not minutes_ok(recipe["maxMinutes"]):
         _fail(where, "maxMinutes", MINUTES_PROBLEM)
     taps = sorted(k for k, weight in recipe["mix"].items() if weight and k not in NO_TAP_MIX)

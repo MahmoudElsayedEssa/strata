@@ -217,7 +217,7 @@ def _check_events(path, no_tap, recipe, longest):
     count, off_screen = 0, None
     sent = {kind for kind, weight in events._weights(recipe) if weight > 0}
     for k, line in enumerate(parts[:-1], first):
-        if MARKER.fullmatch(line):
+        if MARKER.fullmatch(line) or line == events.STEP_MARK:
             continue
         drag, hold, pinch = DRAG.fullmatch(line), HOLD.fullmatch(line), PINCH.fullmatch(line)
         written = ((drag and int(drag.group(5)) in (SCROLL_STEPS, FLING_STEPS)) or (hold and int(hold.group(3)) == events.HOLD_MS)
