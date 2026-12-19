@@ -769,7 +769,7 @@ class EventsTest(unittest.TestCase):
         result = r.run()
         self.assertEqual(calls, [("started", "t1", "t1"), ("ended", "passed")])
         for key in ("id", "n", "screen", "recipe", "seed", "events", "state", "reason", "findingIds", "findings", "metrics",
-                    "bursts", "stressors", "recoveries", "reopens", "signal"):
+                    "bursts", "stressors", "recoveries", "reopens", "signal", "flow"):
             self.assertIn(key, result)
         self.assertEqual(result["screen"], {"id": "Main", "confirmed": "confirmed"})
         self.assertIsNotNone(result["metrics"])
@@ -1764,6 +1764,104 @@ class AimedBurstTest(unittest.TestCase):
         r.run()
         written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
         self.assertEqual(events.split_steps(written), r.device.scripts)
+
+
+MI = "com.etisalat.view.internet.MobileInternetActivity"
+MI_TASK = task(PACKAGE, MI, 3)   # one above the depth the screen was opened at (2)
+CUT_PIN = "blocked screen com.etisalat.view.pin.PinActivity opened"
+
+
+class FlowRecordTest(unittest.TestCase):
+    """T-006 step 4a (D07, D08, D09): the screens reached, per test, from the front reads."""
+
+    def run_steps(self, answers, recipe=None, **kwargs):
+        r = rig(self, recipe={**STEP_RECIPE, **(recipe or {})}, events_planned=kwargs.pop("events_planned", 45), **kwargs)
+        r.device.task_answers = list(answers)
+        return r, r.run()
+
+    def test_each_step_counts_on_the_screen_in_front(self):
+        r, result = self.run_steps([MAIN_TASK, MAIN_TASK, HOME_TASK], recipe={"stay": "roam"})
+        burst = result["bursts"][0]
+        self.assertEqual(burst["stepsOn"], ["MainActivity", "MainActivity", "HomeActivity"])
+        self.assertEqual(len(burst["stepsOn"]), len(burst["steps"]))
+        screens_ = {s["activity"]: s for s in result["flow"]["screens"]}
+        self.assertEqual((screens_["MainActivity"]["steps"], screens_["MainActivity"]["events"]), (2, 40))
+        self.assertEqual((screens_["HomeActivity"]["steps"], screens_["HomeActivity"]["events"]), (1, 5))
+
+    def test_a_stay_cut_to_another_screen_is_a_move(self):
+        r = rig(self, recipe={**AIMED, "stay": "stay"}, events_planned=40)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK]  # front, front again after the dump, then the next step
+        result = r.run()
+        moves = result["flow"]["moves"]
+        self.assertEqual(len(moves), 1, moves)
+        move = moves[0]
+        self.assertEqual((move["from"], move["to"], move["level"], move["outcome"], move["by"]),
+                         ("MainActivity", "MobileInternetActivity", 1, "cut", "tap"))
+        self.assertEqual(move["via"], ["بطاقة 1"])
+        self.assertEqual(result["flow"]["maxLevel"], 1)
+        self.assertIn(MI, result["bursts"][0]["cut"])
+
+    def test_a_blocked_screen_opened_cut_from_the_log_is_a_move(self):
+        hooks = types.SimpleNamespace(burst_cut=lambda test_id, n: CUT_PIN if n == 1 else None,
+                                      boundary=lambda test_id, n: [])
+        r = rig(self, events_planned=200, hooks=hooks)
+        r.device.monkey_output = lambda run, script: "** Monkey aborted due to error.\nEvents injected: 1\n" if run == 1 else None
+        result = r.run()
+        moves = result["flow"]["moves"]
+        self.assertEqual([(m["from"], m["to"], m["outcome"], m["count"]) for m in moves],
+                         [("MainActivity", "PinActivity", "blocked", 1)])
+
+    def test_other_app_and_login_moves_carry_their_outcome(self):
+        login = task(PACKAGE, "com.etisalat.view.login.LoginActivity")
+        for name, answer, outcome in (("other app", LAUNCHER_TASK, "other-app"), ("login", login, "login")):
+            with self.subTest(name):
+                r, result = self.run_steps([MAIN_TASK, answer], recipe={"stay": "roam"})
+                moves = result["flow"]["moves"]
+                self.assertEqual([(m["from"], m["outcome"]) for m in moves], [("MainActivity", outcome)])
+
+    def test_a_reopen_is_not_a_move(self):
+        r = rig(self, recipe={**STEP_RECIPE, "stay": "stay"}, events_planned=90)
+        r.device.task_answers = [MAIN_TASK, HOME_TASK]
+        r.device.on(OPEN, lambda: r.device.answers.update({FRONT: MAIN_FRONT}))
+        r.device.monkey_output = lambda run, script: r.device.answers.update({FRONT: HOME}) if run == 1 else None
+        result = r.run()
+        self.assertTrue(result["bursts"][0]["reopened"])
+        self.assertGreater(len(result["bursts"]), 1)
+        moves = result["flow"]["moves"]
+        self.assertEqual([(m["from"], m["to"], m["outcome"]) for m in moves], [("MainActivity", "HomeActivity", "cut")])
+
+    def test_a_roam_test_records_roam_moves(self):
+        r, result = self.run_steps([MAIN_TASK, HOME_TASK, MAIN_TASK], recipe={"stay": "roam"})
+        moves = result["flow"]["moves"]
+        self.assertEqual([(m["from"], m["to"], m["outcome"], m["by"]) for m in moves],
+                         [("MainActivity", "HomeActivity", "roam", "tap"), ("HomeActivity", "MainActivity", "roam", "tap")])
+
+    def test_labels_are_redacted_and_short(self):
+        profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"], "redact_patterns": ["ORDER-[0-9]+"]}
+        r = rig(self, recipe={**AIMED, "stay": "stay"}, events_planned=40, profile=profile)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml").replace("بطاقة 1", "ORDER-12345 " + "x" * 60)
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK]
+        result = r.run()
+        via = result["flow"]["moves"][0]["via"]
+        self.assertEqual(len(via), 1)
+        self.assertNotIn("12345", via[0])
+        self.assertTrue(via[0].startswith("<redacted>"), via[0])
+        self.assertLessEqual(len(via[0]), 40)
+
+    def test_each_move_is_a_screen_event(self):
+        r, result = self.run_steps([MAIN_TASK, HOME_TASK, MAIN_TASK], recipe={"stay": "roam"})
+        found = r.events("screen")
+        self.assertEqual(len(found), 2)
+        self.assertEqual({k: found[0][k] for k in ("test", "burst", "from", "to", "outcome", "by", "via")},
+                         {"test": "t1", "burst": 1, "from": "MainActivity", "to": "HomeActivity", "outcome": "roam",
+                          "by": "tap", "via": []})
+        self.assertIn("level", found[0])
+
+    def test_a_blank_flow_when_nothing_was_read(self):
+        r = rig(self, events_planned=100)
+        result = r.run()
+        self.assertEqual(set(result["flow"]), {"screens", "moves", "maxLevel"})
 
 
 if __name__ == "__main__":

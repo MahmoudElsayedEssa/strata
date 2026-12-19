@@ -750,7 +750,7 @@ def run(options, env=None, tests=None):
             session = engine.Session(
                 prepared.device, prepared.journal, prepared.profile, prepared.app, prepared.facts, prepared.policy,
                 runlog=recording, hooks=hooks, skipped={name for name, _ in prepared.skipped}, clock=env.clock,
-                sleep=env.sleep, stop=stop,
+                sleep=env.sleep, stop=stop, catalogue=prepared.catalogue,
                 connected=lambda: prepare.connected(prepared.adb_path, prepared.serial, env.run),
                 before_run_ended=lambda: _end_observer(observer, recording, results_writer.strata_errors, ending))
             summary = engine.run_plan(

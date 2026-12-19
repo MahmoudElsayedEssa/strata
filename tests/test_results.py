@@ -61,7 +61,7 @@ def result(test_id="t1", state="passed", **changes):
         "recipe": {"name": "taps", "noTap": False}, "seed": 11, "events": {"planned": 200, "sent": 200},
         "state": state, "reason": None, "findingIds": [], "findings": [], "metrics": None,
         "bursts": [{"n": 1, "seed": 5, "events": 200, "rssMb": 200}], "stressors": [], "recoveries": [], "reopens": 0,
-        "signal": None,
+        "signal": None, "flow": {"screens": [], "moves": [], "maxLevel": 0},
     }
     value.update(changes)
     return value
@@ -114,6 +114,14 @@ class BlocksTest(unittest.TestCase):
                                            {"api.etisalat.eg": 3}, "14:02:09")
         self.assertIn("api.etisalat.eg", production["reason"])
 
+    def test_flow_is_copied(self):
+        flow_data = {"screens": [{"activity": "A", "screen": None, "level": 0, "visits": 1, "steps": 2, "events": 9,
+                                  "left": {}, "tree": None}], "moves": [], "maxLevel": 0}
+        found = result("t1", flow=flow_data)
+        entry = results.test_entry(found, None)
+        self.assertEqual(entry["flow"], flow_data)
+        self.assertIsNot(entry["flow"], flow_data)
+
     def test_test_entries_carry_finding_ids_and_the_recipe_digest_not_hook_dicts(self):
         """FR-F2, FR-R5"""
         hook_dict = {"id": "F-0001", "kind": "crash", "signature": "x", "stack": ["a"]}
@@ -127,7 +135,7 @@ class BlocksTest(unittest.TestCase):
         self.assertNotIn("capture", entry)
         self.assertNotIn("notes", entry)
         for key in ("id", "n", "screen", "seed", "events", "state", "reason", "metrics", "bursts", "stressors",
-                    "recoveries", "reopens", "signal"):
+                    "recoveries", "reopens", "signal", "flow"):
             self.assertEqual(entry[key], crashed[key])
         aborted = result("t1", "aborted", reason="screen locked", capture={"state": "withheld", "reason": "screen"},
                          notes=["no capture"])

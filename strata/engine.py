@@ -65,6 +65,7 @@ class Session:
     stop: Callable[[], int] = _never_stop
     connected: Callable[[], bool] = _always_connected
     before_run_ended: Optional[Callable[[], Optional[dict]]] = None
+    catalogue: list = field(default_factory=list)  # the profile's screens, for the flow (`flow.entry_for`)
 
     def __post_init__(self):
         if self.hooks is None:
@@ -158,6 +159,7 @@ def blank_result(test, state, reason, confirmed="not-opened"):
         "seed": test.get("seed"), "events": {"planned": test.get("events"), "sent": 0},
         "state": state, "reason": reason, "findingIds": [], "findings": [], "metrics": None, "bursts": [],
         "stressors": [], "recoveries": [], "reopens": 0, "signal": None,
+        "flow": {"screens": [], "moves": [], "maxLevel": 0},
     }
 
 
