@@ -525,7 +525,7 @@ class RunsTest(WebCase):
 
     def test_the_request_values_are_checked_before_anything_is_read(self):
         bad = {"screens": "Home", "recipes": [5], "events": "100", "seed": True, "maxMinutes": "3",
-               "noCaptures": 1, "skipRefused": "yes", "allowProductionBackend": "true", "consent": "yes",
+               "noCaptures": 1, "skipRefused": "yes", "allowProductionBackend": "true", "allowProductionTaps": "true", "consent": "yes",
                "events ": 3}
         for key, value in bad.items():
             with self.subTest(key):
@@ -540,6 +540,13 @@ class RunsTest(WebCase):
         self.assertEqual(reply.status, 200, reply.body)
         self.assertIs(self.popen.requests[0]["options"]["allow_production_backend"], True)
         self.assertIs(self.popen.requests[0]["options"]["yes"], False)
+
+    def test_a_taps_opt_in_from_the_page_reaches_the_child_only_as_true(self):  # D3
+        reply = self.post("api/runs", self.run_request(allowProductionBackend=True, allowProductionTaps=True))
+        self.assertEqual(reply.status, 200, reply.body)
+        options = self.popen.requests[0]["options"]
+        self.assertIs(options["allow_production_taps"], True)
+        self.assertIs(options["yes"], False)
 
     def test_a_refused_run_answers_409_with_the_reason(self):
         reply = self.post("api/runs", self.run_request(recipes=["nosuch"]))
