@@ -260,7 +260,7 @@ def _after_replay(options, env, outcome, found, printed=None):
         returned = replays.came_back(found, new_results)
         try:
             cls, differs = replays.classify(found.manifest, manifest.read_manifest(
-                outcome.folder / runfolder.TESTS / "t1" / replays.MANIFEST))
+                outcome.folder / runfolder.TESTS / "t1" / replays.MANIFEST), replays.run_differences(found, new_results))
         except Refused:
             if printed is None:
                 raise
@@ -270,6 +270,11 @@ def _after_replay(options, env, outcome, found, printed=None):
         env.write_error("strata: %s\n" % error)
         return
     if options.json:
-        _show(options, env, {"type": "replay-recorded", "target": target, "cameBack": returned, "class": cls})
+        _show(options, env, {"type": "replay-recorded", "target": target, "cameBack": returned, "class": cls,
+                              "differs": list(differs)})
     else:
+        if printed is not None and (cls, list(differs)) != (printed[0], list(printed[1])):
+            env.write("Replay class after the run: %s\n" % cls)  # the run knows more than the start did
+            for entry in differs:
+                env.write("  %s\n" % entry)
         env.write("Came back: %s\n" % ("yes" if returned else "no"))
