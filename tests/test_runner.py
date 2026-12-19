@@ -32,6 +32,13 @@ DESIGNED = ("profile", "device", "package", "screens", "recipes", "plan", "event
             "runs", "from_request", "replay")
 
 
+def inline_except_watchers(target):
+    """Runs a job at once, except a burst watcher's loop: inline it would read for ever. Its first read already ran."""
+    if isinstance(getattr(target, "__self__", None), observe._Watcher):
+        return
+    inline(target)
+
+
 class RunnerCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -392,7 +399,7 @@ class RunCase(RunnerCase):
     def env(self, run=None, **changes):
         changes.setdefault("clock", self.clock.clock)
         changes.setdefault("sleep", self.clock.sleep)
-        changes.setdefault("spawn", inline)
+        changes.setdefault("spawn", inline_except_watchers)
         changes.setdefault("install_interrupts", False)
         return super().env(run, **changes)
 

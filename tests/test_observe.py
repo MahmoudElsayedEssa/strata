@@ -1456,7 +1456,7 @@ class WatcherTest(unittest.TestCase):
         r.device.on(STOP_MONKEY, broken)
         watcher = self.watching(r, started(PIN))  # the stop fails; `step` does not raise
         watcher.step()
-        self.assertIn("could not stop Monkey on a blocked screen: Unprintable", watcher.notes)
+        self.assertIn("could not stop Monkey after a cut: Unprintable", watcher.notes)
         r.observer._test.stream.lines = lambda: (_ for _ in ()).throw(OSError("adb gone"))
         watcher.step()  # the forced path fails to print too
         self.assertIsInstance(watcher.failed, OSError)
@@ -1506,10 +1506,53 @@ class WatcherTest(unittest.TestCase):
         self.assertNotIn(STOP_MONKEY, r.device.log)
         self.assertIsNone(r.observer.burst_cut("t1", 1))
 
-    def test_another_apps_activity_of_the_same_name_is_ignored(self):
+    def test_a_start_of_another_app_alone_is_a_start_monkey_refused_not_an_escape(self):
+        r = self.rig()
+        self.watching(r, started("com.android.chrome.Main", package="com.android.chrome"))
+        self.assertNotIn(STOP_MONKEY, r.device.log)
+        self.assertIsNone(r.observer.burst_cut("t1", 1))
+
+    def test_another_apps_lines_queued_before_the_burst_are_not_judged(self):
+        r = self.rig()
+        seen = []
+        r.observer._test.evidence.add_log = seen.append
+        old = displayed(".launcher.Launcher", package="com.miui.home", time="10:00:00.900")
+        r.device.feeds[-1].pending.append(old)
+        r.jobs.run()
+        self.assertIsNone(r.observer.burst_started("t1", 1))
+        r.jobs.watched[-1].step()
+        self.assertNotIn(STOP_MONKEY, r.device.log)
+        self.assertIsNone(r.observer.burst_cut("t1", 1))
+        r.observer.measured("t1", 1, [PID])
+        r.observer.boundary("t1", 1)
+        self.assertEqual(seen, [old])
+
+    def test_another_apps_activity_of_the_same_name_is_not_a_blocked_screen_but_input_that_left_the_app(self):
         r = self.rig(blocked=["PinActivity"])
         self.watching(r, started("com.other.PinActivity", package="com.other"),
                       displayed("com.other.PinActivity", package="com.other"))
+        self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+        self.assertEqual(r.observer.burst_cut("t1", 1), "input left the app: com.other/com.other.PinActivity came to the front")
+
+    def test_input_that_leaves_the_app_mid_burst_stops_monkey_at_once(self):
+        home = "com.miui.home/.launcher.Launcher"
+        moved = line("10:00:01.000", "moveTaskToFront: Task{ffba1d0 #9255 type=home I=%s} caller trace:x" % home,
+                     "ActivityTaskManager", 2259)
+        cases = {"Displayed": displayed(".launcher.Launcher", package="com.miui.home"), "moveTaskToFront": moved}
+        for name, row in cases.items():
+            for blocked in ([PIN], [], None):
+                with self.subTest(name, blocked=blocked):
+                    r = Rig(self, profile_=profile(blocked_screens=blocked))
+                    r.start()
+                    self.watching(r, row)
+                    self.assertEqual(r.device.log.count(STOP_MONKEY), 1)
+                    self.assertEqual(r.observer.burst_cut("t1", 1),
+                                     "input left the app: com.miui.home/com.miui.home.launcher.Launcher came to the front")
+
+    def test_the_apps_own_task_moving_to_the_front_is_not_an_escape(self):
+        r = self.rig()
+        self.watching(r, line("10:00:01.000", "moveTaskToFront: Task{1 #9 type=standard I=%s/%s} caller trace:x" % (PACKAGE, MAIN),
+                              "ActivityTaskManager", 2259))
         self.assertNotIn(STOP_MONKEY, r.device.log)
         self.assertIsNone(r.observer.burst_cut("t1", 1))
 
@@ -1567,16 +1610,16 @@ class WatcherTest(unittest.TestCase):
         self.watching(r, started(PIN))
         self.assertEqual(r.observer.burst_cut("t1", 1), "blocked screen %s opened" % PIN)
         result = r.end()
-        self.assertIn("could not stop Monkey on a blocked screen: OSError", result.get("notes", []))
+        self.assertIn("could not stop Monkey after a cut: OSError", result.get("notes", []))
         self.assertNotIn("adb gone", " ".join(result.get("notes", [])))
 
-    def test_no_watcher_without_blocked_screens(self):
+    def test_a_watcher_runs_without_blocked_screens_too(self):
         for blocked in ((), None):
             with self.subTest(blocked=blocked):
                 r = Rig(self, profile_=profile(blocked_screens=blocked))
                 r.start()
                 self.assertIsNone(r.observer.burst_started("t1", 1))
-                self.assertEqual(r.jobs.watched, [])
+                self.assertEqual(len(r.jobs.watched), 1)  # it watches for input that leaves the app
                 self.assertIsNone(r.observer.burst_cut("t1", 1))
 
     def test_no_watcher_for_a_test_that_is_refused(self):
@@ -1910,7 +1953,7 @@ class WatcherTest(unittest.TestCase):
         r.observer.measured("t1", 1, [PID])
         r.observer.boundary("t1", 1)
         result = r.end()
-        self.assertIn("could not stop Monkey on a blocked screen: OSError", result.get("notes", []))
+        self.assertIn("could not stop Monkey after a cut: OSError", result.get("notes", []))
         self.assertNotIn("adb gone", " ".join(result.get("notes", [])))
 
     def test_a_route_inside_one_activity_is_not_seen(self):

@@ -217,14 +217,26 @@ class AreaTests(unittest.TestCase):
     def test_safe_area_from_the_recorded_insets(self):
         text = "Physical size: 1280x2772\n---strata---\n" + (RECORDED / "insets.txt").read_text(encoding="utf-8")
         area, note = parse_area(text, FACTS)
-        self.assertEqual(area, Area(0, 191, 1279, 2771))
+        self.assertEqual(area, Area(76, 221, 1203, 2550))  # the phone reports only the top: the fixed margins still hold
         self.assertEqual(note, "")
+
+    def test_a_phone_that_reports_only_the_top_inset_still_keeps_swipes_off_the_bottom_and_side_edges(self):
+        # Xiaomi 25080RABDG with gesture navigation (2026-12-19): only TOP insets are listed, and a swipe from y=2740
+        # sent the phone home, so the rest of the burst landed on the launcher and Control Center.
+        text = ("Physical size: 1280x2772\n---strata---\n"
+                "InsetsSource id=1 type=statusBars frame=[0,0][1280,152] visible=true flags= sideHint=TOP\n"
+                "InsetsSource id=2 type=mandatorySystemGestures frame=[0,0][1280,191] visible=true flags= sideHint=TOP\n")
+        area, _ = parse_area(text, FACTS)
+        self.assertLessEqual(area.bottom, 2772 - 2772 * 8 // 100)
+        self.assertGreaterEqual(area.left, 1280 * 6 // 100)
+        self.assertLessEqual(area.right, 1279 - 1280 * 6 // 100)
+        self.assertEqual(area.top, 221)
 
     def test_rotated_screen_swaps_width_and_height(self):
         area, _ = parse_area((WRITTEN / "window-rotated.txt").read_text(encoding="utf-8"), FACTS)
-        self.assertEqual(area, Area(0, 191, 2771, 1279))
+        self.assertEqual(area, Area(166, 191, 2605, 1177))
         numeric, _ = parse_area("Physical size: 1000x2000\n---strata---\nmCurrentRotation=3\n  InsetsSource id=1 type=statusBars frame=[0,0][2000,50] visible=true flags= sideHint=TOP", FACTS)
-        self.assertEqual(numeric, Area(0, 50, 1999, 999))
+        self.assertEqual(numeric, Area(120, 80, 1879, 919))
 
     def test_override_size_wins_and_facts_size_is_the_last_resort(self):
         override, _ = parse_area("Physical size: 1280x2772\nOverride size: 720x1560\n---strata---\n", FACTS)
@@ -234,14 +246,16 @@ class AreaTests(unittest.TestCase):
         self.assertLess(from_facts.right, 1080)
         self.assertGreater(from_facts.right, 1000)
 
-    def test_side_insets_cut_left_and_right_and_bottom_cuts_from_below_leaving_the_bars_out(self):
+    def test_insets_wider_than_the_fixed_margins_win_and_narrower_ones_do_not(self):
         text = (
             "Physical size: 1000x2000\n---strata---\n"
             "InsetsSource id=1 type=navigationBars frame=[0,1900][1000,2000] visible=true flags= sideHint=BOTTOM\n"
             "InsetsSource id=2 type=systemGestures frame=[0,0][40,2000] visible=true flags= sideHint=LEFT\n"
             "InsetsSource id=3 type=systemGestures frame=[960,0][1000,2000] visible=true flags= sideHint=RIGHT\n"
         )
-        self.assertEqual(parse_area(text, FACTS)[0], Area(40, 0, 959, 1899))
+        self.assertEqual(parse_area(text, FACTS)[0], Area(60, 160, 939, 1839))  # every inset is inside the margins
+        wide = text.replace("[0,1900][1000,2000]", "[0,1700][1000,2000]").replace("[0,0][40,2000]", "[0,0][100,2000]")
+        self.assertEqual(parse_area(wide, FACTS)[0], Area(100, 160, 939, 1699))
 
     def test_unreadable_insets_fall_back_to_fixed_margins_and_say_so(self):
         area, note = parse_area("Physical size: 1000x2000\n---strata---\nmCurrentRotation=ROTATION_0\n", FACTS)

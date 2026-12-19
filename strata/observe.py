@@ -49,9 +49,10 @@ analysis reports later is not in this run. A stop that came while the last test 
 wait is skipped and its note says so. What stays a `strata-error`: a stream that fails, a failing `flush` or stop of
 the stream, a detection that cannot be added or finished.
 
-A blocked screen that opens in the middle of a burst (FR-S9): when the profile lists `blocked_screens`, `burst_started`
-starts a `_Watcher` that reads the log stream while Monkey runs, and sends `STOP_MONKEY` (nothing else) when
-the app's own `START`/`Displayed` line names a listed activity, and again at every read from then until the burst
+A blocked screen that opens, or input that leaves the app, in the middle of a burst (FR-S9, FR-S8): `burst_started`
+starts a `_Watcher` for every watched burst. It reads the log stream while Monkey runs, and sends `STOP_MONKEY` (nothing
+else) when the app's own `START`/`Displayed` line names a listed activity, or when another app's `Displayed` or
+`moveTaskToFront` line shows it came to the front (a START of another app alone is a start `monkey -p` refused), and again at every read from then until the burst
 ends (once per read: Monkey may not exist yet when the line is judged). `burst_cut` stops the watcher and answers the cut text;
 the lines it read wait in a buffer that the boundary's drain takes first. Only a new activity is seen, not a route
 inside one. The first read of each watcher judges nothing (see `_Watcher`). A watcher that fails, hangs or ends
@@ -94,6 +95,8 @@ CRASH_KINDS = ("crash", "native-crash", "anr")
 
 _STARTED = re.compile(r"START u\d+ \{[^}]*?\bcmp=(?P<package>[^/\s}]+)/(?P<cls>[^\s}]+)")
 _DISPLAYED = re.compile(r"Displayed (?P<package>[^/\s]+)/(?P<cls>[^\s:]+)")
+_MOVED = re.compile(r"moveTaskToFront: Task\{[^}]*?\bI=(?P<package>[^/\s}]+)/(?P<cls>[^\s}]+)")  # a gesture home shows only this
+ESCAPED = "input left the app: %s/%s came to the front"
 _MARKER = re.compile(r"^(?P<test>[A-Za-z0-9_-]+?)b(?P<burst>[0-9]+)e(?P<event>[0-9]+)$")
 
 
@@ -117,7 +120,7 @@ class _Watcher:
     It is the only thing that talks to the device during a burst, and it sends nothing but `STOP_MONKEY`: from the
     first blocked line until the burst ends (`stopping`), once per step (one read, or no read after a failed one). The lines
     it reads wait in `buffer` until the boundary's drain takes them first, so none is lost, read twice or reordered.
-    A line is watched for the app's own package only: another app's activity of the same name is not a blocked screen.
+    Another app's activity is never a blocked screen; another app in front (Displayed, moveTaskToFront) is an escape cut.
     The first read after the watcher is made is buffer only: the lines already in the stream (the Back press of the last
     boundary, a stressor, a relaunch, a late `Displayed` of the screen the last burst ended on) belong to no burst, and
     judging them would cut a burst that has no Monkey yet. The boundary still scans them. A blocked screen already in
@@ -180,9 +183,9 @@ class _Watcher:
             return
         if self.cut is None:
             for row in lines:
-                cls = self._blocked(row)
-                if cls is not None:
-                    self.cut = "blocked screen %s opened" % cls  # set first (the first class stays): a failing stop is still a cut
+                cut = self._judge(row)
+                if cut is not None:
+                    self.cut = cut  # set first (the first cut stays): a failing stop is still a cut
                     break
             else:
                 return
@@ -198,17 +201,22 @@ class _Watcher:
             self.lock.release()
         return taken
 
-    def _blocked(self, row):
+    def _judge(self, row):
+        """The cut text for a line, or None: another app's activity came to the front (input left the app), or one of
+        the app's own blocked screens opened."""
         try:
             parsed = detectors.parse_line(row)
             if parsed is None or parsed.tag not in ("ActivityTaskManager", "ActivityManager"):
                 return None
-            found = _STARTED.search(parsed.msg) or _DISPLAYED.match(parsed.msg)
-            if not found or found["package"] != self.package:
+            start = _STARTED.search(parsed.msg)
+            found = start or _DISPLAYED.match(parsed.msg) or _MOVED.search(parsed.msg)
+            if not found:
                 return None
-            cls = found["cls"]
-            cls = self.package + cls if cls.startswith(".") else cls
-            return cls if _listed(self.blocked, cls) else None
+            package, cls = found["package"], found["cls"]
+            cls = package + cls if cls.startswith(".") else cls
+            if package != self.package:  # a START of another app is logged even when `monkey -p` refuses it: not an escape
+                return None if start else ESCAPED % (package, cls)
+            return "blocked screen %s opened" % cls if _listed(self.blocked, cls) else None
         except Exception:
             return None
 
@@ -218,7 +226,7 @@ class _Watcher:
         try:
             self.device.shell(journal_module.STOP_MONKEY)
         except Exception as error:
-            note = "could not stop Monkey on a blocked screen: %s" % type(error).__name__  # the type only: never `str(error)`
+            note = "could not stop Monkey after a cut: %s" % type(error).__name__  # the type only: never `str(error)`
             if note not in self.notes:
                 self.notes.append(note)
 
@@ -339,7 +347,7 @@ class Observer:
             return {"abort": "%s: %s" % (BACKEND_CHANGED, self._stop["host"]), "signal": "backend"}
         if (self._unwatched is not None and self._unwatched == test_id) or (current is not None and current.dead):
             return {"abort": UNWATCHED, "signal": None}
-        if current is not None and current.stream is not None and not current.dead and self.profile.get("blocked_screens"):
+        if current is not None and current.stream is not None and not current.dead:  # always: input can leave the app
             self._watch(current)
             if current.dead:  # its first read failed: no input to a log nobody reads
                 return {"abort": UNWATCHED, "signal": None}
@@ -650,7 +658,7 @@ class Observer:
             t.watcher = None
         if t.dead:
             return
-        watcher = _Watcher(t.stream, self.device, self.package, self.profile["blocked_screens"], self._sleep)
+        watcher = _Watcher(t.stream, self.device, self.package, self.profile.get("blocked_screens") or [], self._sleep)
         watcher.step()  # the first read, here: buffer only, over before Monkey starts
         if watcher.failed is not None:
             t.lingering.append(watcher)  # its buffer (and the lines the failed read carried) is still drained

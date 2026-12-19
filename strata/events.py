@@ -85,19 +85,21 @@ def parse_area(text: str, facts) -> Tuple[Area, str]:
     width, height, note = _screen_size(text, facts)
     if _turned(text):
         width, height = height, width
-    area = Area(0, 0, width - 1, height - 1)
+    side, vertical = int(width * 0.06), int(height * 0.08)
+    # The fixed margins always hold: some phones (a Xiaomi with gesture navigation) list only the top inset, and a swipe
+    # from the bottom or a side edge then sends the phone home or Back, out of the app. A wider inset still wins.
+    area = Area(side, vertical, width - 1 - side, height - 1 - vertical)
     cut = False
     for line in text.splitlines():
         inset = _INSET.search(line)
-        side = _SIDE_HINT.search(line)
-        if not inset or not side or "visible=false" in line:
+        hint = _SIDE_HINT.search(line)
+        if not inset or not hint or "visible=false" in line:
             continue
         frame = tuple(int(inset.group(i)) for i in range(1, 5))
-        area, cut = _cut(area, frame, side.group(1)), True
+        area, cut = _cut(area, frame, hint.group(1)), True
     if cut:
         return area, note
-    side, vertical = int(width * 0.06), int(height * 0.08)
-    return Area(side, vertical, width - 1 - side, height - 1 - vertical), (note + "; " if note else "") + FALLBACK_NOTE
+    return area, (note + "; " if note else "") + FALLBACK_NOTE
 
 
 def read_area(device, facts) -> Tuple[Area, str]:
