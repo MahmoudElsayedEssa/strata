@@ -43,6 +43,9 @@ def run_test(session, test):
     return _Test(session, test).run()
 
 
+AIM_COST_NOTE = "Aimed taps read a UI dump before each step: the jank and CPU figures of this test include the dump cost, so they are not comparable with a test of random taps."
+
+
 class _Test:
     def __init__(self, session, test):
         self.session, self.test = session, test
@@ -195,7 +198,7 @@ class _Test:
                  "back": False, "escaped": []}
         self.result["bursts"].append(burst)
         if self.aimed is not None:
-            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0}
+            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0}
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1); an aimed burst grows step by step
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
@@ -264,6 +267,10 @@ class _Test:
             left = 0
             if plan is not None:  # the dump comes after the front read and before this step is put on the device (D4)
                 step, left = self._aim(aimed, plan, front, burst)
+                seen = self._hook("burst_cut_seen", self.id)  # the screen may have changed while the dump was read
+                if isinstance(seen, str) and seen:
+                    cut = seen
+                    break
             sent, skipped = step, left
             if events.ends_with_back(step) and not self._back_allowed(front[2]):  # Back could leave the app; the file on disk is unchanged
                 sent, skipped = events.drop_last_back(step), skipped + 1
@@ -313,6 +320,7 @@ class _Test:
         appended to the burst file (on disk before it is sent, FR-I1)."""
         targets = self._targets(front, burst["aim"]) if events.holds_tap(plan) else None
         step, left = aimed.build(plan, targets)
+        burst["aim"]["leftOut"] += left
         (self.folder / burst["eventsFile"]).write_bytes(aimed.text.encode("utf-8"))
         return step, left
 
@@ -323,12 +331,18 @@ class _Test:
         if self.entry.get("noCapture") or not self.session.policy.may_take(activity, self.entry.get("id")):
             return self._aim_note(f"Taps on {activity} were left out: its screen is not captured, so no UI tree was read to aim them.")
         counts["dumps"] += 1
+        self._note(AIM_COST_NOTE)
         try:
             items = elements.parse(screens._read_dump(self.device, self.journal))
         except Exception as error:  # a dump that fails costs the taps of this step, not the test
             items, problem = [], f"{type(error).__name__}: {error}"
         else:
             problem = "no elements in the answer"
+        if items:
+            moved = self._moved(front)  # the front is read again, as `screens.check_marker` does: the dump must belong to this screen
+            if moved:
+                counts["failed"] += 1
+                return self._aim_note(f"The screen changed while the UI tree was read ({moved}); its taps were left out.")
         if not items:
             counts["failed"] += 1
             return self._aim_note(f"The UI tree could not be read before a step ({problem}); its taps were left out.")
@@ -340,9 +354,27 @@ class _Test:
             return self._aim_note(f"No element on {activity} may be tapped (none, or all on the skip list); its taps were left out.")
         return found
 
-    def _aim_note(self, note):
+    def _moved(self, front):
+        """Why the dump may not be used (the front is not the one the step was checked on, or may not be tapped or
+        captured now), or "" when it still is."""
+        try:
+            package, activity = screens._front(self.device)
+        except DeviceTimeout as error:
+            return f"front not readable: {error}"
+        if not package:
+            return "front not readable"
+        if (package, activity) != (front[0], front[1]):
+            return f"{package}/{activity} came to the front"
+        if not self.session.policy.may_take(activity, self.entry.get("id")):
+            return f"{activity} is not captured"
+        return self._why_not((package, activity, front[2])) or ""
+
+    def _note(self, note):
         if note not in self.notes:
             self.notes.append(note)
+
+    def _aim_note(self, note):
+        self._note(note)
         return []
 
     def _back_allowed(self, depth):
