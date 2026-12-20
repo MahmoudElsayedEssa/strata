@@ -1,0 +1,22 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "strata-ui",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "strata",
+        "ui",
+        "--port",
+        "8765",
+        "--no-browser",
+        "--profile",
+        "myetisalat",
+        "--runs",
+        "strata-runs"
+      ],
+      "port": 8765
+    }
+  ]
+}
