@@ -8,3 +8,4 @@ description: Prove a change before calling it done - run scripts/agent/gate.sh a
 3. Check the receipt's `tree:` stamp equals `sh scripts/agent/tree-hash.sh`; if not, files changed after the gate: run it again without `--reuse`.
 4. Every claim you make (done, fixed, passing, N tests) must be backed by a line in the receipt. Quote it.
 5. If the receipt ran no tests for a change that touches code, say so; that is not proof.
+6. GREEN means the tests pass. Say working, fixed or proven for behaviour the real target must show only when the receipt's "Real run" line is PASSED at or after this change; otherwise say "tests pass, not run for real" and what a real run must show.

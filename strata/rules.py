@@ -1,16 +1,17 @@
 """What each backend class may run (FR-S3) and the one question on a real phone (FR-S14, FR-C5)."""
 import json
-import os
 import re
 from pathlib import Path
 from typing import List, Tuple
 
 from strata.errors import Refused
+from strata.files import write_private
 
 NOT_ALLOWED = "not run: not allowed on this backend"
 ACK_FLAG = "--allow-production-backend"
 TAPS_FLAG = "--allow-production-taps"
 NO_TYPING = "not run: typing is not allowed on this backend"
+RANDOM_TAPS = "not run: taps at random points are not allowed on this backend"
 TAPS_KEYS = ("blocked_screens", "login_activities")
 
 
@@ -25,22 +26,26 @@ def taps_missing(profile) -> list:
 
 
 def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool, taps: bool = False,
-            profile=None) -> Tuple[list, list]:
-    """Return (to_run, not_run). Only the class "test" is trusted; any other value gets production rules."""
+            profile=None, why: str = "") -> Tuple[list, list]:
+    """Return (to_run, not_run). Only the class "test" is trusted; any other value gets production rules. `why` is how the
+    class was found: a person who reads the refusal may only have to add a host to the profile."""
     if cls == "test":
         return list(tests), []
     if acknowledged is not True:
         raise Refused(
-            "The backend is %s: nothing may run without %s; recipes with taps also need %s. "
-            "Add the flag if you know where you are." % (cls, ACK_FLAG, TAPS_FLAG)
+            "The backend is %s%s: nothing may run without %s; recipes with taps also need %s. "
+            "Add the flag if you know where you are." % (cls, " (%s)" % why.strip().rstrip(".") if why else "", ACK_FLAG, TAPS_FLAG)
         )
-    to_run, not_run, typing, no_taps = [], [], [], []
+    to_run, not_run, typing, no_taps, random_taps = [], [], [], [], []
     for t in tests:
         if t.get("types") is True:
             typing.append(t)
             not_run.append((t, NO_TYPING))
-        elif t.get("no_tap") is True or taps is True:
+        elif t.get("no_tap") is True or (taps is True and t.get("aimed") is True):
             to_run.append(t)
+        elif taps is True:  # nobody looks where they land: no skip word, price or web view keeps them away
+            random_taps.append(t)
+            not_run.append((t, RANDOM_TAPS))
         else:
             no_taps.append(t)
             not_run.append((t, NOT_ALLOWED))
@@ -59,11 +64,14 @@ def allowed(tests: list, cls: str, acknowledged: bool, skip_refused: bool, taps:
     if no_taps:
         parts.append("Recipe with taps is not allowed on a %s backend without %s (and %s): %s." % (
             cls, TAPS_FLAG, ACK_FLAG, ", ".join(str(t.get("name", "?")) for t in no_taps)))
+    if random_taps:
+        parts.append("Taps at random points are never allowed on a %s backend, because nothing keeps them off a Pay button: %s. "
+                     "Use a recipe with \"aim\": \"elements\"." % (cls, ", ".join(str(t.get("name", "?")) for t in random_taps)))
     if typing:
         parts.append("Recipe with typing is not allowed on a %s backend: %s." % (
             cls, ", ".join(str(t.get("name", "?")) for t in typing)))
     raise Refused("%s Remove %s from the plan%s." % (
-        " ".join(parts), "them" if len(no_taps) + len(typing) > 1 else "it",
+        " ".join(parts), "them" if len(no_taps) + len(typing) + len(random_taps) > 1 else "it",
         "" if skip_refused else ", or add --skip-refused to run the others"))
 
 
@@ -86,13 +94,11 @@ def consent_needed(serial: str, is_emulator: bool, folder, setting_keys=()) -> b
 def record_consent(serial: str, folder, setting_keys=()) -> None:
     path = _consent_file(serial, folder)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
     try:
         before = set(json.loads(path.read_text(encoding="utf-8"))["settings"])
     except (OSError, ValueError, KeyError, TypeError):
         before = set()
-    temp.write_text(json.dumps({"serial": serial, "settings": sorted(before | set(setting_keys))}), encoding="utf-8")
-    os.replace(str(temp), str(path))
+    write_private(path, json.dumps({"serial": serial, "settings": sorted(before | set(setting_keys))}))
 
 
 def consent_question(setting_keys: List[str]) -> str:

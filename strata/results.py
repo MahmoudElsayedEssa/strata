@@ -1,18 +1,19 @@
 """`results.json`: the whole run in one file (FR-R6, FR-K5), rewritten while the run goes on.
 
 `build` and `refused` make the final file; `ResultsWriter` is a recorder listener that keeps a `running` copy
-current after every burst, finding, test and Strata error, so a person or a tool can read the run at any moment.
+current at every start and end of a test, finding and Strata error, so a person or a tool can read the run at any moment.
 The hook dicts of the observer never reach this file: a test lists `findingIds`, and the findings come once, whole.
 """
 import copy
 import datetime
 from pathlib import Path
 
+from strata import SCHEMA
 from strata import runfolder
 
-SCHEMA = "strata/1"
 
-_WRITE_ON = ("run-started", "burst", "finding", "test-ended", "strata-error")
+# What changes the file: a burst does not, its test is listed once it ended (the burst itself is in `events.ndjson`).
+_WRITE_ON = ("run-started", "test-started", "finding", "test-ended", "strata-error")
 
 
 def _size(text):
@@ -53,7 +54,7 @@ def _backend_reason(backend):
     if hosts.get("production"):
         return "Production host seen: %s." % ", ".join(hosts["production"])
     if hosts.get("unlisted"):
-        return "Host not in the profile: %s." % ", ".join(hosts["unlisted"])
+        return "Host not in the profile: %s. Add it there under `hosts`, as `test` if it is one." % ", ".join(hosts["unlisted"])
     if hosts.get("test"):
         return "Only test hosts seen: %s." % ", ".join(hosts["test"])
     return "No call to a known test host was seen."
@@ -75,7 +76,7 @@ def test_entry(result, digest):
         "id", "n", "screen", "recipe", "seed", "events", "state", "reason", "findingIds", "metrics", "bursts",
         "stressors", "recoveries", "reopens", "signal", "flow")}
     entry["recipe"] = {**(entry["recipe"] or {}), "digest": digest}
-    for key in ("capture", "notes"):
+    for key in ("capture", "notes", "coverage"):
         if result.get(key) is not None:
             entry[key] = copy.deepcopy(result[key])
     return entry

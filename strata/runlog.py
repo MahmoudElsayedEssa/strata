@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-from strata import captures
+from strata.files import make_private_folder
 
 _TEST_ID = re.compile(r"[A-Za-z0-9_-]+")
 
@@ -15,7 +15,7 @@ class RunLog:
     def __init__(self, folder, clock):
         self.folder = Path(folder)
         self.clock = clock
-        captures.make_private_folder(self.folder, root=self.folder.parent)
+        make_private_folder(self.folder, root=self.folder.parent)
         self.began = clock()
         descriptor = os.open(self.folder / "events.ndjson", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         self._file = os.fdopen(descriptor, "a", encoding="utf-8", newline="\n")
@@ -34,7 +34,7 @@ class RunLog:
         if not isinstance(test_id, str) or not _TEST_ID.fullmatch(test_id):
             raise ValueError(f"A test id is letters, digits, - and _ only, not {test_id!r}.")
         test = self.folder / "tests" / test_id
-        captures.make_private_folder(test / "bursts", root=self.folder)
+        make_private_folder(test / "bursts", root=self.folder)
         return test
 
     def close(self):

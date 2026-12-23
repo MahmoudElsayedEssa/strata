@@ -1,11 +1,11 @@
 """Is the device ready (FR-D9) and is the app logged in (FR-SC7, FR-SC8)."""
 import re
 
-from strata.adb import DeviceTimeout
+from strata import activities
+from strata.adb import DeviceError
 from strata.errors import Refused
 
 LOCK_COMMAND = "dumpsys window | grep -E 'mKeyguardShowing|isKeyguardShowing'"
-TIMEOUT_KEY = "settings system screen_off_timeout"
 RAISED_TIMEOUT_MS = 1800000
 UNLOCK_INTERVAL_S = 2.0
 SNAPSHOT_TIMEOUT_S = 120
@@ -27,40 +27,17 @@ def refuse_if_locked(device):
         raise Refused("The screen is locked, so apps would start but never show. Unlock the device and run again.")
 
 
-def wait_for_unlock(device, clock, sleep, limit=60) -> bool:
-    """Wait up to `limit` seconds for an unlock; True when the screen is unlocked."""
-    started = clock()
-    while screen_locked(device):
-        left = limit - (clock() - started)
-        if left <= 0:
-            return False
-        sleep(min(UNLOCK_INTERVAL_S, left))
-    return True
-
-
-def keep_screen_on(journal):
-    """Raise the screen timeout for the run; the journal puts the original back."""
-    return journal.change(TIMEOUT_KEY, read="settings get system screen_off_timeout",
-                          apply=f"settings put system screen_off_timeout {RAISED_TIMEOUT_MS}",
-                          restore="settings put system screen_off_timeout {original}")
-
-
-def _full(text):
-    if "/" not in text:
-        return text
-    package, cls = text.split("/", 1)
-    return package + cls if cls.startswith(".") else cls
+def hold_settings(journal):
+    """What every run changes, whatever its tests do; the journal puts it back. The screen must stay on, and each time Monkey
+    ends it turns auto-rotate on and the screen upright."""
+    for copy in ("", "_inner"):  # Xiaomi keeps a second copy of both, for the inner screen of a foldable, on every phone
+        journal.keep_setting("system", "accelerometer_rotation" + copy)
+        journal.keep_setting("system", "user_rotation" + copy)
+    return journal.change_setting("system", "screen_off_timeout", RAISED_TIMEOUT_MS)
 
 
 def on_login_screen(activity, profile) -> bool:
-    if not activity:
-        return False
-    shown = _full(activity)
-    for name in (profile or {}).get("login_activities") or []:
-        want = _full(name).lstrip(".")
-        if shown == want or shown.endswith("." + want):
-            return True
-    return False
+    return activities.listed((profile or {}).get("login_activities"), activity)
 
 
 def after_logout(device, profile, start_app, emulator):
@@ -77,7 +54,7 @@ def after_logout(device, profile, start_app, emulator):
         if not answer.startswith("OK"):
             return "interrupted", f"The emulator snapshot {snapshot} was not confirmed as loaded (answer: {answer or 'none'}); {NOT_RUN}."
         text = device.shell(f"dumpsys package {start_app.package}") or ""
-    except DeviceTimeout as timeout:
+    except DeviceError as timeout:
         return "interrupted", f"The device did not answer while loading snapshot {snapshot}: {timeout}"
     code, updated = _VERSION.search(text), _UPDATED.search(text)
     before_code = getattr(start_app, "version_code", None)

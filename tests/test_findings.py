@@ -82,11 +82,9 @@ class FindingsTest(unittest.TestCase):
         dump = {"state": "kept", "reason": "", "file": "evidence/F-0001.ui.xml"}
         finding = add(findings, crash(), evidence={"capture": None, "log": ["a"], "uiDump": dump})
         self.assertEqual(finding["evidence"]["uiDump"], dump)
-        for call in (lambda: findings.set_evidence("F-0099", log=["x"]),
-                     lambda: findings.set_replay("F-0099", "same-input", [], 1, 2)):
-            with self.assertRaises(KeyError) as raised:
-                call()
-            self.assertIn("F-0099", str(raised.exception))
+        with self.assertRaises(KeyError) as raised:
+            findings.set_evidence("F-0099", log=["x"])
+        self.assertIn("F-0099", str(raised.exception))
 
     def test_first_position_is_test_burst_event_and_a_leak_is_approximate(self):
         findings = Findings("run-1")
@@ -102,7 +100,6 @@ class FindingsTest(unittest.TestCase):
         ids = [add(findings, crash(signature="s%d" % n))["id"] for n in range(3)]
         self.assertEqual(ids, ["F-0001", "F-0002", "F-0003"])
         self.assertEqual(add(findings, crash(signature="s1"))["id"], "F-0002")
-        self.assertEqual(add(Findings("run-1", first_number=12), crash())["id"], "F-0012")
         self.assertEqual([f["id"] for f in findings.all()], ids)
 
     def test_stacks_are_redacted_when_stored(self):
@@ -132,11 +129,11 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(first["count"], 2)
 
     def test_replay_command_names_the_finding_and_the_run(self):
-        self.assertEqual(replay_command("F-0007", "run-20261216-1403", until_first=True),
+        self.assertEqual(replay_command("F-0007", "run-20261216-1403")[0],
                          "strata replay F-0007 --run run-20261216-1403 --until-first")
-        self.assertEqual(replay_command("t2", "run-20261216-1403"), "strata replay t2 --run run-20261216-1403")
-        finding = add(Findings("run-20261216-1403", first_number=7), crash())
-        self.assertEqual(finding["replay"]["command"], "strata replay F-0007 --run run-20261216-1403 --until-first")
+        self.assertEqual(replay_command("t2", "run-20261216-1403"), ("strata replay t2 --run run-20261216-1403 --until-first", None))
+        finding = add(Findings("run-20261216-1403", runs="/tmp/my runs"), crash())  # the command finds the run from any folder
+        self.assertEqual(finding["replay"]["command"], "strata replay F-0001 --run run-20261216-1403 --until-first --runs '/tmp/my runs'")
         self.assertEqual(finding["replay"]["reproduced"], {"times": 0, "of": 0})
 
     def test_replay_class_and_what_differs(self):

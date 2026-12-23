@@ -1,6 +1,6 @@
 {
   "name": "fast",
-  "description": "Taps with no pause. Finds double-tap and tap-while-loading bugs.",
+  "description": "Taps at random points with no pause. Finds double-tap and tap-while-loading bugs. Only on a test backend.",
   "noTap": false,
   "events": 2000,
   "burst": 200,

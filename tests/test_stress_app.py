@@ -4,17 +4,18 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from strata import capabilities
 from strata.adb import DeviceTimeout
 from strata.device import AppFacts, DeviceFacts
 from strata.journal import Journal
 from strata.screens import FRONT_COMMAND
-from strata.stress_app import SETTLE_S, STRESSORS
+from strata.stressors import STRESSORS
+from strata.stress_app import SETTLE_S
 from tests.fakes import FakeDevice
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written" / "stress-app"
 PACKAGE = "com.etisalat"
 LAUNCH = "am start -W -n com.etisalat/.view.MainActivity"
+BACK = f"am start -W -n {PACKAGE}/.view.SplashActivity -d x"  # what the test that runs says brings the app back
 HOME = "input keyevent KEYCODE_HOME"
 PIDOF = f"pidof {PACKAGE}"
 PERMISSIONS = f"dumpsys package {PACKAGE}"
@@ -52,16 +53,17 @@ class StressAppTest(unittest.TestCase):
         self.session = SimpleNamespace(
             device=self.device, journal=Journal(self.device, "s1", Path(tmp.name)),
             app=AppFacts(PACKAGE, "88.8.8", 888, True, f"{PACKAGE}/.view.MainActivity"),
-            facts=self.facts, sleep=self.sleeps.append)
+            facts=self.facts, sleep=self.sleeps.append, back=BACK)
 
     def apply(self, name, values=None):
         stressor = STRESSORS[name]
         return stressor["apply"](self.session, values if values is not None else stressor["pick"](random.Random(1), self.facts))
 
-    def test_process_death_goes_home_kills_and_comes_back_through_the_launcher(self):
+    def test_process_death_goes_home_kills_and_comes_back_as_it_was_left(self):
+        self.device.answers[FRONT_COMMAND] = front(".view.PlanActivity")
         answer_in_turn(self.device, PIDOF, ["4242", "", "5151"])
         result = self.apply("process_death")
-        self.assertEqual(self.device.log, [HOME, PIDOF, f"am kill {PACKAGE}", PIDOF, LAUNCH, PIDOF])
+        self.assertEqual(self.device.log, [FRONT_COMMAND, HOME, PIDOF, f"am kill {PACKAGE}", PIDOF, BACK, FRONT_COMMAND, PIDOF])
         self.assertEqual((result["effect"], result["killed"], result["reopen"]), ("applied", True, False))
         self.assertIn("am kill", result["detail"])
         self.assertEqual(result["name"], "process_death")
@@ -70,8 +72,8 @@ class StressAppTest(unittest.TestCase):
     def test_process_death_uses_run_as_kill_when_am_kill_had_no_effect(self):
         answer_in_turn(self.device, PIDOF, ["4242", "4242", "", "5151"])
         result = self.apply("process_death")
-        self.assertEqual(self.device.log, [HOME, PIDOF, f"am kill {PACKAGE}", PIDOF, f"run-as {PACKAGE} kill -9 4242",
-                                           PIDOF, LAUNCH, PIDOF])
+        self.assertEqual(self.device.log, [FRONT_COMMAND, HOME, PIDOF, f"am kill {PACKAGE}", PIDOF, f"run-as {PACKAGE} kill -9 4242",
+                                           PIDOF, BACK, FRONT_COMMAND, PIDOF])
         self.assertEqual((result["effect"], result["killed"]), ("applied", True))
         self.assertIn("run-as kill", result["detail"])
 
@@ -79,15 +81,35 @@ class StressAppTest(unittest.TestCase):
         self.device.answers[PIDOF] = "4242"
         result = self.apply("process_death")
         self.assertEqual((result["effect"], result["killed"], result["reopen"]), ("no-effect", False, False))
-        self.assertEqual(self.device.log[-2:], [LAUNCH, PIDOF])
+        self.assertEqual(self.device.log[-3:], [BACK, FRONT_COMMAND, PIDOF])
 
     def test_background_goes_home_waits_and_returns(self):
         self.device.answers[FRONT_COMMAND] = front(".view.MainActivity")
         result = self.apply("background")
-        self.assertEqual(self.device.log[:2], [HOME, LAUNCH])
-        self.assertEqual(self.device.log[2], FRONT_COMMAND)
+        self.assertEqual(self.device.log, [FRONT_COMMAND, HOME, BACK, FRONT_COMMAND])
         self.assertIn(5, self.sleeps)
         self.assertEqual((result["effect"], result["values"]), ("applied", {"waitS": 5}))
+        self.assertIs(result["reopen"], False)
+
+    def test_an_app_that_comes_back_on_another_screen_is_said_and_the_screen_is_opened_again(self):
+        for name in ("background", "process_death"):
+            with self.subTest(name):
+                answer_in_turn(self.device, PIDOF, ["4242", "", "5151"])
+                answer_in_turn(self.device, FRONT_COMMAND, [front(".view.PlanActivity"), front(".view.MainActivity")])
+                result = self.apply(name)
+                self.assertEqual((result["effect"], result["reopen"]), ("applied", True))
+                self.assertIn("it was on com.etisalat.view.PlanActivity and came back on com.etisalat.view.MainActivity", result["detail"])
+
+    def test_process_death_waits_for_an_app_that_starts_slowly(self):
+        self.device.answers[FRONT_COMMAND] = front(".view.PlanActivity")
+        answer_in_turn(self.device, PIDOF, ["4242", "", "", "", "5151"])
+        result = self.apply("process_death")
+        self.assertEqual((result["effect"], result["reopen"]), ("applied", False))
+
+    def test_the_app_is_started_when_no_test_says_how_it_comes_back(self):
+        self.session.back = None
+        self.apply("background")
+        self.assertIn(LAUNCH, self.device.log)
 
     def test_background_with_another_app_in_front_is_failed(self):
         self.device.answers[FRONT_COMMAND] = "  mResumedActivity: ActivityRecord{abc u0 com.android.launcher/.Home t3}"
@@ -111,7 +133,7 @@ class StressAppTest(unittest.TestCase):
         self.assertEqual([e.key for e in self.session.journal.pending()], [FINISH])
         self.assertEqual(self.session.journal.restore(), [])
         self.assertEqual(self.device.settings["global always_finish_activities"], "0")
-        self.assertIsNone(STRESSORS["dont_keep_activities"]["undo"])
+        self.assertNotIn("undo", STRESSORS["dont_keep_activities"])
 
     def test_dont_keep_activities_refused_by_the_device_is_no_effect(self):
         self.device.refuse = {"global always_finish_activities"}
@@ -153,7 +175,16 @@ class StressAppTest(unittest.TestCase):
         self.assertNotIn("svc data disable", self.device.log)
         del self.device.log[:]
         STRESSORS["offline"]["undo"](self.session, result["values"])
-        self.assertEqual(self.device.log, ["svc wifi enable"])
+        self.assertEqual(self.device.log, ["svc wifi enable", "settings get global wifi_on"])
+
+    def test_undoing_offline_waits_for_a_late_radio_and_says_when_it_stays_off(self):
+        self.device.answers[NETWORK] = fixture("connectivity-none.txt")
+        result = self.apply("offline")
+        for answers, note in ((["0", "0", "1"], ""), (["0"], "wifi did not come back on")):
+            answer_in_turn(self.device, "settings get global wifi_on", answers)
+            self.device.log.clear()
+            self.assertEqual(STRESSORS["offline"]["undo"](self.session, result["values"]), note)
+            self.assertGreaterEqual(self.device.log.count("settings get global wifi_on"), 3)
 
     def test_offline_without_a_safe_method_is_failed(self):
         self.facts.network_adb, self.facts.telephony = True, False
@@ -197,6 +228,7 @@ class StressAppTest(unittest.TestCase):
     def test_permission_not_granted_before_is_never_granted(self):
         self.device.answers[PERMISSIONS] = fixture("dumpsys-package-permissions.txt")
         for values in ({"permission": "android.permission.RECORD_AUDIO"}, {"permission": "android.permission.READ_SMS"},
+                       {"permission": "android.permission.ACCESS_LOCAL_NETWORK"},
                        {"permission": "android.permission.ACCESS_FINE_LOCATION"}):
             self.assertEqual(self.apply("permission_revoke", values)["effect"], "no-effect")
         self.device.answers[PERMISSIONS] = "Packages:\n  runtime permissions:\n"
@@ -240,15 +272,6 @@ class StressAppTest(unittest.TestCase):
         self.assertEqual(result["effect"], "failed")
         self.assertIn("pidof", result["detail"])
 
-    def test_names_and_flags_match_the_capabilities_table(self):
-        table = {s["name"] for s in capabilities.STRESSORS}
-        self.assertEqual(set(STRESSORS), {"process_death", "dont_keep_activities", "background", "offline", "permission_revoke"})
-        self.assertLessEqual(set(STRESSORS), table)
-        self.assertEqual({n for n, s in STRESSORS.items() if s["kills"]}, {"process_death", "permission_revoke"})
-        self.assertEqual({n for n, s in STRESSORS.items() if s["undo"]}, {"offline"})
-        self.assertFalse([n for n, s in STRESSORS.items() if s["display"]])
-        for stressor in STRESSORS.values():
-            self.assertTrue(callable(stressor["pick"]) and callable(stressor["apply"]))
 
 
 if __name__ == "__main__":

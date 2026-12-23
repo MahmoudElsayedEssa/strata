@@ -1,17 +1,10 @@
 import threading
+import types
 import unittest
 from pathlib import Path
 
 from strata import measure
-from strata.measure import (
-    Meter,
-    parse_gfxinfo,
-    parse_launch_ms,
-    parse_meminfo_pss,
-    parse_proc_lives,
-    parse_proc_stat,
-    parse_ps_rss,
-)
+from strata.measure import (Meter, parse_gfxinfo, parse_meminfo_pss, parse_proc_lives, parse_ps_rss)
 from tests.fakes import FakeDevice
 
 FIXTURES = Path(__file__).parent / "fixtures" / "device"
@@ -107,19 +100,10 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(parse_gfxinfo("No process found for: com.etisalat"))
         self.assertIsNone(parse_gfxinfo(""))
 
-    def test_cpu_ticks_from_proc_stat(self):
-        # FR-M2
-        self.assertEqual(parse_proc_stat(recorded("proc-stat.txt")), {31687: 8609 + 2269})
-
     def test_starttime_is_read_from_field_22(self):
         # FR-M2: the start time tells one life of a pid from the next
         self.assertEqual(parse_proc_lives(stat_line(7, 10, 5, start=123)), {7: (123, 15)})
         self.assertEqual(parse_proc_lives(recorded("proc-stat.txt")), {31687: (None, 8609 + 2269)})
-        self.assertEqual(parse_proc_stat(stat_line(7, 10, 5, start=123)), {7: 15})
-
-    def test_proc_stat_name_with_spaces_and_brackets_and_noise(self):
-        text = stat_line(5, 10, 5, name="a b) c") + "\ncat: /proc/9/stat: No such file or directory\n" + stat_line(6, 1, 1)
-        self.assertEqual(parse_proc_stat(text), {5: 15, 6: 2})
 
     def test_rss_peak_and_trend_from_ps(self):
         # FR-M3 (parse side)
@@ -134,11 +118,6 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parse_meminfo_pss(older), 4321)
         self.assertIsNone(parse_meminfo_pss("No process found for: com.etisalat"))
 
-    def test_start_time_from_am_start(self):
-        # FR-M4
-        self.assertIsNone(parse_launch_ms(recorded("am-start-launch.txt")))
-        self.assertEqual(parse_launch_ms("Status: ok\nLaunchState: COLD\nTotalTime: 432\nWaitTime: 440\nComplete"), 432)
-        self.assertIsNone(parse_launch_ms(""))
 
 
 class MeterTest(unittest.TestCase):
@@ -491,16 +470,6 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(memory["pssStartMb"], 549.8)
         self.assertEqual(memory["pssEndMb"], 585.9)
 
-    def test_start_time_recorded_per_launch(self):
-        # FR-M4
-        meter = Meter(FakeDevice(), PACKAGE)
-        meter.start_test()
-        meter.record_launch(recorded("am-start-launch.txt"))
-        meter.record_launch("Status: ok\nTotalTime: 432\nComplete")
-        summary = meter.summary()
-        self.assertEqual(summary["launchMs"], [None, 432])
-        self.assertIn("already running", summary["notes"]["launchMs"])
-
     def test_unreadable_figure_is_none_with_a_note_never_zero(self):
         # schema metrics
         answer = joined("No process found for: com.etisalat", "", "")
@@ -541,7 +510,7 @@ class MeterTest(unittest.TestCase):
         )
         meter.boundary([1], 10, pss=True)
         self.assertEqual(len(device.log), 2)
-        self.assertTrue(device.log[1].endswith(f"; echo ---strata---; dumpsys meminfo {PACKAGE}"))
+        self.assertTrue(device.log[1].endswith(f"; echo ---strata---; dumpsys meminfo {PACKAGE}; echo ---strata---; dumpsys battery"))
 
     def test_a_boundary_with_no_pids_does_not_wait_on_input(self):
         self.assertIn("cat /dev/null", measure.boundary_command(PACKAGE, [], pss=False))
@@ -558,33 +527,24 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(device.log, calls)
         self.assertEqual(threading.active_count(), threads)
 
-    def test_context_says_numbers_compare_only_on_the_same_device_and_build(self):
-        # FR-M6
-        meter = Meter(FakeDevice(), PACKAGE)
-        context = meter.context("debug", 8888, "test", 31.5, 36.0, model="25080RABDG")
-        self.assertEqual(
-            (context["buildType"], context["versionCode"], context["backend"], context["batteryTempStartC"], context["batteryTempEndC"]),
-            ("debug", 8888, "test", 31.5, 36.0),
-        )
-        self.assertEqual(context["device"], "25080RABDG")
-        self.assertIn("same device and build type", context["note"])
-        self.assertIn("debug builds are slower than release", context["note"])
-        self.assertEqual(measure.context("release", 1, "test", None, None)["batteryTempStartC"], None)
-        self.assertIn("battery temperature", measure.context("release", 1, "test", None, None)["notes"]["batteryTempStartC"])
 
-    def test_noise_flag_for_heap_dump_or_hot_device(self):
-        # FR-M7
-        self.assertEqual(measure.noise(False, 30, 35), [])
-        self.assertEqual(measure.noise(True, 30, 35), ["heap-dump"])
-        self.assertEqual(measure.noise(False, 30, 41), ["hot-device"])
-        self.assertEqual(measure.noise(False, 40, 30), ["hot-device"])
-        self.assertEqual(measure.noise(True, 45, 45), ["heap-dump", "hot-device"])
-        self.assertEqual(measure.noise(False, 38, 41, hot_c=45), [])
-        self.assertEqual(measure.noise(False, None, None), [])
-        meter = Meter(FakeDevice(), PACKAGE)
-        meter.start_test()
-        self.assertEqual(meter.noise(True, 30, 45), ["heap-dump", "hot-device"])
-        self.assertEqual(meter.summary()["noise"], ["heap-dump", "hot-device"])
+
+
+
+class NoiseTest(unittest.TestCase):
+    def test_a_hot_phone_at_the_start_or_the_end_flags_the_figures(self):  # FR-M7
+        for start, end, expected in ((301, 305, []), (400, 301, ["hot-device"]), (301, 412, ["hot-device"]), (None, None, [])):
+            with self.subTest(start=start, end=end):
+                answers = iter((start, end))
+                device = types.SimpleNamespace(shell=lambda command: measure.SEPARATOR.join([""] * command.count(measure.SEPARATOR)) + measure.SEPARATOR
+                                               + ("" if (value := next(answers)) is None else "  temperature: %d\n" % value))
+                meter = measure.Meter(device, "com.example.app")
+                meter.start_test()
+                meter.boundary([], 10, pss=True)
+                summary = meter.summary()
+                self.assertEqual(summary["noise"], expected)
+                self.assertEqual(summary["batteryC"], {"start": start and start / 10, "end": end and end / 10})  # FR-M6
+                self.assertEqual("batteryC" in summary["notes"], start is None)
 
 
 if __name__ == "__main__":

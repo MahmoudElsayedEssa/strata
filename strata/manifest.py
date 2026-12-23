@@ -1,18 +1,16 @@
 """The replay manifest of one test, `tests/<tN>/manifest.json` (FR-F6, FR-K5; shape in docs/schema.md).
 
-It is written after every burst, whole or not at all: a temporary file in the same folder, then `os.replace`.
+It is written after every burst, whole or not at all (`files.write_private`).
 A failed write never stops the run: the old file stays, `error` says why, and the next write tries again.
 """
 import copy
 import json
 import os
-import tempfile
 
-from . import __version__
-from .captures import make_private_folder
+from . import SCHEMA, __version__
+from .files import make_private_folder, write_private
 from .errors import Refused
 
-SCHEMA = "strata/1"
 FILE_NAME = "manifest.json"
 APP_KEYS = ("package", "versionName", "versionCode", "buildType", "installTime")
 DEVICE_KEYS = ("model", "android", "widthPx", "heightPx", "density", "rotation", "fontScale", "darkMode",
@@ -91,26 +89,12 @@ class Manifest:
 
     def write(self):
         """Write the whole manifest atomically; True when it is on disk."""
-        temporary = None
         try:
             make_private_folder(self.folder)
-            descriptor, temporary = tempfile.mkstemp(dir=self.folder, prefix=".manifest-", suffix=".tmp")
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(self._data, handle, ensure_ascii=False, indent=1, default=str)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
-            temporary = None
+            write_private(self.path, json.dumps(self._data, ensure_ascii=False, indent=1, default=str) + "\n")
         except (OSError, TypeError, ValueError) as problem:
             self.error = "manifest not written to %s: %s" % (self.path, problem)
             return False
-        finally:
-            if temporary is not None:
-                try:
-                    os.unlink(temporary)
-                except OSError:
-                    pass
         self.error = None
         return True
 
@@ -129,14 +113,3 @@ def read_manifest(path):
         found = data.get("schema") if isinstance(data, dict) else None
         raise Refused("The manifest %s has schema %s; this Strata reads %s." % (path, found, SCHEMA))
     return data
-
-
-def burst_files(manifest):
-    """`[(burst number, event-list file relative to the test folder)]` in burst order."""
-    return [(burst["n"], burst["eventsFile"]) for burst in sorted(manifest["bursts"], key=lambda b: b["n"])]
-
-
-def stressor_order(manifest):
-    """The stressors as they were run: `[{burst, name, values}]` ordered by their place in the test."""
-    return [{"burst": s["burst"], "name": s["name"], "values": s["values"]}
-            for s in sorted(manifest["stressors"], key=lambda s: s["order"])]

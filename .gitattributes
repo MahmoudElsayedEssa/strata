@@ -1,4 +1,3 @@
-*.sh text eol=lf
-scripts/git-hooks/* text eol=lf
-*.py text eol=lf
-scripts/agent/*.txt text eol=lf
+# Every text file has one kind of line ending on every system: event lists and scripts are sent to a device as they are.
+* text=auto eol=lf
+*.cmd text eol=crlf

@@ -204,6 +204,11 @@ def make_burst(seed: int, recipe: dict, area: Area, count: int, marker: str) -> 
             lines.append(f"RunCmd(log -t STRATA {marker}e{sent + 1})")
         lines.extend(group)
         sent += len(group)
+    return as_script(lines)
+
+
+def as_script(lines: Iterable[str]) -> str:
+    """An event list Monkey's script runner reads."""
     return HEADER + "".join(f"{line}\n" for line in lines)
 
 
@@ -225,7 +230,9 @@ def _cost(line: str) -> int:
 
 
 STEP_EVENTS = 20
-STEP_MARK = "RunCmd(log -t STRATA_STEP end)"  # last line of an aimed step ended by `tapsPerStep` (D19); not input
+# The last line of an aimed step ended by `tapsPerStep` (D19). It is for the file, where a replay finds the steps again; it
+# is never sent: Monkey would start a process for it and then wait as long as after a tap.
+STEP_MARK = "RunCmd(log -t STRATA_STEP end)"
 BACK_LINE = "DispatchPress(KEYCODE_BACK)"
 
 
@@ -268,7 +275,7 @@ def split_steps(script: str) -> List[str]:
             steps[-1].extend(current)
         else:
             steps.append(current)
-    return [HEADER + "".join(f"{line}\n" for line in lines) for lines in steps]
+    return [as_script(lines) for lines in steps]
 
 
 def ends_with_back(step: str) -> bool:
@@ -284,7 +291,7 @@ def drop_last_back(step: str) -> str:
         if _kind(lines[i]) not in _NOT_INPUT:
             del lines[i]
             break
-    return HEADER + "".join(f"{line}\n" for line in lines)
+    return as_script(lines)
 
 
 def count_events(script: str) -> int:
@@ -327,10 +334,11 @@ class AimedBurst:
         self.area, self.count, self.marker = area, count, marker
         self.placed = 0        # places planned so far
         self.text = HEADER
-        self._carry = None     # a double tap that did not fit at the end of a step
+        self._carry = None     # the group the last step had no place for: it begins the next one
 
     def plan(self):
-        """The groups `(kind, room, place, size)` of the next step; empty when the burst is complete."""
+        """The groups `(kind, room, place, size)` of the next step; empty when the burst is complete. A step looks at the screen
+        once, before it begins, so a tap never follows a scroll, a pinch or typed text in it: it begins a step of its own."""
         step, held, taps = [], 0, 0
         while self._carry is not None or self.placed < self.count:
             if self._carry is not None:
@@ -340,7 +348,8 @@ class AimedBurst:
                 kind = _choose(self.rng, self.weights)
                 group = (kind, room, self.placed, 2 if kind == "doubleTap" and room >= 2 else 1)
                 self.placed += group[3]
-            if group[3] == 2 and held == STEP_EVENTS - 1:  # two taps are never cut apart (as in `split_steps`)
+            moved = group[0] in TAP_KINDS and any(kind not in TAP_KINDS for kind, *_ in step)
+            if moved or (group[3] == 2 and held == STEP_EVENTS - 1):  # two taps are never cut apart (as in `split_steps`)
                 self._carry = group
                 break
             step.append(group)
@@ -350,11 +359,14 @@ class AimedBurst:
                 break
         return step
 
-    def build(self, plan, targets):
-        """`(step text, places left out)`; `targets` is a list of objects with a `centre` (or None when the step needs none)."""
+    def build(self, plan, targets, instead=None):
+        """`(step text, places left out)`; `targets` is a list of objects with a `centre` (or None when the step needs none).
+        `instead` is a line to send in the place of a tap."""
         lines, left = [], 0
         for kind, room, place, size in plan:
-            if kind in TAP_KINDS:
+            if kind in TAP_KINDS and instead is not None:
+                group = [instead]
+            elif kind in TAP_KINDS:
                 if not targets:
                     left += size
                     continue
@@ -367,11 +379,28 @@ class AimedBurst:
             if any((place + i) % self.every == 0 for i in range(len(group))) or (group[0].startswith("Tap(") and group[0] == last):
                 lines.append(f"RunCmd(log -t STRATA {self.marker}e{place + 1})")
             lines.extend(group)
-        if self.cap and sum(1 for g in plan if g[0] in TAP_KINDS) >= self.cap and lines:
-            lines.append(STEP_MARK)  # the step ended at its tap cap: a replay cuts the file the same way
+        if lines and (self._carry is not None or (self.cap and sum(1 for g in plan if g[0] in TAP_KINDS) >= self.cap)):
+            lines.append(STEP_MARK)  # the step ended before it was full: a replay cuts the file the same way
         body = "".join(f"{line}\n" for line in lines)
         self.text += body
         return HEADER + body, left
+
+
+def scroll_on(area: Area, down: bool) -> str:
+    """The line that scrolls a list about half a screen further, `down` or back up."""
+    left, top, right, bottom = area.left, area.top, area.right, area.bottom
+    low, high = top + (bottom - top) * 3 // 4, top + (bottom - top) // 4
+    begin, end = (low, high) if down else (high, low)
+    x = (left + right) // 2
+    return f"Drag({x},{begin},{x},{end},20)"
+
+
+def each_in_turn(recipe: dict, available: Iterable[str]) -> List[str]:
+    """The stressors of a recipe that applies each of them once, in its order: one between two bursts. `[]` for any other recipe."""
+    if recipe.get("stressorOrder") != "each":
+        return []
+    available = set(available)
+    return [name for name, chance in (recipe.get("stressors") or {}).items() if name in available and recipes.chance_above_zero(chance)]
 
 
 def stressor_for(test_seed: int, n: int, recipe: dict, available: Iterable[str]) -> Optional[str]:
@@ -379,7 +408,7 @@ def stressor_for(test_seed: int, n: int, recipe: dict, available: Iterable[str])
         return None
     chances, available = recipe.get("stressors") or {}, set(available)
     if recipe.get("stressorOrder") == "each":
-        turns = [name for name, chance in chances.items() if name in available and recipes.chance_above_zero(chance)]
+        turns = each_in_turn(recipe, available)
         return turns[n - 2] if n - 2 < len(turns) else None
     rng = random.Random(f"{test_seed}:stress:{n}")
     for name in sorted(chances):

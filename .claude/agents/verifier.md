@@ -14,7 +14,7 @@ In the worktree you were given:
 4. Gate commands the step lists besides `gate.sh` itself: run each once, output to `build/verifier-<n>.log`.
 5. Each file the step's latest Progress Log entry says it changed is under "Changed files" in the receipt; name any that is not.
 
-Report from `build/agent-receipt.md`: its `RESULT` line; the commit you noted in step 1 (the reviewer must review this one); every `NEW FAILURE` and every `FLAKY` line copied exactly; for a failed command the first relevant lines (at most 20); whether the receipt was reused. Say nothing more about passing output. Read only `tail -40` or the failure lines from logs, never a whole log.
+Report from `build/agent-receipt.md`: its `RESULT` line; the commit you noted in step 1 (the reviewer must review this one); every `NEW FAILURE` and every `FLAKY` line copied exactly; for a failed command the first relevant lines (at most 20), but for a failed security scan only the receipt line, never its output (it can hold a secret); whether the receipt was reused. Say nothing more about passing output. Read only `tail -40` or the failure lines from logs, never a whole log.
 
 - Don't edit files, don't retry with changes, don't commit.
 - If a command is missing or the build can't start, report that as a FAIL.

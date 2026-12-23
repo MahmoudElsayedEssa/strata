@@ -463,6 +463,19 @@ class AimedStepTest(unittest.TestCase):
                 self.assertEqual(split_steps(joined), out)
                 self.assertGreater(len(out), 2)
 
+    def test_nothing_moves_the_page_between_the_look_and_a_tap(self):
+        """A step looks at the screen before it begins: a scroll, a pinch or typed text before a tap in it would move its target away."""
+        for seed in range(20):
+            for cap in (None, 1, 3):
+                aimed = events.AimedBurst(seed, {"mix": self.MIX, "tapsPerStep": cap} if cap else {"mix": self.MIX}, self.AREA, 100, "t1b1")
+                out, _ = self.steps(aimed, self.targets())
+                with self.subTest(seed=seed, cap=cap):
+                    for step in out:
+                        kinds = [kind(l) in ("Tap", "PressAndHold") for l in body(step) if kind(l) != "RunCmd"]
+                        self.assertEqual(kinds, sorted(kinds, reverse=True), step)  # taps first, then what moves
+                    self.assertEqual(sum(events.count_events(s) for s in out), 100)
+                    self.assertEqual(split_steps(aimed.text), out)
+
     def test_the_same_seed_and_targets_give_the_same_burst(self):
         first, second = self.make(), self.make()
         self.steps(first, self.targets())

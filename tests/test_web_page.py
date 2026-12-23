@@ -51,7 +51,7 @@ def pieces(names):
 
 
 def run_node(program):
-    done = subprocess.run(["node", "-e", program], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    done = subprocess.run(["node", "-e", program], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
@@ -183,13 +183,13 @@ class PlacesTest(unittest.TestCase):
         self.assertRegex(script, r"checked: S\.sel\.taps")
         self.assertRegex(script, r"S\.sel\.taps = e\.target\.checked")
         self.assertRegex(script, r"allowProductionTaps:\s*restricted\(\)\s*&&\s*S\.sel\.ack\s*&&\s*S\.sel\.taps")
-        self.assertIn("const refused = r => restricted() && r.noTap !== true && !S.sel.taps;", script)
+        self.assertIn("const refused = r => restricted() && r.noTap !== true && (!S.sel.taps || atRandom(r));", script)
         body = re.search(r"function startReasons\(\) \{(.*?)\n\}", script, re.S).group(1)
         self.assertRegex(body, r"restricted\(\)\s*&&\s*!S\.sel\.ack")
         self.assertIn("--allow-production-taps", snippet(script, "buildCommand"))
         self.assertNotRegex(script, r"(?i)never (tap|sent)")
         self.assertNotIn("Strata never taps on production", script)
-        self.assertIn("Also send random taps on this backend, this run only, at my own risk", script)
+        self.assertIn("Also send taps on this backend, this run only, at my own risk", script)
 
     def test_the_run_page_never_says_no_taps_on_a_taps_run(self):  # D6, R7
         script = read("app.js")
@@ -851,7 +851,7 @@ class PageTextTest(unittest.TestCase):
     def test_a_backend_word_gets_the_right_article(self):
         self.assertEqual(in_node(["withArticle"], "['unknown', 'production', 'test'].map(withArticle)"),
                          ["an unknown", "a production", "a test"])
-        self.assertIn("'Taps are not allowed on ' + withArticle(backendClass())", read("app.js"))
+        self.assertIn("' are not allowed on ' + withArticle(backendClass())", read("app.js"))
 
     def test_a_checkbox_never_shrinks_beside_a_long_label(self):
         rule = re.search(r"\.st-check-box \{([^}]*)\}", read("app.css")).group(1)

@@ -358,7 +358,8 @@ function drawDevice() {
 // -- New run: the choices ------------------------------------------------------------------------
 
 const recipeBy = name => S.recipes.find(r => r.name === name);
-const refused = r => restricted() && r.noTap !== true && !S.sel.taps;
+const atRandom = r => r.noTap !== true && r.aim !== 'elements';  // nothing keeps such a tap off a Pay button
+const refused = r => restricted() && r.noTap !== true && (!S.sel.taps || atRandom(r));
 const pool = () => S.catalogue.filter(x => !(x.open && x.open.kind === 'app'));
 const wholeApp = () => S.catalogue.find(x => x.open && x.open.kind === 'app');
 const customOn = () => Object.keys(S.sel.custom).length > 0;
@@ -394,8 +395,8 @@ function customRecipe() {
   for (const [key] of STRESSORS) if (S.sel.custom[key]) stressors[key] = S.sel.custom[key];
   const quiet = restricted();
   return {
-    name: 'custom', description: 'Stressors chosen on the page.', noTap: quiet, events: eventsValue(S.sel.events) || 600, burst: 60, throttleMs: 250,
-    mix: quiet ? { scroll: 85, back: 15 } : { tap: 60, scroll: 30, back: 10 }, stressors,
+    name: 'custom', description: 'Stressors chosen on the page.', noTap: quiet, events: eventsValue(S.sel.events) || 240, burst: 30, throttleMs: 250,
+    mix: quiet ? { scroll: 85, back: 15 } : { tap: 60, scroll: 30, back: 10 }, stressors, ...(quiet ? {} : { aim: 'elements', tapsPerStep: 1 }),
   };
 }
 
@@ -492,7 +493,7 @@ function drawPicker() {
 }
 
 function toggleRecipe(r) {
-  if (refused(r)) { toast('Tick the second box to send taps on this backend'); return; }
+  if (refused(r)) { toast(atRandom(r) ? 'Taps at random points only run on a test backend' : 'Tick the second box to send taps on this backend'); return; }
   const now = new Set(chosenRecipes());
   if (now.has(r.name)) now.delete(r.name); else now.add(r.name);
   S.sel.recipes = S.recipes.map(x => x.name).filter(x => now.has(x));
@@ -508,7 +509,7 @@ function drawRecipes() {
       'aria-disabled': off ? 'true' : null, on: { click: () => toggleRecipe(r) } },
       h('span', { class: 'st-recipe-name' }, r.name), r.noTap ? h('span', { class: 'st-notap' }, 'No taps') : null,
       h('span', { class: 'st-recipe-desc' }, r.description || ''),
-      off ? h('span', { class: 'st-recipe-why' }, 'Taps are not allowed on ' + withArticle(backendClass()) + ' backend')
+      off ? h('span', { class: 'st-recipe-why' }, (atRandom(r) ? 'Taps at random points' : 'Taps') + ' are not allowed on ' + withArticle(backendClass()) + ' backend')
         : h('span', { class: 'st-recipe-layers', title: 'Stressors it uses' }, layers),
       h('span', { class: 'small muted' }, fmt(r.events) + ' events'));
   });
@@ -592,7 +593,7 @@ function drawSide() {
         h('label', null, h('input', { type: 'checkbox', class: 'st-check-box', id: 'ack', checked: S.sel.ack,
           on: { change: e => { S.sel.ack = e.target.checked; changed(); } } }), 'I understand, run on this backend'),
         h('label', null, h('input', { type: 'checkbox', class: 'st-check-box', id: 'taps', checked: S.sel.taps,
-          on: { change: e => { S.sel.taps = e.target.checked; changed(); } } }), 'Also send random taps on this backend, this run only, at my own risk')));
+          on: { change: e => { S.sel.taps = e.target.checked; changed(); } } }), 'Also send taps on this backend, this run only, at my own risk')));
     }
     const card = h('div', { class: 'st-card summary' },
       h('div', { class: 'st-card-head' }, h('h3', null, plural(lines.length, 'test', 'tests')), h('span', { class: 'spacer' }), d ? backendBadge(backendClass(), true) : null),
@@ -1326,12 +1327,6 @@ const shareableLink = id => h('a', { class: 'st-btn st-btn-sm', href: reportPath
 const runLink = id => (safeId(id) ? h('a', { class: 'mono', href: '#runs/' + encodeURIComponent(id) }, id) : mono(said(id, 'a run not known')));
 const plainText = x => (typeof x === 'string' ? x : (x && (x.detail || x.message || x.reason)) ? String(x.detail || x.message || x.reason) : JSON.stringify(x));
 
-function testSummary(tests) {
-  const counts = counted(tests, 'state');
-  const out = [];
-  for (const state of ['passed', 'found', 'aborted', 'error', 'notrun']) if (counts[state]) out.push(labelOf(state)[2].toLowerCase() + ' ' + counts[state]);
-  return out.length ? out.join(' · ') : 'none ran';
-}
 function runRow(r) {
   const going = r.status === 'running';
   const link = safeId(r.runId) ? (going ? '#live/' : '#runs/') + encodeURIComponent(r.runId) : null;

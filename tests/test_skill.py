@@ -115,20 +115,17 @@ class SkillTest(unittest.TestCase):
     def test_the_skill_gives_the_invocation_that_works(self):
         body = text()
         near_the_top = body[:body.index("## Commands")]
-        self.assertIn("PYTHONPATH=<the Strata folder> python3 -m strata", near_the_top)
-        one_sentence(self, near_the_top, r"(?i)every `strata ", r"PYTHONPATH")
-        self.assertNotIn("not on the path", body)
-        windows = "`$env:PYTHONPATH='<the Strata folder>'; python -m strata <command>`"
-        self.assertIn(windows, near_the_top)
-        self.assertIn(windows, body[body.index("## Installing"):])
-        one_sentence(self, near_the_top, r"(?i)windows", r"`py`", r"`python`")
-        one_sentence(self, near_the_top, r"(?i)whole session")
-        one_sentence(self, body, r"`replay\.command`", r"PYTHONPATH", r"(?i)same prefix", r"(?i)windows")
-        with tempfile.TemporaryDirectory() as elsewhere:  # the package is not installed: that is why PYTHONPATH is named
-            env = dict(os.environ, PYTHONPATH=str(ROOT))
-            done = subprocess.run([sys.executable, "-m", "strata", "--version"], cwd=elsewhere, env=env,
-                                  capture_output=True, text=True, timeout=30)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        one_sentence(self, near_the_top, r"(?i)every `strata ", r"<the Strata folder>/bin/strata <command>", r"bin\\strata\.cmd")
+        one_sentence(self, body, r"`replay\.command`", r"(?i)same `<the Strata folder>/bin/` prefix")
+        with tempfile.TemporaryDirectory() as elsewhere:  # from any folder, and through a link
+            link = Path(elsewhere) / "strata-link"
+            commands = [[sys.executable, str(ROOT / "bin" / "strata")]]
+            if os.name == "posix":
+                link.symlink_to(ROOT / "bin" / "strata")
+                commands.append([str(link)])
+            for command in commands:
+                done = subprocess.run(command + ["recipes", "--json"], cwd=elsewhere, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_the_skill_never_touches_the_files_that_keep_the_device_safe(self):
         one_sentence(self, text(), r"(?i)never delete or edit", r"journal", r"device lock", r"request\.json", r"results\.json",

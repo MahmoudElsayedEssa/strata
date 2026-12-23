@@ -9,17 +9,17 @@ import os
 import re
 import shutil
 import subprocess
-import threading
 import time
 from typing import List, Optional
 
 from strata import adb, measure, prepare, ready, redact, screens
 from strata import device as device_module
-from strata.adb import DeviceTimeout
-from strata.detectors import parse_line
+from strata.adb import DeviceError
 from strata.errors import Refused
 from strata.journal import Journal
 from strata.lock import DeviceLock, pid_alive
+from strata.logline import parse
+from strata.logstream import in_a_daemon_thread
 from strata.profile import load_profile
 
 STORAGE_COMMAND = "df /data/local/tmp"
@@ -28,7 +28,6 @@ CODESOUL = "codesoul"
 
 NEEDS_APP = ("logged-in", "logs", "backend")
 NEEDS_DEVICE = ("app",) + NEEDS_APP + ("pending", "busy", "storage")
-NEEDS_DEVICE_ANSWERS = ("app",) + NEEDS_APP + ("storage",)  # pending and busy read only local files keyed by the serial
 INSTALL_FIX = "Install a debuggable build of the app on the device, or add its package name to the profile."
 
 
@@ -38,10 +37,6 @@ def _check(id: str, state: str, title: str, detail: str = "", fix: str = "") -> 
 
 def _left_out(detail: str, ids) -> str:
     return "%s Not checked: %s." % (detail, ", ".join(ids))
-
-
-def _in_a_daemon_thread(target) -> None:
-    threading.Thread(target=target, daemon=True).start()
 
 
 def _size(kb: int) -> str:
@@ -60,7 +55,7 @@ def _adb(adb_path, run, which):
     except adb.AdbNotFound as error:
         return None, _check("adb", "failure", "adb was not found", str(error),
                             "Put the Android SDK platform-tools folder on PATH, or set ANDROID_HOME to the SDK folder.")
-    except (DeviceTimeout, Refused, OSError) as error:  # Refused: `adb start-server` exited non-zero
+    except (DeviceError, Refused, OSError) as error:  # Refused: `adb start-server` exited non-zero
         return None, _check("adb", "failure", "adb does not answer", str(error),
                             "Check that adb works (run `adb devices`), then try again.")
     return path, _check("adb", "ok", "adb found", path)
@@ -79,7 +74,7 @@ def _choose(path, serial, run):
     except adb.NoDevice as error:
         return None, _check("device", "failure", "No device is ready", str(error),
                             "Connect a phone with USB debugging on (and accept the prompt on it), or start an emulator.")
-    except (DeviceTimeout, OSError) as error:
+    except (DeviceError, OSError) as error:
         return None, _check("device", "failure", "adb could not list the devices", str(error),
                             "Check that adb works (run `adb devices`), then try again.")
     return chosen, None
@@ -92,7 +87,7 @@ def _facts(device, chosen):
     except Refused as error:
         return None, _check("device", "failure", "This device cannot be used", str(error),
                             "Use a device or emulator with Android 8.0 (API 26) or newer.")
-    except DeviceTimeout as error:
+    except DeviceError as error:
         return None, _check("device", "failure", "The device gives no answer", str(error),
                             "Unlock the phone, check the cable, and try again.")
     kind = "emulator" if facts.emulator else "phone"
@@ -112,7 +107,7 @@ def _app(device, profile, package):
         app = device_module.read_app(device, name, profile.get("launcher_activity"))
     except Refused as error:
         return None, _check("app", "failure", "The app cannot be used", _left_out(str(error), NEEDS_APP), INSTALL_FIX)
-    except DeviceTimeout as error:
+    except DeviceError as error:
         return None, _check("app", "failure", "The device gave no answer about the app",
                             _left_out(str(error), NEEDS_APP), "Unlock the phone and try again.")
     version = "version %s (%s)" % (app.version_name or "unknown", app.version_code if app.version_code is not None else "?")
@@ -147,7 +142,7 @@ def _logged_in(device, app, profile):
     """(check, whether the app is in front)."""
     try:
         package, activity = screens._front(device)
-    except DeviceTimeout as error:
+    except DeviceError as error:
         return _check("logged-in", "warning", "Could not see what is in front", str(error), "Open the app and run doctor again."), False
     if package != app.package:
         shown = package or "nothing readable"
@@ -167,9 +162,9 @@ def _logs(device, app, in_front) -> dict:
             return _check("logs", "warning", "Debug logs not checked", "The app is not running, so its log lines cannot be looked for.",
                           "Open the app and run doctor again.")
         lines = str(device.shell(prepare.RECENT_LOG)).splitlines()
-    except DeviceTimeout as error:
+    except DeviceError as error:
         return _check("logs", "warning", "Debug logs not checked", str(error), "Unlock the phone and run doctor again.")
-    seen = [line for line in lines if (parsed := parse_line(line)) is not None and parsed.pid in pids]
+    seen = [line for line in lines if (parsed := parse(line)) is not None and parsed.pid in pids]
     if not seen and in_front:
         return _check("logs", "failure", "Debug logs are hidden",
                       "The app is running and in front but none of the last %d log lines is its own: debug logs are not visible on this device."
@@ -211,7 +206,7 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
         found = prepare.passive_backend(target)
     elif launch:
         try:
-            held = DeviceLock(target.serial, "doctor-%d" % os.getpid(), lock_folder).acquire()
+            held = DeviceLock(target.facts.key, "doctor-%d" % os.getpid(), lock_folder).acquire()
         except Refused as error:
             refusal = "The app was not started: %s" % error
             refusal_fix = "Run `strata doctor --launch` when no run is using the device."
@@ -271,10 +266,10 @@ def _backend(target, launch, lock_folder, clock, sleep, spawn, hold_off=None, re
 
 # -- what is left on the device, who is using it, how much room there is --------------------------------
 
-def _pending(device, serial, journal_folder):
+def _pending(device, key, journal_folder):
     """(check, [{key, original}]): changes an earlier run left; listed, never put back."""
     try:
-        journal = Journal(device, serial, journal_folder)
+        journal = Journal(device, key, journal_folder)
         entries = journal.pending()
     except (Refused, OSError) as error:  # Refused names the file; OSError: the folder cannot be read
         return _check("pending", "failure", "The journal cannot be read", str(error),
@@ -287,8 +282,8 @@ def _pending(device, serial, journal_folder):
             [{"key": entry.key, "original": entry.original} for entry in entries])
 
 
-def _busy(serial, lock_folder) -> dict:
-    path = DeviceLock(serial, "doctor", lock_folder).path
+def _busy(key, lock_folder) -> dict:
+    path = DeviceLock(key, "doctor", lock_folder).path
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -323,7 +318,7 @@ def _free_kb(text: str) -> Optional[int]:
 def _storage(device) -> dict:
     try:
         free = _free_kb(str(device.shell(STORAGE_COMMAND)))
-    except DeviceTimeout as error:
+    except DeviceError as error:
         return _check("storage", "warning", "Free storage not read", str(error), "Unlock the phone and run doctor again.")
     if free is None:
         return _check("storage", "warning", "Free storage not read", "`%s` gave an answer that cannot be read." % STORAGE_COMMAND)
@@ -380,29 +375,39 @@ def check(profile_ref, serial=None, package=None, launch=False, adb_path=None, r
         checks.append(entry)
         return finish()
     device = make_device(path, chosen) if make_device else adb.Adb(path, chosen, run=run)
-    pending, report["pending"] = _pending(device, chosen, journal_folder)  # local files: no device answer needed
-    busy = _busy(chosen, lock_folder)
+    try:
+        return _check_device(device, chosen, path, profile, package, launch, report, finish, clock, sleep, spawn,
+                             journal_folder, lock_folder)
+    finally:
+        device.close()
+
+
+def _check_device(device, chosen, path, profile, package, launch, report, finish, clock, sleep, spawn, journal_folder,
+                  lock_folder) -> dict:
+    """The checks that need the device `check` chose, added to `report`."""
+    checks = report["checks"]
     facts, entry = _facts(device, chosen)
     checks.append(entry)
-    if facts is None:
-        entry["detail"] = _left_out(entry["detail"], NEEDS_DEVICE_ANSWERS)
-        checks.extend((pending, busy))
+    if facts is None:  # its journal and its lock carry a name that only it can say
+        entry["detail"] = _left_out(entry["detail"], NEEDS_DEVICE)
         return finish()
+    key = facts.key
+    pending, report["pending"] = _pending(device, key, journal_folder)
+    busy = _busy(key, lock_folder)
     report["device"] = _device_dict(facts)
     app, entry = _app(device, profile, package)
     checks.append(entry)
     if app is not None:
         report["app"] = _app_dict(app)
         device = _ReadOnce(device)
-        entry, in_front = _logged_in(device, app, profile)
-        checks.append(entry)
-        checks.append(_logs(device, app, in_front))
         target = prepare.Prepared(adb_path=path, serial=chosen, device=device, journal=None, facts=facts, profile=profile,
                                   catalogue=[], app=app, policy=None, skipped=[], environment={}, started_at=None)
-        entry, report["backend"] = _backend(target, launch, lock_folder, clock, sleep, spawn or _in_a_daemon_thread,
-                                            _hold_off(pending, report["pending"]),
-                                            lambda: _hold_off(*_pending(device, chosen, journal_folder)))
-        checks.append(entry)
+        # first, though shown last: a launch changes what is in front and what the app logs
+        backend, report["backend"] = _backend(target, launch, lock_folder, clock, sleep, spawn or in_a_daemon_thread,
+                                              _hold_off(pending, report["pending"]),
+                                              lambda: _hold_off(*_pending(device, key, journal_folder)))
+        entry, in_front = _logged_in(device, app, profile)
+        checks.extend((entry, _logs(device, app, in_front), backend))
     checks.extend((pending, busy))
     checks.append(_storage(device))
     return finish()

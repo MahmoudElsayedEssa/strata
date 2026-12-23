@@ -1,20 +1,22 @@
 """Stressors that act on the app, the network and its permissions (FR-ST3 to ST5, ST9, ST10, S6, S11).
 
-Each stressor is a dict in STRESSORS: pick(rng, facts) -> values, apply(session, values) -> result, undo(session, values)
-or None, display, kills. apply never raises for a device problem: it answers effect "failed" with the error in detail (FR-K3).
+`strata.stressors` lists them with the rest and says what an entry holds. `apply` never raises for a device problem: it answers
+effect "failed" with the error in detail (FR-K3).
 Every device change that must be put back goes through the journal (FR-S4).
 """
 import re
-from typing import List
+from typing import List, Optional
 
-from strata import capabilities, screens
+from strata import screens
+from strata.journal import read_until
 
 SETTLE_S = 1.0
 DEFAULT_WAIT_S = 5
+START_TRIES = 5  # seconds an app has to come up again
 
-FINISH_KEY = "settings global always_finish_activities"
 NETWORK_COMMAND = "dumpsys connectivity | grep -m1 -E 'Active default network'"
-SKIPPED_FLAGS = ("ONE_TIME", "POLICY_FIXED", "SYSTEM_FIXED")
+# REVOKE_WHEN_REQUESTED: Android granted it by itself to an app that has not asked yet, and `pm revoke` does not take it away
+SKIPPED_FLAGS = ("ONE_TIME", "POLICY_FIXED", "SYSTEM_FIXED", "REVOKE_WHEN_REQUESTED")
 RESTORED_FLAGS = (("USER_SET", "user-set"), ("USER_FIXED", "user-fixed"))
 HOME = "input keyevent KEYCODE_HOME"
 
@@ -48,10 +50,23 @@ def _pids(text: str) -> List[str]:
     return text.split()
 
 
+def _come_back(session, left):
+    """Bring the app back as it was left; `(package in front, what to say, whether the screen must be opened again)`."""
+    session.device.shell(session.back or session.app.launch_command)
+    session.sleep(SETTLE_S)
+    package, shown = screens._front(session.device)
+    if package != session.app.package:
+        return package, "the app is not in front", True
+    if left[0] == package and left[1] != shown:
+        return package, f"it was on {left[1]} and came back on {shown}", True
+    return package, f"back in {shown}", False
+
+
 @_guarded("process_death", "process death")
 def _process_death(session, values):
     device, package = session.device, session.app.package
     pidof = f"pidof {package}"
+    before = screens._front(device)
     device.shell(HOME)
     first = _pids(device.shell(pidof))
     way = "am kill"
@@ -64,11 +79,15 @@ def _process_death(session, values):
         session.sleep(SETTLE_S)
         left = _pids(device.shell(pidof))
     killed = bool(first) and first[0] not in left
-    device.shell(session.app.launch_command)
-    session.sleep(SETTLE_S)
+    _, where, reopen = _come_back(session, before)
     last = _pids(device.shell(pidof))
+    for _ in range(START_TRIES):
+        if last:
+            break
+        session.sleep(SETTLE_S)
+        last = _pids(device.shell(pidof))
     if killed and last and last != first:
-        return _result("process_death", "process death", {}, "applied", f"killed with {way}, started again", killed=True)
+        return _result("process_death", "process death", {}, "applied", f"killed with {way}, started again: {where}", reopen, killed=True)
     if not first:
         return _result("process_death", "process death", {}, "no-effect", "the app was not running")
     return _result("process_death", "process death", {}, "no-effect",
@@ -80,25 +99,30 @@ def _background(session, values):
     wait = values.get("waitS", DEFAULT_WAIT_S)
     result_values = {"waitS": wait}
     label = f"background {wait} s"
+    before = screens._front(session.device)
     session.device.shell(HOME)
     session.sleep(wait)
-    session.device.shell(session.app.launch_command)
-    session.sleep(SETTLE_S)
-    front_package, shown = screens._front(session.device)
+    front_package, where, reopen = _come_back(session, before)
     if front_package == session.app.package:
-        return _result("background", label, result_values, "applied", f"back in {shown}")
+        return _result("background", label, result_values, "applied", where, reopen)
     return _result("background", label, result_values, "failed", f"the app is not in front after {wait} s in the background")
 
 
 @_guarded("dont_keep_activities", "do not keep activities")
 def _dont_keep_activities(session, values):
-    change = session.journal.change(FINISH_KEY, read="settings get global always_finish_activities",
-                                    apply="settings put global always_finish_activities 1",
-                                    restore="settings put global always_finish_activities {original}")
+    change = session.journal.change_setting("global", "always_finish_activities", 1)
     if change.now == "1":
         return _result("dont_keep_activities", "do not keep activities", {}, "applied", "until the test ends")
     return _result("dont_keep_activities", "do not keep activities", {}, "no-effect",
                    f"the setting reads {change.now!r} after the change")
+
+
+def offline_method(facts) -> Optional[str]:
+    if facts.emulator:
+        return "emulator"
+    if facts.network_adb:
+        return "data_only" if facts.telephony else None
+    return "wifi_and_data"
 
 
 def _radios(method) -> List[str]:
@@ -108,7 +132,7 @@ def _radios(method) -> List[str]:
 @_guarded("offline", "offline")
 def _offline(session, values):
     # The safety rule is checked here again, whatever a recorded run says: over network adb Wi-Fi stays on (FR-S6).
-    method = capabilities.offline_method(session.facts)
+    method = offline_method(session.facts)
     if method is None:
         return _result("offline", "offline", {"method": None}, "failed", "no safe way to go offline here")
     device, journal = session.device, session.journal
@@ -118,6 +142,8 @@ def _offline(session, values):
         if device.shell(f"settings get {setting}") == "1":
             journal.change(key, read=f"settings get {setting}", apply=off, restore=on)
             turned_off.append(radio)
+    for radio in turned_off:
+        read_until(device, f"settings get {_RADIOS[radio][1]}", "0", session.sleep)
     session.sleep(SETTLE_S)
     found = _NETWORK.search(device.shell(NETWORK_COMMAND))
     state = found.group(1) if found else "unknown"
@@ -129,18 +155,21 @@ def _offline(session, values):
 
 def _undo_offline(session, values) -> str:
     """Turn back on what apply turned off: the journal entry (original on) says which radio that was. The entry stays.
+    It waits until the radios are on: the guard reads next what counts as unchanged, and would switch a late one off again.
 
     Never raises: a command that fails is named in the returned note ("" when all went well); the journal restores later (FR-K3).
     """
     notes = []
     try:
-        method = capabilities.offline_method(session.facts)
+        method = offline_method(session.facts)
         pending = {entry.key: entry for entry in session.journal.pending()}
         for radio in _radios(method):
-            key, _setting, _off, on = _RADIOS[radio]
+            key, setting, _off, on = _RADIOS[radio]
             if key in pending and pending[key].original == "1":
                 try:
                     session.device.shell(on)
+                    if read_until(session.device, f"settings get {setting}", "1", session.sleep) != "1":
+                        notes.append(f"{radio} did not come back on")
                 except Exception as error:
                     notes.append(f"{on} failed: {type(error).__name__}: {error}")
     except Exception as error:
@@ -195,17 +224,12 @@ def _permission_revoke(session, values):
     return _result("permission_revoke", label, result_values, "no-effect", f"{short} still reads: {change.now}")
 
 
-def _pick_none(rng, facts):
+def _nothing_to_pick(rng, facts):
     return {}
 
 
-STRESSORS = {
-    "process_death": {"pick": _pick_none, "apply": _process_death, "undo": None, "display": False, "kills": True},
-    "dont_keep_activities": {"pick": _pick_none, "apply": _dont_keep_activities, "undo": None, "display": False, "kills": False},
-    "background": {"pick": lambda rng, facts: {"waitS": DEFAULT_WAIT_S}, "apply": _background, "undo": None,
-                   "display": False, "kills": False},
-    "offline": {"pick": lambda rng, facts: {"method": capabilities.offline_method(facts)}, "apply": _offline,
-                "undo": _undo_offline, "display": False, "kills": False},
-    "permission_revoke": {"pick": lambda rng, facts: {"pick": rng.randrange(1000)}, "apply": _permission_revoke,
-                          "undo": None, "display": False, "kills": True},
-}
+process_death = {"pick": _nothing_to_pick, "apply": _process_death}
+dont_keep_activities = {"pick": _nothing_to_pick, "apply": _dont_keep_activities}
+background = {"pick": lambda rng, facts: {"waitS": DEFAULT_WAIT_S}, "apply": _background}
+offline = {"pick": lambda rng, facts: {"method": offline_method(facts)}, "apply": _offline, "undo": _undo_offline}
+permission_revoke = {"pick": lambda rng, facts: {"pick": rng.randrange(1000)}, "apply": _permission_revoke}

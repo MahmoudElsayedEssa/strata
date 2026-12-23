@@ -6,6 +6,7 @@ from strata.errors import Refused
 from strata.rules import (
     NO_TYPING,
     NOT_ALLOWED,
+    RANDOM_TAPS,
     TAPS_FLAG,
     allowed,
     consent_needed,
@@ -15,7 +16,8 @@ from strata.rules import (
 )
 
 SWEEP = {"name": "sweep", "no_tap": True}
-MONKEY = {"name": "monkey", "no_tap": False}
+MONKEY = {"name": "monkey", "no_tap": False, "aimed": True}
+RANDOM = {"name": "fast", "no_tap": False, "aimed": False}
 NO_KEY = {"name": "mystery"}
 FLAG = "--allow-production-backend"
 
@@ -85,6 +87,16 @@ class ProductionTapsTest(unittest.TestCase):
     def test_taps_flag_runs_tap_recipes_on_unknown(self):
         self.assertEqual(allowed([SWEEP, MONKEY], "unknown", True, False, taps=True, profile=READY),
                          ([SWEEP, MONKEY], []))
+
+    def test_taps_at_random_points_never_run_on_production_or_unknown(self):
+        for cls in ("production", "unknown"):
+            for name, item in (("random", RANDOM), ("nobody says how it aims", {"name": "fast", "no_tap": False}), ("not a real true", dict(RANDOM, aimed="yes"))):
+                with self.subTest(name, cls=cls):
+                    with self.assertRaises(Refused) as caught:
+                        allowed([SWEEP, item], cls, True, False, taps=True, profile=READY)
+                    self.assertIn("Taps at random points are never allowed on a %s backend" % cls, str(caught.exception))
+                    self.assertEqual(allowed([SWEEP, MONKEY, item], cls, True, True, taps=True, profile=READY), ([SWEEP, MONKEY], [(item, RANDOM_TAPS)]))
+        self.assertEqual(allowed([RANDOM], "test", False, False), ([RANDOM], []))
 
     def test_without_taps_flag_tap_recipe_is_refused_naming_the_taps_flag(self):
         with self.assertRaises(Refused) as caught:

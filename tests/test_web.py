@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from strata.device import SERIAL_COMMAND
 from strata import doctor, history, journal, launch, plan, rules, runfolder, web
 from strata.errors import Refused
 from strata import profile as profile_module, runner
@@ -680,13 +681,15 @@ class RunFilesTest(WebCase):
                   {"type": "burst", "test": "t1", "burst": 1}]
         self.make_run(events=events, pid=os.getpid())
         everything = data_of(self.get("api/runs/%s/events?from=0" % RUN_ID))
-        self.assertEqual(everything, {"events": events, "next": 3})
+        sizes = [len(line) for line in (self.runs / FOLDER / runfolder.EVENTS).read_bytes().splitlines(True)]
+        end = sum(sizes)
+        self.assertEqual(everything, {"events": events, "next": end})
         self.assertEqual(data_of(self.get("api/runs/%s/events" % RUN_ID)), everything)
-        self.assertEqual(data_of(self.get("api/runs/%s/events?from=2" % RUN_ID)), {"events": events[2:], "next": 3})
-        self.assertEqual(data_of(self.get("api/runs/%s/events?from=3" % RUN_ID)), {"events": [], "next": 3})
+        self.assertEqual(data_of(self.get("api/runs/%s/events?from=%d" % (RUN_ID, sum(sizes[:2])))), {"events": events[2:], "next": end})
+        self.assertEqual(data_of(self.get("api/runs/%s/events?from=%d" % (RUN_ID, end))), {"events": [], "next": end})
         with (self.runs / FOLDER / runfolder.EVENTS).open("ab") as handle:
             handle.write(b'{"type": "burst", "test": "t1", "bu')  # the line the run is writing right now
-        self.assertEqual(data_of(self.get("api/runs/%s/events?from=3" % RUN_ID)), {"events": [], "next": 3})
+        self.assertEqual(data_of(self.get("api/runs/%s/events?from=%d" % (RUN_ID, end))), {"events": [], "next": end})
         for bad in ("from=-1", "from=x", "from=1.5", "from=", "from=99999999999999999999", "from=1&from=2"):
             with self.subTest(bad):
                 self.assertEqual(self.get("api/runs/%s/events?%s" % (RUN_ID, bad)).status, 400)
@@ -790,6 +793,16 @@ class RunFilesTest(WebCase):
         self.assertEqual([r["runId"] for r in data["runs"]], [RUN_ID])
         self.assertEqual([r["runId"] for r in data["running"]], ["run-20261211-100000"])
         self.assertEqual(data["running"][0]["status"], "running")
+
+    def test_a_run_whose_results_could_not_be_read_once_is_read_the_next_time(self):
+        """A finished file never changes again, so an answer kept from a failed read would stay for ever."""
+        self.make_run(results=self.finished_results(), pid=None)
+        with mock.patch.object(web.runfolder, "read_json", side_effect=Refused("results.json cannot be read: in use")):
+            self.assertIsNone(data_of(self.get("api/runs/%s" % RUN_ID))["results"])
+        reply = self.get("api/runs/%s" % RUN_ID)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(data_of(reply)["results"]["runId"], RUN_ID)
+        self.assertEqual(self.get("api/runs/%s/report" % RUN_ID).status, 200)
 
     def test_a_damaged_index_still_lists_the_running_runs(self):
         self.running()
@@ -1109,7 +1122,7 @@ class RestoreTest(WebCase):
         reply = self.post("api/restore", {}, app=app)
         self.assertEqual(reply.status, 409)
         self.assertIn("run-x", data_of(reply)["error"])
-        self.assertEqual(self.device.log, before)  # nothing was sent to the device
+        self.assertEqual(self.device.log, before + [SERIAL_COMMAND])  # only which phone it is was asked; nothing changed
         self.assertEqual(len(self.locks_left()), 1)  # the holder's lock is still there
 
     def test_no_device_is_a_409_with_exit_code_2(self):

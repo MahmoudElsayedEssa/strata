@@ -19,6 +19,7 @@ door and nothing else, and the door is shut by default:
 only adapts it. The server keeps every `Popen` it starts and polls them before any `api/runs` answer, so a run that
 ended is reaped and not a zombie that `os.kill(pid, 0)` reads as alive (7z2 R3).
 """
+import collections
 import dataclasses
 import hmac
 import html
@@ -37,12 +38,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from strata import adb, cli, control, doctor, history, launch, lock, plan, prepare, recipes, report, rules
+from strata import SCHEMA, control, doctor, errors, history, launch, lock, plan, prepare, recipes, report, rules
 from strata import replay as replays
-from strata import journal as journals
 from strata import profile as profiles
 from strata import runfolder, runner
-from strata.errors import NotRestored, Refused
+from strata.errors import Refused
+from strata.findings import RUN_ID, TARGET, replay_command
 
 _dumps = json.dumps  # `serve` has a parameter named `json`
 HOST = "127.0.0.1"
@@ -50,6 +51,7 @@ MAX_BODY = 64 * 1024          # a run request is a few hundred bytes
 MAX_FILE = 32 * 1024 * 1024   # the largest evidence file or page file the server reads
 MAX_QUERY_FIELDS = 20
 SOCKET_TIMEOUT_S = 30
+FILES_KEPT = 8                # files whose content is kept while they do not change
 RUNNING_SCANNED = 20          # folders that are not in the index and are asked whether they still run
 SECURITY_HEADERS = {
     "Cache-Control": "no-store",
@@ -72,7 +74,6 @@ REPLAY_KEYS = ("run", "target", "untilFirst", "consent")
 PLAN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 EVIDENCE = re.compile(r"tests/(t[0-9]+)/evidence/([A-Za-z0-9][A-Za-z0-9._-]*)")
 FROM = re.compile(r"[0-9]{1,9}")
-DEVICE_ERRORS = (adb.AdbNotFound, adb.NoDevice, adb.SeveralDevices, adb.DeviceTimeout)
 
 _ROUTES = tuple((verb, re.compile(pattern), name) for verb, pattern, name in (
     ("GET", r"api/device", "_device"),
@@ -106,8 +107,7 @@ class _Problem(Exception):
 
 
 def _json(status, data, **headers):
-    text = json.dumps(runfolder._finite(data), ensure_ascii=False, allow_nan=False)
-    return status, dict({"Content-Type": JSON_TYPE}, **headers), text.encode("utf-8")
+    return status, dict({"Content-Type": JSON_TYPE}, **headers), runfolder.to_json(data).encode("utf-8")
 
 
 def _lowered(headers):
@@ -176,7 +176,7 @@ def _reason(lines, fallback):
             continue
         if isinstance(data, dict) and isinstance(data.get("reason"), str):
             return data["reason"]
-    return runner._home_as_tilde(text.strip()) or fallback
+    return errors.home_as_tilde(text.strip()) or fallback
 
 
 class App:
@@ -188,6 +188,7 @@ class App:
         self.token, self.port = token, port
         self.static = Path(static) if static is not None else Path(__file__).parent / "web"
         self.children = []
+        self._files = collections.OrderedDict()  # path -> (stamp, what was made of the file): see `_made_of`
         self._children_lock = threading.Lock()
         self._popen = env.popen
         self.env = dataclasses.replace(env, popen=self._keep_child)
@@ -233,12 +234,12 @@ class App:
         except _Problem as problem:
             status, extra, payload = _json(problem.status, dict({"error": problem.message}, **problem.extra))
         except Refused as error:
-            status, extra, payload = _json(409, {"error": runner._text(error), "exitCode": error.exit_code})
-        except DEVICE_ERRORS as error:
-            status, extra, payload = _json(409, {"error": runner._text(error), "exitCode": 2})
+            status, extra, payload = _json(409, {"error": errors.said(error), "exitCode": error.exit_code})
+        except errors.DeviceTrouble as error:
+            status, extra, payload = _json(409, {"error": errors.said(error), "exitCode": 2})
         except Exception as error:  # a bug is one line for the page, never a traceback
             status, extra, payload = _json(500, {"error": "Strata failed: %s: %s" % (type(error).__name__,
-                                                                                    runner._text(error))})
+                                                                                    errors.said(error))})
         return status, dict(SECURITY_HEADERS, **extra), payload
 
     def _dispatch(self, method, path, headers, body):
@@ -314,12 +315,34 @@ class App:
         except Refused:
             raise _Problem(404, "There is no such run.")
 
-    def _results(self, folder):
+    def _made_of(self, path, make):
+        """`make()` for the file as it is now, made again only when the file changed: the page asks every second, and a
+        run or a long history hardly ever changed since. The answer is shared, so nobody may change it."""
         try:
-            data = runfolder.read_json(folder / runfolder.RESULTS)
-        except Refused:
-            return None
-        return data if isinstance(data, dict) else None
+            info = os.stat(str(path))
+        except OSError:
+            return make()
+        key, stamp = (str(path), make.__name__), (info.st_mtime_ns, info.st_size, info.st_ino)
+        known = self._files.get(key)
+        if known is None or known[0] != stamp:
+            known = (stamp, make())
+            if known[1] is None:  # it could not be read just now: ask again next time
+                return None
+            self._files[key] = known
+            while len(self._files) > FILES_KEPT:
+                self._files.popitem(last=False)
+        return known[1]
+
+    def _results(self, folder):
+        path = Path(folder) / runfolder.RESULTS
+
+        def results():
+            try:
+                data = runfolder.read_json(path)
+            except Refused:
+                return None
+            return data if isinstance(data, dict) else None
+        return self._made_of(path, results)
 
     def _flag(self, data, key):
         value = data.get(key, False)
@@ -425,7 +448,7 @@ class App:
         try:
             plan.save_plan(path, name, tests, meta["maxMinutes"])
         except OSError as error:
-            raise Refused("Strata could not write the plan: %s." % runner._text(error))
+            raise Refused("Strata could not write the plan: %s." % errors.said(error))
         return _json(200, {"name": name})
 
     # -- starting a run ---------------------------------------------------------------------------
@@ -452,15 +475,16 @@ class App:
         prepared = prepare.open_device(
             runner._profile_ref(options), captures_off=options.no_captures, adb_path=env.adb_path, run=env.run,
             make_device=env.make_device, env=env.environ, journal_folder=env.journal_folder)
+        prepared.close()
         keys = prepare.setting_keys(tests, [name for name, _ in prepared.skipped])
-        if not rules.consent_needed(prepared.serial, prepared.facts.emulator, env.consent_folder, keys):
+        if not rules.consent_needed(prepared.facts.key, prepared.facts.emulator, env.consent_folder, keys):
             return None
         if data.get("consent") is not True:
             return _json(409, {"consentNeeded": keys})
         try:
-            rules.record_consent(prepared.serial, env.consent_folder, keys)  # the person's yes in the dialog
+            rules.record_consent(prepared.facts.key, env.consent_folder, keys)  # the person's yes in the dialog
         except OSError as error:
-            raise Refused("Strata could not record your answer: %s." % runner._text(error))
+            raise Refused("Strata could not record your answer: %s." % errors.said(error))
         return None
 
     def _run_start(self, found, query, body):
@@ -482,9 +506,9 @@ class App:
             if key not in REPLAY_KEYS:
                 raise _Problem(400, "%s is not something a replay request takes." % _show(key))
         run, target, until_first = data.get("run"), data.get("target"), data.get("untilFirst", False)
-        if not (isinstance(run, str) and cli._RUN_ID.fullmatch(run)):
+        if not (isinstance(run, str) and RUN_ID.fullmatch(run)):
             raise _Problem(400, "run must be the id of a run.")
-        if not (isinstance(target, str) and cli._FINDING_ID.fullmatch(target)):
+        if not (isinstance(target, str) and TARGET.fullmatch(target)):
             raise _Problem(400, "target must be a finding id (F-0001) or a test id (t1).")
         if type(until_first) is not bool:
             raise _Problem(400, "untilFirst must be true or false.")
@@ -508,26 +532,28 @@ class App:
     # -- runs -------------------------------------------------------------------------------------
 
     def _runs_list(self, found, query, body):
-        data = {"runs": [], "running": []}
+        index = Path(self.runs) / runfolder.INDEX
+
+        def runs():
+            """The runs of the history as JSON text (without what only the history itself needs) and their ids."""
+            listed = [{key: value for key, value in run.items() if key != "covered"} for run in history.load(self.runs)["runs"]]
+            return runfolder.to_json(listed), {run.get("runId") for run in listed}
+        data = {}
         try:
-            data["runs"] = history.load(self.runs)["runs"]
+            text, indexed = self._made_of(index, runs)
         except Refused as error:  # the folders that still run are shown all the same
-            data["note"] = runner._text(error)
-        indexed = {entry.get("runId") for entry in data["runs"] if isinstance(entry, dict)}
-        looked = 0
-        for name in reversed(runfolder._runs(self.runs)):
-            if runfolder.run_id_of(name) in indexed:
-                continue
-            looked += 1
-            if looked > RUNNING_SCANNED:
-                break
+            text, indexed, data["note"] = "[]", set(), errors.said(error)
+        newest = [name for name in reversed(runfolder._runs(self.runs)) if runfolder.run_id_of(name) not in indexed]
+        data["running"] = []
+        for name in newest[:RUNNING_SCANNED]:
             try:
-                state = control.status(self.runs, name, self._alive())
+                state = control.status(self.runs, name, self._alive(), self._results)
             except Refused:
                 continue
             if state["status"] == "running":
                 data["running"].append(state)
-        return _json(200, data)
+        body = '{"runs": %s, %s' % (text, runfolder.to_json(data)[1:])
+        return 200, {"Content-Type": JSON_TYPE}, body.encode("utf-8")
 
     def _with_commands(self, results, folder):
         """The results with every finding's replay command rebuilt from its checked id and the run id: the text of a
@@ -536,13 +562,12 @@ class App:
         if not isinstance(listed, list):
             return results
         run_id = results.get("runId") if isinstance(results.get("runId"), str) else runfolder.run_id_of(folder.name)
-        runs = None if self.runs == cli.DEFAULT_RUNS else os.path.abspath(self.runs)
         rows = []
         for item in listed:
             if not isinstance(item, dict):
                 rows.append(item)
                 continue
-            command, note = cli._replay_command(item.get("id"), run_id, runs)
+            command, note = replay_command(item.get("id"), run_id, self.runs)
             given = item.get("replay") if isinstance(item.get("replay"), dict) else {}
             replay = {key: value for key, value in given.items() if key not in ("command", "commandNote")}
             replay["command"] = command
@@ -554,7 +579,7 @@ class App:
     def _run_detail(self, found, query, body):
         folder = self._folder(found.group("run"))
         results = self._results(folder)
-        return _json(200, {"status": control.status(self.runs, folder.name, self._alive()),
+        return _json(200, {"status": control.status(self.runs, folder.name, self._alive(), self._results),
                            "results": self._with_commands(results, folder) if results is not None else None})
 
     def _run_events(self, found, query, body):
@@ -594,7 +619,7 @@ class App:
             kind = "text/plain; charset=utf-8"
         else:
             raise _Problem(404, "Not found.")
-        path = cli._evidence_path(folder, test, "evidence/" + name)
+        path = runfolder.evidence_path(folder, test, "evidence/" + name)
         expected = Path(folder).resolve() / runfolder.TESTS / test / "evidence" / name
         if path is None or Path(path) != expected:  # a link in `evidence` or the file itself resolves elsewhere
             raise _Problem(404, "Not found.")
@@ -604,39 +629,19 @@ class App:
         return 200, {"Content-Type": kind}, data
 
     def _findings(self, found, query, body):
-        return _json(200, {"findings": history.finding_states(history.load(self.runs))})
+        def states():
+            return history.finding_states(history.load(self.runs))
+        return _json(200, {"findings": self._made_of(Path(self.runs) / runfolder.INDEX, states)})
 
     # -- restore ----------------------------------------------------------------------------------
 
     def _restore(self, found, query, body):
-        """What `strata restore` does: the device lock first (a live run refuses), the journal read again, then back."""
+        """What `strata restore` does."""
         _object(body)
         env = self.env
-        path = env.adb_path or adb.find_adb(env.environ)
-        prepare.start_server(path, env.run)
-        serial = adb.choose_device(prepare.devices(path, env.run))
-        device = env.make_device(path, serial) if env.make_device else adb.Adb(path, serial, run=env.run)
-        journal = journals.Journal(device, serial, env.journal_folder)
-        try:
-            held = lock.DeviceLock(serial, "restore-%d" % os.getpid(), env.lock_folder, alive=env.alive).acquire()
-        except OSError as error:
-            raise Refused("The device lock could not be taken in %s: %s. Check that the folder can be written."
-                          % (env.lock_folder, runner._text(error)))
-        try:
-            journal.reload()  # another run may have journaled a change since the journal was read
-            waiting = [entry.key for entry in journal.pending()]
-            try:
-                problems = journal.restore()
-            except (OSError, adb.DeviceTimeout) as error:
-                keys = ", ".join(entry.key for entry in journal.pending()) or "unknown"
-                raise NotRestored("Changes were being put back when this failed (%s); entries not put back: %s. "
-                                  "Run `strata restore` again." % (runner._text(error), keys)) from error
-        finally:
-            held.release()
-        stuck = {problem.key for problem in problems}
-        return _json(200, {"device": serial, "putBack": [key for key in waiting if key not in stuck],
-                           "problems": [dataclasses.asdict(problem) for problem in problems],
-                           "exitCode": 4 if problems else 0})
+        data = prepare.restore_device(adb_path=env.adb_path, run=env.run, make_device=env.make_device, env=env.environ,
+                                      journal_folder=env.journal_folder, lock_folder=env.lock_folder, alive=env.alive)
+        return _json(200, dict(data, exitCode=4 if data["problems"] else 0))
 
 
 # -- the socket ---------------------------------------------------------------------------------
@@ -748,7 +753,7 @@ def serve(runs, profile=None, port=0, open_browser=True, server_class=ThreadingH
     try:
         server = server_class((HOST, port), _handler(box))
     except OSError as error:
-        raise Refused("Strata could not listen on %s:%d: %s." % (HOST, port, runner._text(error)))
+        raise Refused("Strata could not listen on %s:%d: %s." % (HOST, port, errors.said(error)))
     try:
         bound = server.server_address[1]
         token = secrets.token_urlsafe(24)
@@ -756,7 +761,7 @@ def serve(runs, profile=None, port=0, open_browser=True, server_class=ThreadingH
         address = "http://%s:%d/%s/" % (HOST, bound, token)
         write = out or _write_now
         if json:
-            write(_dumps({"schema": profiles.SCHEMA, "address": address, "host": HOST, "port": bound},
+            write(_dumps({"schema": SCHEMA, "address": address, "host": HOST, "port": bound},
                          ensure_ascii=False) + "\n")
         else:
             write("Strata is running at %s\nOpen it in a browser on this computer. Press Ctrl-C to stop the page; "

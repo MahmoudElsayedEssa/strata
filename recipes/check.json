@@ -1,0 +1,23 @@
+{
+  "name": "check",
+  "description": "What `strata check` runs: each button once, the ones never tapped first, with one rotation and one process death.",
+  "noTap": false,
+  "aim": "elements",
+  "coverage": true,
+  "follow": {
+    "depth": 1,
+    "stepsPerScreen": 0
+  },
+  "tapsPerStep": 1,
+  "events": 200,
+  "burst": 2,
+  "throttleMs": 250,
+  "mix": {
+    "tap": 1
+  },
+  "stressors": {
+    "rotation": 1,
+    "process_death": 1
+  },
+  "stressorOrder": "each"
+}

@@ -8,29 +8,30 @@ from unittest import mock
 
 import re
 
-from strata import bursts, elements, engine, events, measure, monkey, ready, redact, screens
+from strata import bursts, cuts, elements, engine, events, measure, monkey, ready, redact, screens
 from strata.adb import DeviceTimeout
+from strata.aim import Aim
 from strata.backend import Backend
 from strata.captures import CapturePolicy
 from strata.device import AppFacts, DeviceFacts
-from strata.evidence import DATE_COMMAND
+from strata.logline import CLOCK_COMMAND
+from strata.flow import Flow
 from strata.journal import STOP_MONKEY, Journal
 from strata.observe import Observer
 from strata.recorder import Hooks
 from strata.runlog import RunLog
-from tests.fakes import FakeDevice
+from tests.fakes import CAT_DUMP, DUMP, FakeDevice, steps
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written"
 SCREENS = WRITTEN / "screens"
 PACKAGE = "com.etisalat"
 MAIN = "com.etisalat.view.MainActivity"
 FILE = "/data/local/tmp/strata-burst.mks"
-LS = f"ls {FILE} 2>/dev/null"
 HEREDOC = f"cat > {FILE} <<'STRATA_EOF'\n"
-MONKEY = f"monkey -p {PACKAGE} -f {FILE} --throttle 250 -v 1"
+MONKEY = f"monkey -p {PACKAGE} -f {FILE} --throttle 250 -v 1 2>&1"
 FRONT_TASK = screens.FRONT_TASK_COMMAND
 FRONT = "dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity:'"
-OPEN = f"am start -W -n {PACKAGE}/{MAIN}"
+OPEN = f"am start -W -n {PACKAGE}/{MAIN} --activity-clear-task 2>&1"
 FORCE_STOP = f"am force-stop {PACKAGE}"
 LOCK = ready.LOCK_COMMAND
 GUARD = ("cmd statusbar collapse; echo ---strata---; settings get global wifi_on; settings get global mobile_data; "
@@ -86,6 +87,8 @@ class Device(FakeDevice):
         self.task_answers = []     # answers to the next FRONT_TASK_COMMAND reads, one each; then the default
 
     def shell(self, command, timeout=30):
+        if len(steps(command)) > 1:
+            return super().shell(command, timeout)
         if command == FRONT_TASK and command not in self.answers:
             self.log.append(command)
             if command in self.before:
@@ -101,11 +104,9 @@ class Device(FakeDevice):
             self.scripts.append(text)
             if self.on_script:
                 self.on_script(text)
-            if self.writes:
-                self.answers[LS] = FILE
-        elif command == f"rm -f {FILE}":
-            self.answers.pop(LS, None)
         elif command == MONKEY:
+            if not self.writes:  # the list was not written: `&&` never starts Monkey
+                return ""
             self.runs += 1
             self.groups.append(self.reads)
             self.monkey_timeouts.append(timeout)
@@ -176,6 +177,11 @@ def stressor(apply=None, undo=None, display=False, kills=False, reopen=False):
     return table
 
 
+def as_cut(text):
+    found = re.fullmatch(r"blocked screen (\S+) opened", text or "")
+    return cuts.blocked(found[1], opened=True) if found else text
+
+
 class Rig:
     def __init__(self, recipe=None, events_planned=250, stressors=None, hooks=None, profile=None, skipped=(), seed=7,
                  test_extra=None):
@@ -191,6 +197,9 @@ class Rig:
         self.journal = Journal(self.device, "S1", folder=self.tmp / "journal")
         self.runlog = RunLog(self.tmp / "strata-runs" / "run-1", self.clock)
         self.stop_value = 0
+        for name in ("burst_cut", "burst_cut_seen"):  # a test names the observer's cut by its text
+            if hasattr(hooks, name):
+                setattr(hooks, name, lambda *args, told=getattr(hooks, name): as_cut(told(*args)))
         self.session = engine.Session(
             device=self.device, journal=self.journal,
             profile=profile if profile is not None else {"login_activities": ["com.etisalat.view.login.LoginActivity"]},
@@ -305,7 +314,7 @@ class BurstTest(unittest.TestCase):
             r.run()
         costs = [sum(events._cost(line) for line in events._script_lines(step)) for step in r.device.scripts]
         self.assertGreater(sum(costs), events.count_events(r.device.burst_scripts[0]))  # drags are many events for Monkey
-        self.assertEqual([call.args[3] for call in spy.call_args_list], costs)  # each step is run with its own cost
+        self.assertEqual([call.args[4] for call in spy.call_args_list], costs)  # each step is run with its own cost
         self.assertEqual(r.device.monkey_timeouts, [monkey.TIMEOUT_BASE_S + cost * (250 + 100) / 1000 for cost in costs])
 
     def test_meter_starts_with_the_apps_pids(self):
@@ -358,6 +367,20 @@ class StressorTest(unittest.TestCase):
                 self.assertNotIn("5555", reads[0])
                 self.assertEqual(reads[1], measure.boundary_command(PACKAGE, [4321, 5555], pss=True))
 
+    def test_a_recipe_that_applies_each_stressor_once_says_which_ones_had_no_room(self):
+        def applied():
+            return [name for name in "abc" if table[name]["calls"]]
+
+        table = {name: stressor() for name in "abc"}
+        recipe = {"stressorOrder": "each", "stressors": {"a": 1, "b": 1, "c": 1}}
+        result = rig(self, events_planned=200, recipe=recipe, stressors=table).run()  # 2 bursts: one stressor between them
+        self.assertEqual(applied(), ["a"])
+        self.assertIn("2 bursts have room for 1 of the 3 stressors of this recipe. Not applied: b, c. More events make room.",
+                      result["notes"])
+        full = rig(self, events_planned=400, recipe=recipe, stressors=table).run()
+        self.assertEqual(applied(), ["a", "b", "c"])
+        self.assertFalse([note for note in full.get("notes") or [] if "room" in note])
+
     def test_stressor_the_device_cannot_do_is_never_applied(self):
         table = stressor()
         r = rig(self, events_planned=300, recipe=self.recipe(), stressors={"fake": table}, skipped=["fake"])
@@ -402,7 +425,7 @@ class RecoveryTest(unittest.TestCase):
 
     def test_crash_reported_by_monkey_recovers_and_spends_the_rest_of_the_budget(self):
         r = rig(self, events_planned=300)
-        ready.keep_screen_on(r.journal)  # what the engine does before the first test
+        ready.hold_settings(r.journal)  # what the engine does before the first test
         r.device.monkey_output = self.crash_once
         result = r.run()
         stop = r.index(FORCE_STOP)
@@ -497,11 +520,10 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual(len(r.events("recovery")), 10)
 
     def test_a_device_timeout_outside_a_reopen_is_a_strata_error_of_this_test(self):
-        for name, command in (("force-stop", FORCE_STOP), ("the event list file", f"rm -f {FILE}")):
+        for name, command in (("force-stop", FORCE_STOP), ("the window size", events.AREA_COMMAND)):
             with self.subTest(name):
                 r = rig(self, events_planned=300)
-                if command == FORCE_STOP:
-                    r.device.monkey_output = lambda run, script: CRASH if run == 1 else None
+                r.device.monkey_output = lambda run, script: CRASH if run == 1 else None
                 r.device.on(command, lambda: (_ for _ in ()).throw(DeviceTimeout("slow")))
                 result = r.run()
                 self.assertEqual(result["state"], "error")
@@ -541,12 +563,12 @@ class ErrorTest(unittest.TestCase):
         self.assertEqual((result["state"], len(result["bursts"]), r.device.bursts_run), ("error", 1, 1))
         self.assertIn("no progress", result["reason"])
 
-    def test_an_empty_read_back_of_the_event_list_ends_the_test_as_error(self):
+    def test_an_event_list_that_is_not_written_ends_the_test_as_error(self):
         r = rig(self, events_planned=300)
         r.device.writes = False
         result = r.run()
         self.assertEqual(result["state"], "error")
-        self.assertIn("the event list was not written to the device", result["reason"])
+        self.assertIn("is the storage of the device full?", result["reason"])
         self.assertEqual(r.device.bursts_run, 0)
         self.assertNotIn(MONKEY, r.device.log)
         self.assertEqual(result["events"]["sent"], 0)
@@ -666,9 +688,24 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(len(table["calls"]), 1)
         self.assertEqual(result["state"], "passed")
         self.assertEqual(result["reason"], "time limit reached")
-        self.assertEqual(result["events"], {"planned": 1000, "sent": 200})
+        self.assertEqual(result["events"], {"planned": 1000, "sent": 102})  # the burst that met the limit ends after its step
         reads = [r.device.log[i] for i in boundary_commands(r.device)]
         self.assertEqual(["dumpsys meminfo" in line for line in reads], [False, True])  # the burst that met the limit
+
+    def test_a_test_that_covers_its_screen_taps_scrolls_and_ends(self):
+        recipe = {"aim": "elements", "coverage": True, "tapsPerStep": 1, "burst": 2, "mix": {"tap": 1}}
+        r = rig(self, events_planned=40, recipe=recipe)
+        r.device.answers[CAT_DUMP] = ('<hierarchy><node bounds="[0,0][1080,1920]"><node text="A" clickable="true" bounds="[100,500][900,600]"/>'
+                                      '<node text="B" clickable="true" bounds="[100,700][900,800]"/></node></hierarchy>')
+        result = r.run()
+        self.assertEqual((result["state"], result["reason"]), ("passed", "every button was tapped"))
+        self.assertEqual(result["coverage"], {"seen": 2, "tapped": 2, "firstTime": 2, "complete": True})
+        self.assertEqual([b.get("tapped") for b in result["bursts"]], [["A", "B"], ["A"]])
+        sent = [line for text in r.device.scripts for line in text.splitlines() if line.startswith(("Tap", "Drag"))]
+        self.assertEqual([line.split("(")[0] for line in sent], ["Tap", "Tap", "Drag", "Tap"])
+        again = rig(self, events_planned=40, recipe=recipe).run()  # its screen cannot be read
+        self.assertEqual((again["state"], again["coverage"]["seen"]), ("aborted", 0))
+        self.assertNotIn("coverage", rig(self, events_planned=40, recipe={"mix": {"tap": 1}}).run())
 
     def test_the_recipes_own_limit_counts_when_the_engine_gave_none(self):
         r = rig(self, events_planned=1000, recipe={"maxMinutes": 1})
@@ -1083,6 +1120,18 @@ class CutBurstTest(unittest.TestCase):
         self.assertEqual([e.get("cut") for e in r.events("burst")][:2], [self.CUT, None])
         self.assertEqual(calls[:2], [("burst_cut", "t1", 1), ("boundary", "t1", 1)])  # the boundary ran
 
+    def test_what_ends_a_test_is_redacted_like_everything_else_that_is_written(self):
+        from strata.monkey import MonkeyResult
+        r = rig(self, events_planned=100, profile={"redact_patterns": ["TICKET-[0-9]+"]})
+        words = "token=Zq7xK9aBqW4d for 01012345678 of TICKET-12345\n// Monkey finished"
+        with mock.patch.object(monkey, "run", return_value=MonkeyResult(4, False, None, None, None, words)):
+            result = r.run()
+        self.assertEqual(result["state"], "error")
+        written = json.dumps([result, r.events("strata-error")])
+        self.assertIn("Monkey finished", written)
+        for secret in ("Zq7xK9aBqW4d", "01012345678", "TICKET-12345"):
+            self.assertNotIn(secret, written)
+
     def test_the_expected_results_of_a_stop_leave_no_cut_error(self):
         for name, output in (("killed: no summary", "garbage"), ("did not finish", self.ABORTED)):
             with self.subTest(name):
@@ -1100,13 +1149,13 @@ class CutBurstTest(unittest.TestCase):
                 ("secret", "adb said Authorization: Bearer abc.def.ghi", "abc.def.ghi"),
                 ("long", "x" * 500, None),
                 ("injected none", "Monkey injected no events although 100 were listed", None),
-                ("profile pattern", "shell said ORDER-12345 failed", "ORDER-12345"),
+                ("profile pattern", "shell said TICKET-12345 failed", "TICKET-12345"),
                 ("printed with a semicolon", "Monkey printed something unexpected: a; b", None)):
             with self.subTest(name):
                 profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"]}
                 if name == "profile pattern":
-                    self.assertIn("ORDER-12345", redact.redact(error))  # the built-in rules alone leave it
-                    profile["redact_patterns"] = ["ORDER-[0-9]+"]
+                    self.assertIn("TICKET-12345", redact.redact(error))  # the built-in rules alone leave it
+                    profile["redact_patterns"] = ["TICKET-[0-9]+"]
                 r = rig(self, events_planned=100, profile=profile,
                         hooks=self.hooks(lambda n: self.CUT if n == 1 else None))
                 fake = MonkeyResult(1, True, None, None, error, "")
@@ -1207,10 +1256,9 @@ class StepLoopTest(unittest.TestCase):
         r.run()
         log = r.device.log
         self.assertEqual(r.device.runs, 3)
-        allowed = (f"rm -f {FILE}", LS)
         for run in r.indexes(MONKEY):
             read = max(i for i, line in enumerate(log[:run]) if line == FRONT_TASK)
-            between = [line for line in log[read + 1:run] if line not in allowed and not line.startswith(HEREDOC)]
+            between = [line for line in log[read + 1:run] if not line.startswith(HEREDOC)]
             self.assertEqual(between, [])  # nothing but the event list between the read and the run
             self.assertTrue(any(line.startswith(HEREDOC) for line in log[read + 1:run]))
         self.assertEqual([events.count_events(text) for text in r.device.scripts], [20, 20, 5])
@@ -1467,12 +1515,12 @@ class RealHooksTest(unittest.TestCase):
 
     def made(self, test, clock="12-16 10:00:00.500000000", other=None, observer_first=True):
         r = rig(test, events_planned=200)
-        r.device.answers[DATE_COMMAND] = clock
+        r.device.answers[CLOCK_COMMAND] = clock
         r.device.stream = lambda command: FakeFeed()
-        observer = Observer(r.device, r.journal, {"hosts": {"production": ["prod.example.com"]}},
+        observer = Observer(r.device, {"hosts": {"production": ["prod.example.com"]}},
                             AppFacts(PACKAGE, "1.0", 10, True, f"{PACKAGE}/{MAIN}"), CapturePolicy([], False), r.runlog,
                             Backend("test", {"production": [], "test": [], "neutral": [], "unlisted": []}, [], ""),
-                            "run-20261216-100000", spawn=lambda target: None, clock=r.clock, sleep=r.clock.sleep)
+                            "run-20261216-100000", open_log=lambda *args, **options: types.SimpleNamespace(failed=None, gaps=[], stop=lambda: None), clock=r.clock, sleep=r.clock.sleep)
         manifest = Part()
         parts = [observer, manifest] if other is None else [observer, other] if observer_first else [other, observer]
         reports = []
@@ -1521,14 +1569,17 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(r.journal.pending(), [])
 
 
-DUMP = f"uiautomator dump {screens.DUMP_FILE}"
-CAT_DUMP = f"cat {screens.DUMP_FILE}"
 AIMED = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "doubleTap": 10, "longPress": 10, "scroll": 30}, "stay": "roam"}
 
 
 def point(line):
     x, y = line[line.index("(") + 1:line.index(")")].split(",")[:2]
     return int(x), int(y)
+
+
+def unmarked(script):
+    """An event list as it is sent: the marks that end a step stay in the file."""
+    return script.replace(events.STEP_MARK + "\n", "")
 
 
 class AimedBurstTest(unittest.TestCase):
@@ -1547,8 +1598,8 @@ class AimedBurstTest(unittest.TestCase):
     def test_one_dump_before_each_step_that_holds_a_tap(self):
         r = self.rig()
         seen = []
-        r.device.on_script = lambda text: seen.append(
-            (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8").endswith(text.split("start data >>\n", 1)[1]))
+        r.device.on_script = lambda text: seen.append(unmarked(
+            (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")).endswith(text.split("start data >>\n", 1)[1]))
         result = r.run()
         log = r.device.log
         steps = r.device.scripts
@@ -1596,7 +1647,13 @@ class AimedBurstTest(unittest.TestCase):
         self.assertTrue(any("not captured" in note for note in result["notes"]), result["notes"])
         self.assertEqual(result["bursts"][0]["aim"]["dumps"], 0)
         self.assertGreater(result["bursts"][0]["aim"]["leftOut"], 0)  # the taps left out are counted
-        self.assertEqual(result["events"]["sent"], 40)
+        self.assertEqual(result["events"]["sent"], 40 - result["bursts"][0]["aim"]["leftOut"])  # what was not sent is not said to be
+        self.assertNoTapSent(result)
+
+    def assertNoTapSent(self, result):
+        """A test of taps that tapped nothing proves nothing: it did not pass, and history must not count it as cover."""
+        self.assertEqual(result["state"], "aborted")
+        self.assertTrue(result["reason"].startswith("No tap was sent"), result["reason"])
 
     def test_a_screen_listed_as_no_capture_gets_no_dump(self):
         r = self.rig()
@@ -1620,14 +1677,14 @@ class AimedBurstTest(unittest.TestCase):
                 r = self.rig()
                 prepare(r)
                 result = r.run()
-                self.assertEqual((result["state"], result["reason"]), ("passed", None))
+                self.assertNoTapSent(result)
                 self.assertEqual(self.taps(r), [])
-                self.assertTrue(r.device.scripts)
+                self.assertTrue(r.device.scripts)  # the other events still went
                 aim = result["bursts"][0]["aim"]
                 self.assertGreater(aim["failed"], 0)
                 self.assertEqual(aim["targets"], 0)
                 self.assertTrue(any("UI tree" in note for note in result["notes"]), result["notes"])
-                self.assertEqual(result["events"]["sent"], 40)
+                self.assertEqual(result["events"]["sent"], 40 - aim["leftOut"])
 
     def test_burst_records_aim_counts(self):
         r = self.rig(xml="ui-dump-pay.xml")
@@ -1723,16 +1780,30 @@ class AimedBurstTest(unittest.TestCase):
         self.assertNotIn("cut", result["bursts"][1])
         self.assertTrue(self.taps(r))
 
-    def test_a_front_that_cannot_be_read_after_the_dump_leaves_the_taps_out(self):
+    def test_a_front_that_cannot_be_read_after_the_dump_cuts_the_burst(self):
         r = self.rig()
         r.device.on(CAT_DUMP, lambda: r.device.task_answers.append(DeviceTimeout("front")))
         result = r.run()
         self.assertEqual(self.taps(r), [])
-        aim = result["bursts"][0]["aim"]
-        self.assertGreater(aim["failed"], 0)
-        self.assertEqual(aim["targets"], 0)
-        self.assertEqual((result["state"], result["reason"]), ("passed", None))
+        burst = result["bursts"][0]
+        self.assertEqual((burst["cut"], burst["aim"]["failed"], burst["aim"]["targets"]), (bursts.FRONT_UNREADABLE, 1, 0))
         self.assertTrue(any("could not be read after" in note for note in result["notes"]), result["notes"])
+
+    def test_nothing_follows_a_look_that_failed_into_another_screen(self):
+        """A dump that fails takes the longest: what came to the front meanwhile gets no input either."""
+        login = task(PACKAGE, "com.etisalat.view.login.LoginActivity", 3)
+        recorded = "".join(l + "\n" for l in ("Drag(1,2,3,4,12)", "Tap(5,6)", "Drag(1,2,3,4,12)"))
+        for name, answer in (("no tree", ""), ("a tree", read("ui-dump-card-list.xml"))):
+            for shown, cut in ((login, "login screen com.etisalat.view.login.LoginActivity is in front"), (DeviceTimeout("front"), bursts.FRONT_UNREADABLE)):
+                with self.subTest(name, cut=cut):
+                    r = self.rig(events_planned=3, profile={"login_activities": ["com.etisalat.view.login.LoginActivity"]})
+                    r.folder.mkdir(parents=True, exist_ok=True)
+                    (r.folder / "old.mks").write_text(events.HEADER + recorded, encoding="utf-8")
+                    r.test["replay"] = {"bursts": [{"n": 1, "seed": 5, "eventsFile": str(r.folder / "old.mks")}], "folder": str(r.folder)}
+                    r.device.answers[CAT_DUMP] = answer
+                    r.device.on(DUMP, lambda shown=shown, r=r: r.device.task_answers.append(shown))
+                    self.assertEqual(r.run()["bursts"][0]["cut"], cut)
+                    self.assertEqual(r.device.scripts, [])
 
     def test_the_observer_is_asked_again_after_the_dump(self):
         cut = "blocked screen com.etisalat.view.pin.PinActivity opened"
@@ -1772,14 +1843,15 @@ class AimedBurstTest(unittest.TestCase):
         back = {"aim": "elements", "burst": 40, "mix": {"tap": 50, "back": 50}, "stay": "roam"}
         r = self.rig(recipe=back)
         r.device.on(CAT_DUMP, lambda: r.device.task_answers.append(DeviceTimeout("front")))
-        result = r.run()
-        self.assertGreater(result["bursts"][0]["backSkipped"], 0)
+        burst = r.run()["bursts"][0]
+        self.assertEqual(burst["cut"], bursts.FRONT_UNREADABLE)
+        self.assertEqual(sum(burst["steps"]), len([s for s in r.device.scripts if events.ends_with_back(s)]))  # the Backs before that look
 
     def test_the_burst_file_holds_the_whole_burst_and_splits_into_the_steps_sent(self):
         r = self.rig()
         r.run()
         written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
-        self.assertEqual(events.split_steps(written), r.device.scripts)
+        self.assertEqual([unmarked(step) for step in events.split_steps(written)], r.device.scripts)
 
 
 MI = "com.etisalat.view.internet.MobileInternetActivity"
@@ -1854,9 +1926,9 @@ class FlowRecordTest(unittest.TestCase):
                          [("MainActivity", "HomeActivity", "roam", "tap"), ("HomeActivity", "MainActivity", "roam", "tap")])
 
     def test_labels_are_redacted_and_short(self):
-        profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"], "redact_patterns": ["ORDER-[0-9]+"]}
+        profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"], "redact_patterns": ["TICKET-[0-9]+"]}
         r = rig(self, recipe={**AIMED, "stay": "stay"}, events_planned=40, profile=profile)
-        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml").replace("بطاقة 1", "ORDER-12345 " + "x" * 60)
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml").replace("بطاقة 1", "TICKET-12345 " + "x" * 60)
         r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK]
         result = r.run()
         via = result["flow"]["moves"][0]["via"]
@@ -2030,6 +2102,22 @@ class FollowTest(unittest.TestCase):
                 self.assertEqual(burst["follow"]["left"], {"noCapture": 1})
                 self.assertEqual(r.device.log.count(DUMP), 2)
 
+    def test_a_followed_screen_with_a_skip_word_on_a_plain_label_is_left_too(self):  # D05: what the button says may be anything
+        r = rig(self, recipe=FOLLOW_RECIPE, events_planned=2)
+        page = ('<hierarchy><node bounds="[0,0][1080,2400]"><node text="%s" clickable="false" bounds="[0,200][1000,300]" />'
+                '<node text="Place it" clickable="true" bounds="[0,900][1000,1100]" /></node></hierarchy>')
+        r.device.answers[CAT_DUMP] = read("ui-dump-card-list.xml")
+        r.device.task_answers = [MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK]
+        looks = []
+
+        def look():
+            looks.append(1)
+            r.device.answers[CAT_DUMP] = page % "Recharge your line" if len(looks) == 2 else read("ui-dump-card-list.xml")
+        r.device.on(DUMP, look)
+        burst = r.run()["bursts"][0]
+        self.assertEqual(burst["follow"]["left"], {"money": 1})
+        self.assertEqual(burst["stepsOn"], ["MainActivity", "MainActivity"])
+
     def test_a_followed_screen_showing_a_skip_word_is_left_at_once(self):
         r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK], xml="ui-dump-pay.xml")
         burst = result["bursts"][0]
@@ -2161,7 +2249,8 @@ class FollowTest(unittest.TestCase):
         written = (r.folder / "bursts" / "b001.mks").read_text(encoding="utf-8")
         self.assertEqual(len(events.split_steps(written)), len(burst["steps"]))
         sent = [line for text in r.device.scripts for line in events._script_lines(text)]
-        self.assertEqual(events._script_lines(written), sent)
+        self.assertEqual([line for line in events._script_lines(written) if line != events.STEP_MARK], sent)
+        self.assertNotIn(events.STEP_MARK, sent)  # the mark is for a replay of the file; on the device it would cost a pause
 
     def test_a_second_visit_gets_its_steps_again(self):
         r, result = self.follow([MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK, MI_TASK, MAIN_TASK, MAIN_TASK, MI_TASK, MI_TASK],
@@ -2230,7 +2319,9 @@ class TreeKeptTest(unittest.TestCase):
         self.assertEqual(len(list((r.folder / "screens").iterdir())), 2)  # the first tree only
         text = main.read_text(encoding="utf-8")
         self.assertNotIn("بطاقة 1", text)
-        self.assertIn("<redacted>", text)
+        kept, dumped = elements.parse(text), elements.parse(read("ui-dump-card-list.xml"))
+        self.assertEqual(len(kept), len(dumped))  # still a tree that can be read
+        self.assertIn("<redacted>", [item.text for item in kept])
         if os.name == "posix":
             self.assertEqual(main.stat().st_mode & 0o777, 0o600)
         trees = {s["activity"]: s["tree"] for s in result["flow"]["screens"]}
@@ -2342,15 +2433,13 @@ class TreeNameTest(unittest.TestCase):
 
     def runner(self):
         r = rig(self)
-        test = bursts._Test(r.session, r.test)
-        test.folder = r.folder
         r.folder.mkdir(parents=True)
-        return r, test
+        return r, Aim(r.device, r.session.policy, r.session.profile, r.folder, Flow(), lambda note: None)
 
     def test_hostile_activity_names_make_safe_distinct_files(self):
         r, test = self.runner()
         for activity in ("a.b.CON", "a.b.Main", "a.c.main", "a.d.MAIN", "a.b.Nul", "a.b.Evil/../..", "a.b.Bad Name\\x", "a.b."):
-            test._keep_tree(activity, "<hierarchy/>")
+            test.keep(activity, "<hierarchy/>")
         names = [value for value in test.trees.values()]
         self.assertEqual(len(names), 8)
         self.assertEqual(len({n.lower() for n in names}), 8)  # unique ignoring case
@@ -2363,7 +2452,7 @@ class TreeNameTest(unittest.TestCase):
         r, test = self.runner()
         (r.folder / "screens").mkdir()
         (r.folder / "screens" / "Main.ui.xml").write_text("keep", encoding="utf-8")  # same case, on any file system
-        test._keep_tree("a.b.Main", "<hierarchy/>")
+        test.keep("a.b.Main", "<hierarchy/>")
         self.assertEqual((r.folder / "screens" / "Main.ui.xml").read_text(encoding="utf-8"), "keep")
         self.assertEqual(test.trees["a.b.Main"], "screens/Main-2.ui.xml")
 
@@ -2371,15 +2460,15 @@ class TreeNameTest(unittest.TestCase):
         r, test = self.runner()
         (r.folder / "screens").mkdir()
         (r.folder / "screens" / "main.ui.xml").write_text("keep", encoding="utf-8")
-        test._keep_tree("a.b.Main", "<hierarchy/>")
+        test.keep("a.b.Main", "<hierarchy/>")
         self.assertEqual(test.trees["a.b.Main"], "screens/Main-2.ui.xml")
 
     def test_built_in_redaction_works_with_no_profile_patterns(self):
         r, test = self.runner()
-        test._keep_tree("a.b.Main", '<node text="call 0501234567" />')
+        test.keep("a.b.Main", '<node text="call 0501234567" />')
         text = (r.folder / "screens" / "Main.ui.xml").read_text(encoding="utf-8")
         self.assertNotIn("0501234567", text)
-        self.assertIn("<redacted>", text)
+        self.assertIn("&lt;redacted&gt;", text)
 
 
 class CleanupLeftoversTest(unittest.TestCase):
@@ -2428,11 +2517,10 @@ class CleanupLeftoversTest(unittest.TestCase):
 
     def test_conin_and_conout_are_reserved_names(self):  # R6
         r = rig(self)
-        test = bursts._Test(r.session, r.test)
-        test.folder = r.folder
         r.folder.mkdir(parents=True)
+        test = Aim(r.device, r.session.policy, r.session.profile, r.folder, Flow(), lambda note: None)
         for activity in ("a.b.CONIN$", "a.b.CONOUT$"):
-            test._keep_tree(activity, "<hierarchy/>")
+            test.keep(activity, "<hierarchy/>")
         for name in test.trees.values():
             self.assertNotIn(name.split("/")[1].split(".")[0].upper(), ("CONIN$", "CONOUT$"))
 

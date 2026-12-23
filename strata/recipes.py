@@ -5,18 +5,17 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Optional
 
-from strata import stress_app, stress_display
 from strata.errors import Refused
+from strata.stressors import STRESSORS
 
 RECIPES = Path(__file__).resolve().parent.parent / "recipes"
-BUILT_IN = ("taps", "fast", "restore", "offline", "rotate", "largescreen", "bigtext", "chaos", "sweep")
+BUILT_IN = ("taps", "fast", "restore", "offline", "rotate", "largescreen", "bigtext", "chaos", "sweep", "check")
 MIX_KEYS = ("tap", "doubleTap", "longPress", "scroll", "fling", "pinch", "back", "text")
 MAX_BURST = 500
 MAX_EVENTS = 1000000
 KEYS = ("name", "description", "noTap", "events", "burst", "throttleMs", "mix", "stressors", "stressorOrder",
-        "stay", "markerEvery", "maxMinutes", "capturesEveryBurst", "aim", "follow", "tapsPerStep")
+        "stay", "markerEvery", "maxMinutes", "capturesEveryBurst", "aim", "follow", "tapsPerStep", "coverage")
 NO_TAP_MIX = ("scroll", "back")
 AIMS = ("random", "elements")
 NAME = re.compile(r"[a-z0-9_-]+")
@@ -67,6 +66,12 @@ def is_number(value):
         return False
 
 
+def rule_item(recipe):
+    """What `rules.allowed` asks of a recipe."""
+    return {"name": recipe.get("name"), "no_tap": recipe.get("noTap") is True, "aimed": aim(recipe) == "elements",
+            "types": types_text(recipe)}
+
+
 def types_text(recipe):
     """True when the recipe's mix sends text (weight above 0); a bad mix counts as typing only if its text weight is above 0."""
     mix = recipe.get("mix") if isinstance(recipe, dict) else None
@@ -108,7 +113,7 @@ def _mix(value, where):
 def _stressors(value, where):
     if not isinstance(value, dict):
         _fail(where, "stressors", "must be an object of chances.")
-    known = sorted({**stress_display.STRESSORS, **stress_app.STRESSORS})
+    known = sorted(STRESSORS)
     for name, chance in value.items():
         if name not in known:
             _fail(where, "stressors." + str(name),
@@ -124,7 +129,7 @@ def _follow(value, recipe, where):
     for key in value:
         if key not in FOLLOW_KEYS:
             _fail(where, "follow." + str(key), "unknown key." + closest(str(key), FOLLOW_KEYS))
-    for key, low, high in (("depth", 0, 5), ("stepsPerScreen", 1, 50)):
+    for key, low, high in (("depth", 0, 5), ("stepsPerScreen", 0, 50)):
         if key in value:
             if isinstance(value[key], bool) or not isinstance(value[key], int) or not low <= value[key] <= high:
                 _fail(where, "follow." + key, "must be a whole number from %d to %d." % (low, high))
@@ -149,7 +154,7 @@ def check_recipe(data, where) -> dict:
         _fail(where, "name", "must be a text.")
     if "description" in data and not isinstance(data["description"], str):
         _fail(where, "description", "must be a text.")
-    for key in ("noTap", "capturesEveryBurst"):
+    for key in ("noTap", "capturesEveryBurst", "coverage"):
         if key in recipe and not isinstance(recipe[key], bool):
             _fail(where, key, "must be true or false.")
     _whole(recipe, where, "events", 1, MAX_EVENTS)
@@ -169,6 +174,8 @@ def check_recipe(data, where) -> dict:
         _whole(recipe, where, "tapsPerStep", 1, 20)
         if recipe.get("aim") != "elements":
             _fail(where, "tapsPerStep", 'tapsPerStep needs "aim": "elements".')
+    if recipe.get("coverage") and recipe.get("aim") != "elements":
+        _fail(where, "coverage", 'coverage needs "aim": "elements".')
     if "maxMinutes" in recipe and not minutes_ok(recipe["maxMinutes"]):
         _fail(where, "maxMinutes", MINUTES_PROBLEM)
     taps = sorted(k for k, weight in recipe["mix"].items() if weight and k not in NO_TAP_MIX)

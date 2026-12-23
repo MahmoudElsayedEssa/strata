@@ -10,5 +10,6 @@ Status: `todo` → `contract` (lead writes the Contract) → `building` → `rev
 | T-002 ([T-002-ui-design.md](T-002-ui-design.md)) | UI and UX design | done | — |
 | T-003 ([T-003-device-check-round-2.md](T-003-device-check-round-2.md)) | Device check, round 2 | waiting-human | Emulator and a staging or mockup build |
 | T-004 ([T-004-taps-on-production.md](T-004-taps-on-production.md)) | Taps on a production backend (second per-run opt-in) | building | Step 1 (lead), then 2a |
+| T-007 ([T-007-foundation.md](T-007-foundation.md)) | Foundation: fix what the 2026-12-21 audit found | contract | The planner writes the Contracts of steps 1 and 2 |
 
 `sh scripts/agent/board.sh` lists every task file with its status and days since it changed; keep this table in step with it.

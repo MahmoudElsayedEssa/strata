@@ -11,9 +11,9 @@ Write in the language the product owner wrote in, in short, plain sentences. At 
 
 1. **Goal:** what they want to have at the end, in one sentence.
 2. **Problem:** what goes wrong today and for whom.
-3. **Done looks like:** what they will see or be able to do when it is finished.
+3. **Done looks like:** what they will see or be able to do when it is finished, and where it must work for real (the real target) with anything there that would make it unusable (their only environment, device or account), as a question when you do not know.
 4. **Not included:** what you will leave alone, as far as you can tell.
 5. **Rules it touches:** only the ones from `AGENTS.md` that apply, including any that need their yes.
-6. **Guesses:** each thing you are not sure of, as a question with the answer you would pick.
+6. **Guesses:** each thing you are not sure of, as a question with the answer you would pick. When it matters here and `AGENTS.md` does not say: how much data or how many users, how fast, and who may see private data.
 
 End with one line: "Is this right?" Then wait. A correction replaces your version: say back only the part that changed.

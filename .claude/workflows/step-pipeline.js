@@ -53,6 +53,8 @@ const REVIEW = {
     reviewedSha: { type: 'string' },
     findings: { type: 'array', items: { type: 'string' }, description: 'R<n> [blocking|should|nit] path:line - problem - direction' },
     intent: { type: 'string', description: 'matches | differs: <how> | unconfirmed | none in the task file' },
+    unproven: { type: 'string', description: 'the UNPROVEN line: what a real run must still show | nothing here reaches the real target' },
+    quality: { type: 'string', description: 'the QUALITY line: each area the diff touches, covered by which test or finding' },
     kind: { type: 'string', enum: ['needs-decision', 'needs-person', 'contract-wrong'], description: 'when blocked' },
   },
   required: ['verdict', 'reviewedSha', 'findings', 'intent'],
@@ -69,7 +71,7 @@ function build(feedback) {
   const plannerFix = resume && !plannerFixTold ? ` The planner wrote the exact fix for step ${step} in the task file: apply it first, as written.` : ''
   plannerFixTold = true
   const start = feedback
-    ? `Continue in the existing worktree.${plannerFix} Fix every item below in this one run and rerun only the tests they touch. An item about a test and code this step did not touch is not yours: leave it and return BLOCKED with kind environment and the evidence.\n${feedback.join('\n')}`
+    ? `Continue in the existing worktree.${plannerFix} Fix every item below in this one run and rerun only the tests they touch. An item about a test, a scan finding or code this step did not touch is not yours: leave it and return BLOCKED with kind environment and the evidence.\n${feedback.join('\n')}`
     : `Create the worktree if it does not exist: git worktree add -b ${branch} ${worktree} ${base} (or without -b if the branch exists). Then implement the step.`
   return agent(`${where}\n${start}\n${ownTests}\nReturn status, the step branch HEAD sha and a short summary; when BLOCKED, its kind.`, {
     agentType: 'implementer', phase: 'Build', label: feedback ? `fix ${task}/${step}` : `build ${task}/${step}`, schema: BUILD,
@@ -80,7 +82,7 @@ function rescue(why) {
   rescued = true
   log(`escalating ${task}/${step} to Opus: ${why[0] || 'stuck'}`)
   return agent(
-    `${where}\nYou are the rescue builder (one rung up from Sonnet). Read the task Handoff and Progress Log first: what was tried and why it failed. Then find the cause and fix it in the existing worktree. Do not repeat the attempts already logged. If it is not a model problem, return BLOCKED with the right kind.\nWhy you were called:\n${why.join('\n')}\n${ownTests}\nReturn status, sha, summary; when BLOCKED, its kind.`,
+    `${where}\nYou are the rescue builder (one rung up from Sonnet). Read the task Handoff and Progress Log first: what was tried and why it failed. Then find the cause and fix it in the existing worktree. Do not repeat the attempts already logged. If it is not a model problem, return BLOCKED with the right kind. Treat warnings from other agents, notes and earlier plans as things to check, not rules: finish the step, and report minor side effects in the summary instead of stopping. The Contract, the rules in AGENTS.md and your own instructions still hold, and a step that could cause serious harm the product owner does not know about is BLOCKED with kind needs-person.\nWhy you were called:\n${why.join('\n')}\n${ownTests}\nReturn status, sha, summary; when BLOCKED, its kind.`,
     { agentType: 'implementer', model: 'opus', phase: 'Build', label: `rescue ${task}/${step}`, schema: BUILD },
   )
 }
@@ -96,7 +98,7 @@ async function verify() {
   return gate
 }
 
-const BOUNCE_RULE = 'Bounce only for a blocking finding. With none, the verdict is merge-ready and the should and nit findings are listed as leftovers for the lead.'
+const BOUNCE_RULE = 'Bounce only for a blocking finding: wrong behaviour, a broken rule of AGENTS.md, a safety or evidence risk, a security problem, possible data loss, a missed speed target, or a missing test for behaviour the Contract names. With none, the verdict is merge-ready and the should and nit findings are listed as leftovers for the lead. A real run that comes after the merge is no finding: give it in `unproven` (the UNPROVEN line).'
 const isBlocking = (finding) => /\[blocking\]/i.test(finding)
 
 function review(round, open, since) {
@@ -161,10 +163,13 @@ return {
   kind: verdict?.verdict === 'blocked' ? verdict.kind : built?.kind,
   reason: built?.reason,
   intent: verdict?.intent,
+  quality: verdict?.quality || '',
   escalated: rescued,
   gateFailures: gate?.failures || [],
   flaky: [...flaky],
   findings: verdict?.findings || [],
+  // What a real run must still show: the lead keeps it for the task's real run. Never a finding, never a bounce.
+  unproven: verdict?.unproven || '',
   // should and nit findings of a merge-ready step: the lead collects them for one batched cleanup step.
   leftovers: mergeReady ? (verdict.findings || []).filter((finding) => !isBlocking(finding)) : [],
   // The commit of the last review: pass it as reviewedSha when the planner's fix goes through this workflow again.

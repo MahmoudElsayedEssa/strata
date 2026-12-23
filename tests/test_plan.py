@@ -54,7 +54,7 @@ class GridTest(PlanCase):
         self.assertEqual([t["n"] for t in tests], [1, 2, 3, 4])
         self.assertEqual([(t["screen"]["id"], t["recipe"]["name"]) for t in tests],
                          [("MyUsage", "taps"), ("MyUsage", "sweep"), ("Home", "taps"), ("Home", "sweep")])
-        self.assertEqual([t["events"] for t in tests], [1000, 120, 1000, 120])
+        self.assertEqual([t["events"] for t in tests], [1000, 180, 1000, 180])
         self.assertEqual({t["seed"] for t in tests}, {5})
         self.assertIsNot(tests[0]["recipe"], tests[2]["recipe"])
         plan.check_tests(tests)

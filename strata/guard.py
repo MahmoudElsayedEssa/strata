@@ -6,11 +6,12 @@ value, so it needs no journal entry; the escape is still reported.
 import re
 import time
 
-from strata.adb import DeviceTimeout
+from strata.adb import DeviceError
 
 SETTLE_S = 1.0  # svc and airplane-mode answer before the radio has changed; read back only after this long
 AIRPLANE = "global airplane_mode_on"
 RADIOS = ("global wifi_on", "global mobile_data", "global bluetooth_on")
+SLOW = (AIRPLANE, "global zen_mode") + RADIOS  # the others are written by `settings put` before it answers
 ZEN_MODES = {"0": "off", "1": "priority", "2": "none", "3": "alarms"}  # `cmd notification set_dnd <mode>`
 SEPARATOR = "---strata---"
 GUARD_SETTINGS = ("global wifi_on", "global mobile_data", "global airplane_mode_on", "global bluetooth_on",
@@ -105,12 +106,13 @@ class Guard:
         for name, before, _ in changed:
             try:
                 self.device.shell(_put_back(name, before))
-            except DeviceTimeout:
+            except DeviceError:
                 self._notes.append(f"The put-back command for {name} did not answer in time.")
-        self._sleep(SETTLE_S)
+        if any(name in SLOW for name, _, _ in changed):
+            self._sleep(SETTLE_S)
         try:
             return dict(zip(GUARD_SETTINGS, _values(self.device.shell(guard_command()))))
-        except DeviceTimeout:
+        except DeviceError:
             self._notes.append("The read-back after a put-back did not answer in time, so it is not known whether it took.")
             return None
 

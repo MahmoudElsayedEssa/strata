@@ -13,23 +13,22 @@ import dataclasses
 import datetime
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
-import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from strata import SCHEMA
 from strata import (captures, console, control, engine, history, lock, manifests, observe, plan, prepare,
                     profile as profile_module, recipes, recorder, redact, report, results, rules, runfolder)
-from strata.errors import Refused
+from strata.errors import Refused, said
+from strata.logstream import in_a_daemon_thread
 from strata.observe import BACKEND_CHANGED
 from strata.runlog import RunLog
 
-SCHEMA = "strata/1"
 _FLAGS = ("dry_run", "detach", "json", "yes", "allow_production_backend", "allow_production_taps",
           "skip_refused", "no_captures")
 _TEXT_LISTS = ("screens", "recipes")
@@ -56,7 +55,7 @@ class Options:
     allow_production_taps: bool = False
     skip_refused: bool = False
     no_captures: bool = False
-    runs: str = "strata-runs"
+    runs: str = runfolder.DEFAULT_RUNS
     from_request: Optional[str] = None
     replay: Optional[dict] = None
 
@@ -177,7 +176,10 @@ def dry_run(options, env=None, tests=None):
             _profile_ref(options), serial=options.device, package=options.package,
             captures_off=options.no_captures, adb_path=env.adb_path, run=env.run, make_device=env.make_device,
             env=env.environ, journal_folder=env.journal_folder)
-        cold = prepare.passive_backend(prepared)
+        try:
+            cold = prepare.passive_backend(prepared)
+        finally:
+            prepared.close()
         report = plan.dry_run(tests, cold.backend.cls, options.allow_production_backend, prepared.skipped,
                               captures_off=options.no_captures, taps=options.allow_production_taps,
                               profile=prepared.profile)
@@ -279,10 +281,6 @@ def options_from_request(data, where="request.json"):
 
 # -- the run --------------------------------------------------------------------------------------
 
-def _in_a_daemon_thread(target):
-    threading.Thread(target=target, daemon=True).start()
-
-
 def _given_tests(options, tests):
     """The meta of tests that were drawn before (a detached child, a replay): checked like any other source."""
     _check_given(tests)
@@ -338,39 +336,9 @@ def _guarded(action):
         pass
 
 
-def _home_as_tilde(text, home=None, os_name=os.name):
-    """The home folder shown as `~`, only where it is a whole path start (a shareable report keeps these lines).
-
-    On Windows the folder also shows doubled backslashes (an `OSError` text) and forward slashes, in any case, and
-    after the long-path prefix `\\\\?\\`."""
-    if home is None:
-        home = os.path.expanduser("~")
-    home = home.rstrip("/\\")
-    if len(home) <= 1 or re.fullmatch(r"[A-Za-z]:", home):  # a drive root would match every path on that drive
-        return text
-    forms = [home]
-    if os_name == "nt":
-        forms += [home.replace("\\", "\\\\"), home.replace("\\", "/")]
-    forms = sorted(set(forms), key=len, reverse=True)
-    start = r"(?<![\w.~/\\-])"
-    if os_name == "nt":
-        start = r"(?:" + start + r"|(?<=\\\\\?\\))"
-    pattern = start + r"(?:" + "|".join(re.escape(form) for form in forms) + r")(?![\w-])(?!\.\w)"
-    return re.sub(pattern, "~", text, flags=re.IGNORECASE if os_name == "nt" else 0)
-
-
-def _text(error):
-    """What an error says, never raising, the home folder shown as `~` (the text of an error may hold a path)."""
-    try:
-        text = str(error)
-    except Exception:
-        return "<unprintable>"
-    return _home_as_tilde(text)
-
-
 def _strata_error(recording, into, part, error):
     """A part of the end of a run failed (FR-K3): one `strata-error` event and one line in `into` (the `stratErrors`)."""
-    text = _text(error)
+    text = said(error)
     detail = "%s: %s: %s" % (part, type(error).__name__, text) if text else "%s: %s" % (part, type(error).__name__)
     _guarded(lambda: recording.emit("strata-error", test=None, detail=detail))
     if not any(item.get("test") is None and item.get("detail") == detail for item in into):  # a writer may have it
@@ -618,7 +586,7 @@ def _ended_early(options, env, recording, folder, run_id, context, tests, starte
         except (Exception, KeyboardInterrupt) as failure:
             restored = False
             problems.append({"key": "journal", "expected": "restored",
-                             "actual": "restore failed: %s: %s" % (type(failure).__name__, _text(failure))})
+                             "actual": "restore failed: %s: %s" % (type(failure).__name__, said(failure))})
     elif taking and _anything_pending(prepared):
         restored = False
         problems.append({"key": "journal", "expected": "restored",
@@ -629,12 +597,11 @@ def _ended_early(options, env, recording, folder, run_id, context, tests, starte
         reason = "stopped at once" if observer is not None else "stopped at once before the first test"
     else:
         status, why = "interrupted", engine.NOT_RUN_FAILED
-        reason = "Strata failed: %s: %s" % (type(error).__name__, _text(error))
+        reason = "Strata failed: %s: %s" % (type(error).__name__, said(error))
     entries = []
     for test in tests:
         try:
-            state, said = ended.get(test["id"], ("notrun", why))
-            entries.append(engine.blank_result(test, state, said))
+            entries.append(engine.blank_result(test, *ended.get(test["id"], ("notrun", why))))
         except (Exception, KeyboardInterrupt):
             entries.append({"id": test.get("id"), "state": "notrun", "reason": why, "findingIds": []})
     summary = {"runId": run_id, "status": status, "reason": reason, "exitCode": 3 if restored else 4,
@@ -725,14 +692,15 @@ def run(options, env=None, tests=None):
             held = prepare.take_device(prepared, run_id, lock_folder=env.lock_folder, alive=env.alive)
             prepare.ask_consent(prepared, tests, yes=options.yes, interactive=env.interactive and not options.from_request,
                                 json_mode=options.json, ask=env.ask, folder=env.consent_folder)
-            cold = prepare.cold_start(prepared, env.clock, env.sleep, env.spawn or _in_a_daemon_thread)
+            cold = prepare.cold_start(prepared, env.clock, env.sleep, env.spawn or in_a_daemon_thread)
             context["backend"] = results.backend_block(cold.backend, cold.calls, cold.decided_at)
             if options.allow_production_backend is True and cold.backend.cls != "test":
                 context["acknowledged"] = rules.ACK_FLAG
-            observer = observe.Observer(prepared.device, prepared.journal, prepared.profile, prepared.app,
-                                        prepared.policy, recording, cold.backend, run_id, spawn=env.spawn,
+            observer = observe.Observer(prepared.device, prepared.profile, prepared.app,
+                                        prepared.policy, recording, cold.backend, run_id, spawn=env.spawn or in_a_daemon_thread,
                                         clock=env.clock, sleep=env.sleep,
-                                        stopping=lambda: stop() >= 1)  # a stop request ends the leak wait
+                                        stopping=lambda: stop() >= 1,  # a stop request ends the leak wait
+                                        runs=options.runs, since=cold.log_time)
             results_writer = results.ResultsWriter(folder, run_id, folder.name, context, tests, observer.findings.all)
             block = context["backend"]
             manifest_writer = manifests.ManifestWriter(
@@ -756,18 +724,20 @@ def run(options, env=None, tests=None):
             summary = engine.run_plan(
                 session, tests, cold.backend.cls, acknowledged=options.allow_production_backend,
                 taps=options.allow_production_taps, skip_refused=options.skip_refused, max_minutes=meta["maxMinutes"], run_id=run_id,
-                run_test=env.run_test)
+                run_test=env.run_test, backend_reason=block["reason"] if block["evidence"] else block["notSeen"])
         except Refused as error:  # NotRestored too
             _guarded(lambda: _drop_writers(recording))  # as on the success path
             data = _refused(options, env, recording, printer, folder, run_id, context, error, started_at)
         except (Exception, KeyboardInterrupt) as error:  # a second Ctrl-C, or a Strata bug: nothing escapes `run`
+            stop.hold()
             data = _ended_early(options, env, recording, folder, run_id, context, tests, started_at, prepared,
                                 held, taking, observer, ended, error, results_writer, ending)
         else:
             data = _close(options, env, recording, folder, run_id, context, tests, started_at, summary, observer,
                           results_writer, ending)
     finally:
-        _cleanup(held.release if held is not None else None, printer.flush, put_back, recording.close)
+        _cleanup(held.release if held is not None else None, prepared.close if prepared is not None else None,
+                 printer.flush, put_back, recording.close)
     if data is not None and runfolder.results_final(folder):  # F3: last, after results.json: crash-safe order
         runfolder.clear_pid(folder)
     return Outcome(data["exitCode"], run_id, folder)

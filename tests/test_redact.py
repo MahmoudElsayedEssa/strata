@@ -4,7 +4,7 @@ import time
 import unittest
 from pathlib import Path
 
-from strata import redact
+from strata import elements, redact
 
 FIXTURES = Path(__file__).parent / "fixtures" / "device" / "xiaomi-25080RABDG-api37"
 PKG = "com.etisalat"
@@ -13,6 +13,11 @@ PATTERNS = redact.DEFAULT_HTTP_PATTERNS
 
 def line(pid, tag, message, level="I"):
     return f"12-16 17:08:48.691 {pid:5d} 23644 {level} {tag}: {message}"
+
+
+def evidence_line(text, app_pids, package, patterns, extra_patterns=(), http_tags=redact.HTTP_TAGS):
+    """What is stored of one raw line: nothing of another app's, else its evidence text."""
+    return redact.evidence_text(text, patterns, extra_patterns, http_tags) if redact.keep_line(text, app_pids, package) else None
 
 
 class RedactTest(unittest.TestCase):
@@ -69,17 +74,17 @@ class RedactTest(unittest.TestCase):
             "Content-Type: application/json",
         ):
             self.assertIsNone(redact.reduce_http(line(23414, tag, message), PATTERNS), message)
-            self.assertIsNone(redact.evidence_line(line(23414, tag, message), {23414}, PKG, PATTERNS))
+            self.assertIsNone(evidence_line(line(23414, tag, message), {23414}, PKG, PATTERNS))
 
     def test_evidence_line_reduces_http_and_redacts_the_rest(self):
         tag = "okhttp.OkHttpClient"
-        got = redact.evidence_line(
+        got = evidence_line(
             line(23414, tag, "--> GET https://h.example.com/p?a=1 http/1.1"), {23414}, PKG, PATTERNS)
         self.assertIn("GET", got)
         self.assertNotIn("a=1", got)
-        got = redact.evidence_line(line(23414, "App", "token=" + "x" * 12), {23414}, PKG, PATTERNS)
+        got = evidence_line(line(23414, "App", "token=" + "x" * 12), {23414}, PKG, PATTERNS)
         self.assertIn("<redacted>", got)
-        self.assertIsNone(redact.evidence_line(line(1, "App", "hi"), {23414}, PKG, PATTERNS))
+        self.assertIsNone(evidence_line(line(1, "App", "hi"), {23414}, PKG, PATTERNS))
 
     def test_tokens_cookies_jwts_sessions_and_phone_numbers_are_redacted(self):
         jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0In0" + "." + "c2lnbmF0dXJl"
@@ -164,12 +169,12 @@ class RedactTest(unittest.TestCase):
     def test_stored_http_lines_are_redacted_too(self):
         tag = "okhttp.OkHttpClient"
         phone = "0" + "1012345678"
-        got = redact.evidence_line(
+        got = evidence_line(
             line(23414, tag, f"--> GET https://h.example.com/users/{phone}/bills;jsessionid=ABC123 http/1.1"),
             {23414}, PKG, PATTERNS)
         self.assertNotIn(phone, got)
         self.assertNotIn("ABC123", got)
-        got = redact.evidence_line(
+        got = evidence_line(
             line(23414, tag, "--> GET https://h.example.com/p http/1.1"), {23414}, PKG, PATTERNS,
             [r"/p\b"])
         self.assertNotIn("/p ", got + " ")
@@ -310,12 +315,12 @@ class RedactTest(unittest.TestCase):
 
     def test_http_tags_come_from_the_caller(self):
         header = line(23414, "MyHttp", "Content-Type: application/json; token=" + "q" * 10)
-        self.assertIsNone(redact.evidence_line(header, {23414}, PKG, PATTERNS, http_tags=("myhttp",)))
-        got = redact.evidence_line(header, {23414}, PKG, PATTERNS)
+        self.assertIsNone(evidence_line(header, {23414}, PKG, PATTERNS, http_tags=("myhttp",)))
+        got = evidence_line(header, {23414}, PKG, PATTERNS)
         self.assertIsNotNone(got)
         self.assertNotIn("q" * 10, got)
         self.assertEqual(
-            inspect.signature(redact.evidence_line).parameters["http_tags"].default, redact.HTTP_TAGS)
+            inspect.signature(evidence_line).parameters["http_tags"].default, redact.HTTP_TAGS)
 
     def test_device_paths_under_the_app_folder_are_masked(self):
         roots = ["/data/user/0/com.etisalat/", "/data/data/com.etisalat/", "/data/user_de/10/com.etisalat/",
@@ -338,7 +343,7 @@ class RedactTest(unittest.TestCase):
                 self.assertEqual(redact.redact(text), text)
 
     def test_a_path_in_an_evidence_line_is_masked(self):
-        got = redact.evidence_line(
+        got = evidence_line(
             line(23414, "App", "read /data/user/0/%s/cache/a.json: failed" % PKG), {23414}, PKG, PATTERNS)
         self.assertIn("/data/user/0/%s/<path>" % PKG, got)
         self.assertNotIn("a.json", got)
@@ -352,7 +357,7 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(got, "open /sdcard/<path>: open failed: ENOENT")
         got = redact.redact("open /sdcard/Download/Ahmed Salem CV.pdf (No such file)")
         self.assertEqual(got, "open /sdcard/<path> (No such file)")
-        got = redact.evidence_line(
+        got = evidence_line(
             line(23414, "App", "open /sdcard/Download/Ahmed Salem CV.pdf"), {23414}, PKG, PATTERNS)
         self.assertNotIn("Salem", got)
         self.assertNotIn("CV", got)
@@ -574,6 +579,85 @@ class RedactTest(unittest.TestCase):
                 ("/sdcard/Download/CV (Ahmed Salem).pdf", "/sdcard/<path> (Ahmed Salem).pdf")):
             with self.subTest(text=text):
                 self.assertEqual(redact.redact(text), want)
+
+
+
+class MoreSecretsTest(unittest.TestCase):
+    def assertRedacted(self, cases):
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), expected)
+                self.assertEqual(redact.redact(expected), expected)  # a second pass changes nothing
+
+    def test_email_addresses(self):
+        self.assertRedacted((("mail ahmed.salem@example.com sent", "mail <redacted> sent"), ("user+tag@mail.co.ae,", "<redacted>,"),
+                             ("GET /u/john%40example.com/x", "GET /u/<redacted>/x")))
+
+    def test_numbers_of_the_emirates_without_a_plus(self):
+        self.assertRedacted((("call 971501234567 now", "call <redacted> now"), ("97142345678", "<redacted>"), ("msisdn=971501234567", "msisdn=<redacted>")))
+
+    def test_card_numbers_only_when_the_check_digit_is_right(self):
+        self.assertRedacted((("card 4111111111111111 ok", "card <redacted> ok"), ("4111 1111 1111 1111", "<redacted>"), ("4111-1111-1111-1111", "<redacted>"),
+                             ("378282246310005", "<redacted>"), ("3782 822463 10005", "<redacted>"), ("Paid with 4111 1111 1111 1111.", "Paid with <redacted>."),
+                             ("4111 1111 1111 1111 12/27", "<redacted> 12/27"), ("4111111111111111-ok", "<redacted>-ok"),
+                             ("4111111111111112", "4111111111111112"), ("ratio 0.4111111111111111", "ratio 0.4111111111111111")))
+
+    def test_one_time_codes_and_pins(self):
+        self.assertRedacted((("otp: 482913", "otp: <redacted>"), ("pin: 1234", "pin: <redacted>"), ("cvv=123", "cvv=<redacted>"),
+                             ('{"otp":"482913"}', '{"otp":"<redacted>"}'), ("Your verification code is 482913.", "Your verification code is <redacted>."),
+                             ("رمز التحقق 482913", "رمز التحقق <redacted>")))
+
+    def test_an_empty_value_does_not_take_the_word_before_a_token_for_the_secret(self):
+        for text in ("msisdn= token=Bearer Zq7xK9aBqW4d", "pin: token: Bearer Zq7xK9aBqW4d", "sid: Authorization: Bearer Zq7xK9aBqW4d", "otp= Authorization=Basic Zq7xK9aBqW4d"):
+            with self.subTest(text):
+                self.assertNotIn("Zq7xK9aBqW4d", redact.redact(text))
+
+    def test_a_key_in_turkish_letters_is_a_key(self):  # `re` takes them for `i`, so the gates must too
+        for text in ("ap\u0131_key=Zq7xK9aBqW4d", "author\u0131zation: Basic Zq7xK9aBqW4d", "SESS\u0130ONID=Zq7xK9aBqW4d", "set-cook\u0131e: a=Zq7xK9aBqW4d"):
+            with self.subTest(text):
+                self.assertNotIn("Zq7xK9aBqW4d", redact.redact(text))
+
+    def test_what_a_report_needs_is_left_alone(self):
+        for text in ("12-19 18:16:34.123  4321  4350 E AndroidRuntime: x", "2026-12-19_18-16-34", "run-20261219-181634", "F-0004", "bounds=[0,0][1280,2772]", "(123ms)",
+                     "1734628594123", "1734628594", "versionCode=1000234", "Object@4f2a1b", "192.168.1.5:5555", "0.0 EGP", "error code 1001", "spinner: 5", "mapping: ok",
+                     "200 GET api.example.com/v1/x?id (35ms)", "at com.example.app.Home$load$1.invokeSuspend(Home.kt:1234)"):
+            with self.subTest(text=text):
+                self.assertEqual(redact.redact(text), text)
+
+    def test_long_hostile_text_takes_no_time_to_speak_of(self):
+        for text in ("a" * 40000 + "@", "1 " * 20000, "token" * 8000, "a.b" * 15000 + "@x", "pass" * 9000 + ":", "\\\"" * 15000 + "token:"):
+            started = time.perf_counter()
+            redact.redact(text)
+            self.assertLess(time.perf_counter() - started, 2.0, text[:12])
+
+
+class TreeTest(unittest.TestCase):
+    TREE = ('<?xml version="1.0"?><hierarchy rotation="0"><node index="0" text="Hi Ahmed, mail a.b@example.com" resource-id="com.x:id/token" class="android.widget.EditText" '
+            'package="com.x" content-desc="Call 01012345678" hint="otp: 482913" checkable="false" password="false" bounds="[0,0][1080,2400]">'
+            '<node index="1" text="hunter2" class="android.widget.EditText" password="true" bounds="[0,10][20,30]" /></node></hierarchy>')
+
+    def test_a_redacted_tree_can_still_be_read_with_every_node(self):
+        text = redact.redact_tree(self.TREE, ("Ahmed",))
+        before, after = elements.parse(self.TREE), elements.parse(text)
+        self.assertEqual([(e.bounds, e.resource_id, e.clickable) for e in after], [(e.bounds, e.resource_id, e.clickable) for e in before])
+        self.assertEqual([e.text for e in after], ["Hi <redacted>, mail <redacted>", "<redacted>"])  # a password field whole
+        for secret in ("Ahmed", "a.b@example.com", "01012345678", "482913", "hunter2"):
+            self.assertNotIn(secret, text)
+        self.assertIn('password="false"', text)
+
+    def test_a_name_an_app_makes_of_a_phone_number_is_redacted(self):  # a Compose test tag is shown as the resource id
+        text = redact.redact_tree('<hierarchy><node resource-id="contact_+971501234567" /><node resource-id="com.x:id/total" /></hierarchy>')
+        self.assertEqual([e.resource_id for e in elements.parse(text)], ["contact_<redacted>", "com.x:id/total"])
+
+    def test_the_dumps_of_the_fixtures_keep_their_nodes(self):
+        for path in sorted((Path(__file__).parent / "fixtures" / "device" / "written" / "screens").glob("*.xml")):
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(path.name):
+                self.assertEqual(len(elements.parse(redact.redact_tree(text))), len(elements.parse(text)))
+
+    def test_what_is_not_a_tree_gives_nothing(self):
+        for text in ("", None, "UI hierarchy could not be dumped", "<hierarchy><node", "<a>\ud800</a>"):
+            self.assertIsNone(redact.redact_tree(text))
 
 
 if __name__ == "__main__":

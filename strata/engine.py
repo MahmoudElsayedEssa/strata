@@ -10,20 +10,31 @@ and only then the exit code is decided and `run-ended` written, so the stream, `
 give one answer.
 """
 import dataclasses
-import os
-import re
 import time
 import types
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from strata import ready, recipes, rules
-from strata.errors import NotRestored, Refused
+from strata.errors import NotRestored, Refused, said
+from strata.stressors import STRESSORS
 
 BOOT_ID = "cat /proc/sys/kernel/random/boot_id"
 WAIT_DEVICE_S = 60
 POLL_S = 2.0
 LOCK_WAIT_S = 60
+
+# What the burst loop tells the parts of a run (`Session.hooks`), and what they may answer. A part has the ones it needs.
+HOOKS = (
+    "test_started",    # (test, folder)
+    "opened",          # (test id, screens.Opened): at the start, after a reopen and after a recovery
+    "burst_started",   # (test id, n) -> {"abort": reason, "signal": ...}: send no input, end the test
+    "burst_cut_seen",  # (test id) -> cuts.Cut: asked before and after each step
+    "burst_cut",       # (test id, n) -> cuts.Cut: the last step was sent
+    "measured",        # (test id, n, process ids)
+    "boundary",        # (test id, n) -> [{"kind", ...}]: the findings of the burst, a backend that changed
+    "test_ended",      # (result): may be completed; `settle` decides its state
+)
 
 NOT_RUN_STOPPED = "not run: stopped"
 NOT_RUN_TIME = "not run: time limit"
@@ -45,7 +56,7 @@ class Session:
     """What a run shares: the device and journal, the facts, the run log, and the clock it runs by.
 
     `hooks` None means no hooks (an empty namespace: a missing hook is a no-op); `stressors` None means
-    both stressor modules' tables merged; `stop()` is 0 (go on), 1 (finish the burst) or 2 (at once);
+    the whole table (`strata.stressors`); `stop()` is 0 (go on), 1 (finish the burst) or 2 (at once);
     `connected()` says whether adb still sees the device. `before_run_ended`, when set, is called once, after
     the device was put back and before `run-ended`; it answers `{"reason": str or None, "findings": [finding
     dicts with "id" and "tests"]}` or None.
@@ -66,13 +77,13 @@ class Session:
     connected: Callable[[], bool] = _always_connected
     before_run_ended: Optional[Callable[[], Optional[dict]]] = None
     catalogue: list = field(default_factory=list)  # the profile's screens, for the flow (`flow.entry_for`)
+    back: Optional[str] = None  # the command that brings the app back as it was left; the test that runs sets it
 
     def __post_init__(self):
         if self.hooks is None:
             self.hooks = types.SimpleNamespace()
         if self.stressors is None:
-            from strata import stress_app, stress_display
-            self.stressors = {**stress_display.STRESSORS, **stress_app.STRESSORS}
+            self.stressors = STRESSORS
 
 
 def outcome(results, restored, stopped, interrupted):
@@ -118,30 +129,9 @@ def late_findings(results, findings):
     return [result for result in results if id(result) in changed]
 
 
-def _home_as_tilde(text):
-    """The home folder shown as `~`, only where it is a whole path start (a copy of the rule in `runner`, which
-    imports this module: an error text may hold a path and a strata-error is evidence)."""
-    home = os.path.expanduser("~").rstrip("/\\")
-    if len(home) <= 1 or re.fullmatch(r"[A-Za-z]:", home):  # a root would match every path
-        return text
-    forms = [home]
-    if os.name == "nt":
-        forms += [home.replace("\\", "\\\\"), home.replace("\\", "/")]
-    forms = sorted(set(forms), key=len, reverse=True)
-    start = r"(?<![\w.~/\\-])"
-    if os.name == "nt":
-        start = r"(?:" + start + r"|(?<=\\\\\?\\))"
-    pattern = start + r"(?:" + "|".join(re.escape(form) for form in forms) + r")(?![\w-])(?!\.\w)"
-    return re.sub(pattern, "~", text, flags=re.IGNORECASE if os.name == "nt" else 0)
-
-
 def _end_of_run_detail(error):
-    """The strata-error detail for a failure at the end of the run; never raises, no trailing colon when the
-    message is empty, the home folder shown as `~`."""
-    try:
-        message = _home_as_tilde(str(error))
-    except Exception:
-        message = "<unprintable>"
+    """The strata-error detail for a failure at the end of the run; no trailing colon when the message is empty."""
+    message = said(error)
     return "end of run: %s: %s" % (type(error).__name__, message) if message else "end of run: " + type(error).__name__
 
 
@@ -163,14 +153,28 @@ def blank_result(test, state, reason, confirmed="not-opened"):
     }
 
 
+def settle(result):
+    """The state of a test that ran to its end, from what it shows (FR-K6). One that was ended keeps its state.
+
+    What was found decides. With nothing found, a test of taps that could not send a single one shows nothing: it did not
+    pass, and the history must not count it as a run that covers an earlier finding."""
+    if result["state"] != "passed":
+        return
+    taps = result["events"].get("taps") or {}
+    if result["findings"] or result["findingIds"]:
+        result["state"] = "found"
+    elif taps.get("leftOut") and not taps.get("sent"):
+        result.update(state="aborted", reason="No tap was sent: the UI tree could not be read, or nothing on the screen may "
+                                              "be tapped (see the notes).")
+
+
 def _items(tests):
     """The shape `rules.allowed` takes."""
-    return [{"name": t["recipe"].get("name"), "no_tap": t["recipe"].get("noTap") is True,
-             "types": recipes.types_text(t["recipe"]), "test": t} for t in tests]
+    return [dict(recipes.rule_item(t["recipe"]), test=t) for t in tests]
 
 
 def run_plan(session, tests, backend_class, acknowledged=False, skip_refused=False, max_minutes=None, run_id="run", run_test=None,
-             taps=False):
+             taps=False, backend_reason=""):
     """Run the plan; always restore the device and end the log. `Refused` comes before any device call."""
     if run_test is None:
         from strata.bursts import run_test
@@ -180,7 +184,8 @@ def run_plan(session, tests, backend_class, acknowledged=False, skip_refused=Fal
     repeated = sorted({i for i in ids if ids.count(i) > 1})
     if repeated:
         raise Refused("Two tests in the plan have the same id (%s); every test needs its own." % ", ".join(map(str, repeated)))
-    to_run, refused = rules.allowed(_items(tests), backend_class, acknowledged, skip_refused, taps=taps, profile=session.profile)
+    to_run, refused = rules.allowed(_items(tests), backend_class, acknowledged, skip_refused, taps=taps, profile=session.profile,
+                                    why=backend_reason)
     try:
         ready.refuse_if_locked(session.device)
     except Refused:
@@ -217,7 +222,7 @@ class _Run:
             for test, why in self.refused:  # their result is final: it comes before anything touches the device
                 self._not_run(test, why)
             self.boot_id = self._read_boot() or ""
-            ready.keep_screen_on(session.journal)
+            ready.hold_settings(session.journal)
             self._loop()
         except KeyboardInterrupt:  # a second stop request: the summary is still returned
             self.at_once = self.stopped = True
@@ -344,7 +349,7 @@ class _Run:
         elif signal == "backend":
             self._production_rest()
         if self.pending:
-            self._guarded(lambda: ready.keep_screen_on(session.journal), test["id"])
+            self._guarded(lambda: ready.hold_settings(session.journal), test["id"])
         return True
 
     def _override(self, test, result, reason):
@@ -517,6 +522,7 @@ class _Run:
         session = self.session
         self.closing = True
         try:
+            getattr(session.stop, "hold", lambda: None)()  # no signal interrupts what puts the device back
             final = self._restore()
             try:
                 restored = not self.restore_raised and not session.journal.pending()

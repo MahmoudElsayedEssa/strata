@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from strata import capabilities
 from strata.adb import DeviceTimeout
 from strata.device import AppFacts, DeviceFacts
 from strata.journal import Journal
-from strata.stress_display import CONFIG_COMMAND, SETTLE_S, STRESSORS, parse_config
+from strata.stress_display import CONFIG_COMMAND, OVERRIDE_COMMAND, SETTLE_S, parse_config
+from strata.stressors import STRESSORS
 from tests.fakes import FakeDevice
 
 FIXTURES = Path(__file__).parent / "fixtures" / "device"
@@ -158,7 +158,7 @@ class LargeScreenTest(DisplayTest):
         self.assertIn("wm density reset", self.device.log)
 
     def test_large_screen_restore_puts_back_an_existing_override(self):  # FR-S4
-        self.facts.density_override = 420
+        self.facts.density_override = 240  # read before the leftovers of a killed run went back: it never counts
         self.device.answers["wm density"] = "Physical density: 480\nOverride density: 420"
         self.apply("large_screen", {"density": 284})
         self.assertEqual(self.session.journal.pending()[0].restore, "wm density 420")
@@ -199,6 +199,32 @@ class DarkAndFontTest(DisplayTest):
         self.assertEqual(self.session.journal.pending()[0].restore, "cmd uimode night auto")
         self.session.journal.restore()
         self.assertEqual(self.device.log[-2], "cmd uimode night auto")
+
+    def test_a_theme_switched_by_hand_in_an_automatic_mode_is_left_alone(self):
+        """adb can set the mode and not the switch: "auto, but dark for now" came back as plain "auto" on a phone."""
+        for mode, override, alone in (("auto", "true/false", True), ("custom_schedule", "false/true", True),
+                                      ("auto", "false/false", False), ("no", "true/false", False)):
+            with self.subTest(mode=mode, override=override):
+                self.device.log.clear()
+                self.device.answers["cmd uimode night"] = "Night mode: " + mode
+                self.device.answers[OVERRIDE_COMMAND] = "mOverrideOn/Off=" + override
+                self.after("cmd uimode night yes", "night.txt")
+                result = self.apply("dark_mode", {"night": "toggle"})
+                self.assertEqual("cmd uimode night yes" in self.device.log, not alone)
+                self.assertEqual("left alone" in result["detail"], alone)
+                self.assertEqual(len(self.session.journal.pending()), 0 if alone else 1)
+                self.session.journal.restore()
+
+    def test_an_app_that_draws_itself_again_is_waited_for(self):
+        answers = [shown("portrait.txt"), "", "", shown("night.txt")]
+
+        def reads():
+            self.device.answers[CONFIG] = answers.pop(0) if len(answers) > 1 else answers[0]
+
+        self.device.answers["cmd uimode night"] = "Night mode: no"
+        answers.pop(0)
+        self.device.on(CONFIG, reads)
+        self.assertEqual(self.apply("dark_mode", {"night": "yes"})["effect"], "applied")
 
     def test_a_replayed_night_word_other_than_toggle_yes_no_is_failed_before_any_command(self):  # FR-F3
         self.device.answers["cmd uimode night"] = "Night mode: no"
@@ -242,7 +268,7 @@ class DarkAndFontTest(DisplayTest):
 
 class ValuesTest(DisplayTest):
     def test_values_come_from_the_rng_and_are_recorded(self):  # NFR-6, FR-F3
-        for name in STRESSORS:
+        for name in ("rotation", "large_screen", "dark_mode", "font_size"):
             first = STRESSORS[name]["pick"](random.Random(42), self.facts)
             self.assertEqual(first, STRESSORS[name]["pick"](random.Random(42), self.facts))
         self.assertIn(STRESSORS["rotation"]["pick"](random.Random(1), self.facts)["rotation"], (90, 180, 270))
@@ -262,14 +288,6 @@ class ValuesTest(DisplayTest):
         self.device.on("wm density", fail)
         self.assertEqual(self.apply("large_screen", {"density": 284})["effect"], "failed")
 
-    def test_names_and_flags_match_the_capabilities_table(self):  # FR-D5
-        known = {s["name"] for s in capabilities.STRESSORS}
-        self.assertEqual(set(STRESSORS), {"rotation", "large_screen", "dark_mode", "font_size"})
-        self.assertLessEqual(set(STRESSORS), known)
-        for name, stressor in STRESSORS.items():
-            self.assertEqual(stressor["display"], name in ("rotation", "large_screen"))
-            self.assertFalse(stressor["kills"])
-            self.assertIsNone(stressor["undo"])
 
 
 if __name__ == "__main__":

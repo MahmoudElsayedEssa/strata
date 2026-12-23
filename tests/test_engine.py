@@ -38,9 +38,9 @@ class Clock:
         self.now += seconds
 
 
-def make_tests(count, no_tap=()):
+def make_tests(count, no_tap=(), **aim):
     return [{"id": f"t{n}", "n": n, "screen": {"id": f"s{n}", "name": "Screen"},
-             "recipe": {"name": "mix", "noTap": n in no_tap}, "seed": 10 + n, "events": 100}
+             "recipe": {"name": "mix", "noTap": n in no_tap, **aim}, "seed": 10 + n, "events": 100}
             for n in range(1, count + 1)]
 
 
@@ -533,13 +533,13 @@ class KeepGoingTest(unittest.TestCase):
                  (dict(acknowledged=True, taps=True), {"login_activities": ["a.L"]}, ["t1", "t4"])]
         for kwargs, profile, called in cases:
             with self.subTest(kwargs=kwargs, profile=profile):
-                r = rig(self, tests=make_tests(4, no_tap=(4,)), profile=profile)
+                r = rig(self, tests=make_tests(4, no_tap=(4,), aim="elements"), profile=profile)
                 r.run(switch, **kwargs)
                 self.assertEqual([c["id"] for c in r.script.calls], called)
 
     def test_a_typing_recipe_on_production_is_refused_or_marked_with_both_flags(self):
         ready = {"blocked_screens": ["a.B"], "login_activities": ["a.L"]}
-        tests = make_tests(2)
+        tests = make_tests(2, aim="elements")
         tests[1]["recipe"] = {"name": "typer", "noTap": False, "mix": {"tap": 1, "text": 1}}
         r = rig(self, tests=tests, profile=ready)
         with self.assertRaises(Refused) as caught:
@@ -853,7 +853,7 @@ class BootIdTest(unittest.TestCase):
 
     def test_a_failing_screen_timeout_at_the_start_still_starts_and_ends_the_log(self):
         r = rig(self, tests=make_tests(3))
-        with mock.patch.object(engine.ready, "keep_screen_on", side_effect=OSError("adb gone")):
+        with mock.patch.object(engine.ready, "hold_settings", side_effect=OSError("adb gone")):
             run = r.run()
         events = r.events()
         self.assertEqual(events[0]["type"], "run-started")
@@ -999,7 +999,7 @@ class OutcomeTest(unittest.TestCase):
         self.assertFalse(run["restored"])
         self.assertEqual(run["exitCode"], 4)
         self.assertEqual(run["status"], "completed")
-        self.assertEqual(run["problems"][0]["key"], ready.TIMEOUT_KEY)
+        self.assertEqual(run["problems"][0]["key"], "settings system screen_off_timeout")
         self.assertEqual(run["problems"][0]["expected"], "60000")
         self.assertNotEqual(r.journal.pending(), [])
         self.assertEqual(r.events()[-1]["exitCode"], 4)

@@ -6,8 +6,7 @@ from strata.adb import DeviceTimeout
 from strata.boundary import Boundary
 from strata.captures import CapturePolicy
 from strata.guard import Guard
-from strata.journal import Journal
-from tests.fakes import FakeDevice
+from tests.fakes import CAT_DUMP, DUMP, FakeDevice
 
 SCREENS = Path(__file__).parent / "fixtures" / "device" / "written" / "screens"
 GUARD = Path(__file__).parent / "fixtures" / "device" / "written" / "guard"
@@ -17,9 +16,6 @@ GUARD_COMMAND = ("cmd statusbar collapse; echo ---strata---; settings get global
                  "settings get global airplane_mode_on; settings get global bluetooth_on; "
                  "settings get system accelerometer_rotation; settings get system screen_brightness; "
                  "settings get global zen_mode")
-DUMP_FILE = "/data/local/tmp/strata-ui.xml"
-DUMP_APPLY = f"uiautomator dump {DUMP_FILE}"
-DUMP_CAT = f"cat {DUMP_FILE}"
 BACK = "input keyevent KEYCODE_BACK"
 MAIN = "com.etisalat.view.MainActivity"
 LAUNCHER = ("  topResumedActivity=ActivityRecord{1a2b3c4 u0 com.miui.home/com.miui.home.launcher.Launcher t1}\n"
@@ -55,10 +51,8 @@ class BoundaryTest(unittest.TestCase):
             FRONT: read(SCREENS, "activities-main.txt"),
             LOCK: read(SCREENS, "window-unlocked.txt"),
             GUARD_COMMAND: read(GUARD, "guard-before.txt"),
-            DUMP_CAT: read(SCREENS, "ui-dump-card-list.xml"),
+            CAT_DUMP: read(SCREENS, "ui-dump-card-list.xml"),
         })
-        self.device.on(DUMP_APPLY, lambda: self.device.answers.update({f"ls {DUMP_FILE} 2>/dev/null": DUMP_FILE}))
-        self.journal = Journal(self.device, "phone-1", Path(tmp.name))
         self.guard = Guard(self.device, sleep=lambda seconds: None)
         self.guard.baseline()
         self.profile = {"login_activities": ["com.etisalat.view.login.LoginActivity"],
@@ -67,7 +61,7 @@ class BoundaryTest(unittest.TestCase):
         self.device.log.clear()
 
     def boundary(self, entry=None, stay=True, policy=None, marker_every=5):
-        return Boundary(self.device, self.journal, self.profile, "com.etisalat", policy or self.policy,
+        return Boundary(self.device, self.profile, "com.etisalat", policy or self.policy,
                         entry or main_entry(), stay, self.guard, marker_every)
 
     def front(self, name):
@@ -112,9 +106,9 @@ class BoundaryTest(unittest.TestCase):
         boundary = self.boundary(card_entry())
         results = [boundary.check(n) for n in range(1, 11)]
         self.assertEqual([r["markerChecked"] for r in results], [n in (5, 10) for n in range(1, 11)])
-        self.assertEqual(self.device.log.count(DUMP_APPLY), 2)
+        self.assertEqual(self.device.log.count(DUMP), 2)
         self.assertFalse(any(r["reopen"] for r in results))
-        self.device.answers[DUMP_CAT] = read(SCREENS, "ui-dump-home.xml")
+        self.device.answers[CAT_DUMP] = read(SCREENS, "ui-dump-home.xml")
         self.assertFalse(any(boundary.check(n)["reopen"] for n in range(11, 15)))
         self.assertTrue(boundary.check(15)["reopen"])  # the marker is gone
 
@@ -122,7 +116,7 @@ class BoundaryTest(unittest.TestCase):
         # review item a: DeviceTimeout from check_marker
         def hang():
             raise DeviceTimeout("cat")
-        self.device.on(DUMP_CAT, hang)
+        self.device.on(CAT_DUMP, hang)
         result = self.boundary(card_entry(), marker_every=1).check(1)
         self.assertFalse(result["reopen"])
         self.assertTrue(any("marker" in note for note in result["notes"]))
@@ -132,7 +126,7 @@ class BoundaryTest(unittest.TestCase):
         for entry, policy in ((card_entry(noCapture=True), self.policy), (card_entry(), CapturePolicy([MAIN], False))):
             self.device.log.clear()
             result = self.boundary(entry, policy=policy, marker_every=1).check(1)
-            self.assertNotIn(DUMP_APPLY, self.device.log)
+            self.assertNotIn(DUMP, self.device.log)
             self.assertFalse(result["reopen"])
             self.assertFalse(result["markerChecked"])
 

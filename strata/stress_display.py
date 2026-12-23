@@ -6,9 +6,14 @@ import math
 import re
 from typing import Optional
 
+from strata.adb import DeviceError
+
 SETTLE_S = 1.0
+LATE_S, LATE_TRIES = 0.5, 10  # an app that draws itself again has no window for a moment (seen on a Xiaomi)
 CONFIG_COMMAND = ("dumpsys window windows | grep -A80 'Window{{.* {package}/' "
                   "| grep -m6 -E 'mFrame=|Configuration|mAttrs'")
+# Android 10 and later: a person switched the theme of an automatic mode by hand, until its next change
+OVERRIDE_COMMAND = "dumpsys uimode | grep -m1 -o 'mOverrideOn/Off=[a-z/]*'"
 UNREADABLE = "could not read the app's configuration"
 DEFAULT_SHORT_SIDE_PX = 1080  # only when the device facts have no size
 FONT_SCALES = (1.3, 1.5, 2.0)
@@ -49,18 +54,15 @@ def _result(name, label, values, effect, detail="", reopen=False):
             "reopen": reopen, "killed": False}
 
 
-def _put_setting(session, namespace: str, name: str, value):
-    """Change one setting through the journal; an unset one is deleted again, never put back as "null"."""
-    original = session.device.shell(f"settings get {namespace} {name}")
-    restore = (f"settings delete {namespace} {name}" if original.strip() == "null"
-               else f"settings put {namespace} {name} {{original}}")
-    return session.journal.change(f"settings {namespace} {name}", read=f"settings get {namespace} {name}",
-                                  apply=f"settings put {namespace} {name} {value}", restore=restore)
-
-
 def _settle(session) -> dict:
     session.sleep(SETTLE_S)
-    return _read_config(session)
+    config = _read_config(session)
+    for _ in range(LATE_TRIES):
+        if config != NO_CONFIG:
+            break
+        session.sleep(LATE_S)
+        config = _read_config(session)
+    return config
 
 
 def _guarded(name, label, values, run):
@@ -115,8 +117,8 @@ def _rotation_apply(session, values):
         before = _read_config(session)["rotation"]
         if before is None:  # the app's start is unknown: a later reading would prove nothing
             return _result("rotation", label, {"rotation": degrees}, "failed", UNREADABLE)
-        _put_setting(session, "system", "accelerometer_rotation", 0)
-        _put_setting(session, "system", "user_rotation", degrees // 90)
+        session.journal.change_setting("system", "accelerometer_rotation", 0)
+        session.journal.change_setting("system", "user_rotation", degrees // 90)
         after = _settle(session)["rotation"]
         if after is None:
             return _result("rotation", label, {"rotation": degrees}, "failed", UNREADABLE)
@@ -137,6 +139,14 @@ def _large_pick(rng, facts):
     return {"density": min(max(density, DENSITY_RANGE[0]), DENSITY_RANGE[1])}
 
 
+def _density_back(answer):
+    """The command that undoes a change of the density, from what `wm density` said before it."""
+    if "Physical density" not in answer:
+        raise DeviceError("wm density answered %r, which is no density" % answer[:200])
+    override = _find(r"Override density:\s*(\d+)", answer)
+    return f"wm density {override}" if override else "wm density reset"
+
+
 def _large_apply(session, values):
     density = _whole(values.get("density"))
     if density is None or not DENSITY_RANGE[0] <= density <= DENSITY_RANGE[1]:
@@ -146,9 +156,7 @@ def _large_apply(session, values):
     kept = {"density": density}
 
     def run():
-        override = session.facts.density_override
-        restore = "wm density reset" if override is None else f"wm density {override}"
-        session.journal.change("wm density", read="wm density", apply=f"wm density {density}", restore=restore)
+        session.journal.change("wm density", read="wm density", apply=f"wm density {density}", restore=_density_back)
         width = _settle(session)["widthDp"]
         if width is None:
             return _result("large_screen", label, kept, "failed", UNREADABLE)
@@ -172,6 +180,9 @@ def _dark_apply(session, values):
         word = _find(r"Night mode:\s*(\w+)", read)
         if word is None:
             return _result("dark_mode", label, dict(values), "failed", "could not read the night mode")
+        if word not in ("yes", "no") and "true" in session.device.shell(OVERRIDE_COMMAND):
+            return _result("dark_mode", label, dict(values), "no-effect",
+                           f"left alone: the theme was switched by hand while it is on {word}, and adb cannot bring that back")
         target = ("no" if word == "yes" else "yes") if wanted == "toggle" else wanted
         kept = {"night": target}
         session.journal.change("uimode night", read="cmd uimode night", apply=f"cmd uimode night {target}",
@@ -198,7 +209,7 @@ def _font_apply(session, values):
     kept = {"fontScale": scale}
 
     def run():
-        _put_setting(session, "system", "font_scale", scale)
+        session.journal.change_setting("system", "font_scale", scale)
         seen: Optional[float] = _settle(session)["fontScale"]
         if seen is None:
             return _result("font_size", label, kept, "failed", UNREADABLE)
@@ -207,13 +218,7 @@ def _font_apply(session, values):
     return _guarded("font_size", label, kept, run)
 
 
-def _stressor(pick, apply, display=False):
-    return {"pick": pick, "apply": apply, "undo": None, "display": display, "kills": False}
-
-
-STRESSORS = {
-    "rotation": _stressor(_rotation_pick, _rotation_apply, display=True),
-    "large_screen": _stressor(_large_pick, _large_apply, display=True),
-    "dark_mode": _stressor(_dark_pick, _dark_apply),
-    "font_size": _stressor(_font_pick, _font_apply),
-}
+rotation = {"pick": _rotation_pick, "apply": _rotation_apply}
+large_screen = {"pick": _large_pick, "apply": _large_apply}
+dark_mode = {"pick": _dark_pick, "apply": _dark_apply}
+font_size = {"pick": _font_pick, "apply": _font_apply}

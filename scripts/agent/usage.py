@@ -27,8 +27,8 @@ sys.stdout.reconfigure(encoding="utf-8")
 # ponytail: one flat price per model; add tiers (long prompts, batch) if they start to matter.
 PRICES = {
     "fable-5-2": (8, 40, 0.20), "fable-5": (10, 50, 1.0),
-    "opus-5-5": (4, 20, 0.20), "opus-5": (5, 25, 0.5), "opus-4": (5, 25, 0.5),
-    "sonnet-5-5": (2, 10, 0.10), "sonnet-5": (2, 10, 0.2), "sonnet-4": (3, 15, 0.3),
+    "opus-5-6": (4, 20, 0.20), "opus-5-5": (4, 20, 0.20), "opus-5": (5, 25, 0.5), "opus-4": (5, 25, 0.5),
+    "sonnet-5-6": (2, 10, 0.10), "sonnet-5-5": (2, 10, 0.10), "sonnet-5": (2, 10, 0.2), "sonnet-4": (3, 15, 0.3),
     "haiku-5-5": (0.10, 0.50, 0.01), "haiku-4": (1, 5, 0.1),
 }
 STEP = re.compile(r"[\w./-]+--s\d+\w*")
@@ -135,6 +135,7 @@ def check():
              "cache_creation_input_tokens": 2e6, "cache_creation": {"ephemeral_1h_input_tokens": 1e6}}
     assert abs(cost("claude-opus-5-5", usage) - (4 * (1 + 1.25 + 2) + 20 + 0.20)) < 1e-9
     assert cost("claude-sonnet-5-5", {"input_tokens": 1e6}) == 2 and cost("claude-sonnet-5", {"output_tokens": 1e6}) == 10
+    assert cost("claude-opus-5-6", {"cache_read_input_tokens": 1e6}) == 0.20 and cost("claude-sonnet-5-6", {"cache_read_input_tokens": 1e6}) == 0.10
     assert cost("some-other-model", usage) is None
     print("usage.py self-check passed")
 

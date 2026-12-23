@@ -1,9 +1,11 @@
 {
   "name": "chaos",
-  "description": "Everything at once, fast.",
+  "description": "Everything at once: taps at the controls while the app is killed, rotated and taken offline.",
   "noTap": false,
-  "events": 1500,
-  "burst": 100,
+  "aim": "elements",
+  "tapsPerStep": 1,
+  "events": 300,
+  "burst": 30,
   "throttleMs": 100,
   "mix": {
     "tap": 70,

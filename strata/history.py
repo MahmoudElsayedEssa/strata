@@ -5,6 +5,7 @@ least as many events as it took to hit the finding the first time. Random testin
 state here ever says the problem is gone: a finding is `new`, `seen`, `quiet` (not seen in covering runs) or
 `uncovered` (no covering run since it was last seen). Nothing here talks to a device.
 """
+import bisect
 import json
 import math
 import os
@@ -13,14 +14,15 @@ import threading
 import time
 from pathlib import Path
 
+from strata import SCHEMA
 from strata import lock as pidlock
 from strata import runfolder
 from strata.errors import Refused
 
 INDEX = "index.json"
-SCHEMA = "strata/1"
 COVERING_STATES = ("passed", "found")
 UNKNOWN_DEVICE = "unknown model"
+QUIET_SHOWN = 5  # covering runs named for a quiet finding; all of them are counted
 LOCK = "index.lock"
 LOCK_WAIT = 5.0  # seconds a run waits for another run to finish writing the index
 LOCK_STEP = 0.05
@@ -89,6 +91,14 @@ def events_to_hit(results, finding):
     return total + bursts[burst]
 
 
+def _spent(test):
+    """The events of its plan a test went through: what it sent and the taps it could not aim. `events_to_hit` counts the
+    same places, so a run that repeats the first one covers it."""
+    events = test.get("events") or {}
+    sent, left_out = events.get("sent"), (events.get("taps") or {}).get("leftOut", 0)
+    return sent + left_out if _whole(sent) and _whole(left_out) else None
+
+
 def _screen_id(test):
     screen = test.get("screen")
     return screen.get("id") if isinstance(screen, dict) else screen
@@ -108,12 +118,10 @@ def covers(test, screen_id, digest, needed):
     """
     if test.get("state") not in COVERING_STATES:
         return False
-    return _covering(_screen_id(test), (test.get("recipe") or {}).get("digest"), (test.get("events") or {}).get("sent"),
+    return _covering(_screen_id(test), (test.get("recipe") or {}).get("digest"), _spent(test),
                      screen_id, digest, needed)
 
 
-def _covers_entry(entry, screen_id, digest, needed):
-    return _covering(entry.get("screen"), entry.get("digest"), entry.get("sent"), screen_id, digest, needed)
 
 
 def _empty():
@@ -178,7 +186,7 @@ def _covered(tests):
     for test in tests:
         recipe = test.get("recipe") or {}
         screen, digest = _screen_id(test), recipe.get("digest")
-        sent = (test.get("events") or {}).get("sent")
+        sent = _spent(test)
         if test.get("state") not in COVERING_STATES or screen is None or digest is None or not _whole(sent):
             continue
         key = (screen, digest)
@@ -469,11 +477,17 @@ def _day(run):
 def finding_states(index):
     """One row per finding in the registry, newest sighting first, with its state (FR-R5, FR-U5).
 
-    `new`/`seen` when the newest run saw it; else `quiet` when runs after the last sighting covered it (their count
-    and each one's build and device), else `uncovered` since the date of the last sighting.
+    `new`/`seen` when the newest run saw it; else `quiet` when runs after the last sighting covered it (`quietRuns` of
+    them; `quiet` names the newest `QUIET_SHOWN` with their build and device), else `uncovered` since the date of the
+    last sighting.
     """
     runs = sorted(index.get("runs") or [], key=lambda r: _run_key(r.get("runId")))
-    newest = runs[-1].get("runId") if runs else None
+    order = [_run_key(r.get("runId")) for r in runs]
+    covering = {}  # (screen, digest) -> [(place in `runs`, events sent)], in run order
+    for place, run in enumerate(runs):
+        for entry in run.get("covered") or []:
+            if _whole(entry.get("sent")):
+                covering.setdefault((entry.get("screen"), entry.get("digest")), []).append((place, entry["sent"]))
     rows = []
     for key, entry in (index.get("findings") or {}).items():
         seen = sorted(entry.get("runs") or [], key=_run_key)
@@ -482,17 +496,17 @@ def finding_states(index):
                "screen": entry.get("screen"), "firstRun": seen[0] if seen else entry.get("firstRun"),
                "lastRun": last,
                "seenCount": len(seen), "state": None, "quietRuns": 0, "quiet": [], "since": None}
-        if last == newest:
+        if runs and last == runs[-1].get("runId"):
             row["state"] = "new" if len(seen) == 1 else "seen"
         else:
-            after = [r for r in runs if _run_key(r.get("runId")) > _run_key(last) and any(
-                _covers_entry(c, entry.get("screen"), entry.get("digest"), entry.get("eventsToHit"))
-                for c in r.get("covered") or [])]
-            if after:
-                row["state"] = "quiet"
-                row["quiet"] = [{"runId": r.get("runId"), "build": r.get("app"), "device": r.get("device")}
-                                for r in reversed(after)]
-                row["quietRuns"] = len(after)
+            after, needed = bisect.bisect_right(order, _run_key(last)), entry.get("eventsToHit")
+            known = _whole(needed) and entry.get("screen") is not None and entry.get("digest") is not None
+            sent = covering.get((entry.get("screen"), entry.get("digest")), []) if known else []
+            places = sorted({place for place, events in sent[bisect.bisect_left(sent, (after, -1)):] if events >= needed})
+            if places:
+                row["state"], row["quietRuns"] = "quiet", len(places)
+                row["quiet"] = [{"runId": runs[i].get("runId"), "build": runs[i].get("app"), "device": runs[i].get("device")}
+                                for i in reversed(places[-QUIET_SHOWN:])]
             else:
                 row["state"] = "uncovered"
                 row["since"] = _day(next((r for r in runs if r.get("runId") == last), {"runId": last}))

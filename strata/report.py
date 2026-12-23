@@ -7,15 +7,15 @@ The page is built from `results.json` alone, holds its own CSS, loads nothing, a
 import html
 import ipaddress
 import json
-import os
 import re
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from strata import redact, rules
+from strata import redact, rules, runfolder
+from strata.detectors import KINDS
 from strata.errors import Refused
+from strata.files import write_private
 from strata.measure import COMPARE_NOTE
 
 ACCOUNT_NOTE = "This report holds captures; each one shows a logged-in account."
@@ -29,20 +29,16 @@ SHAREABLE_NOTE = ("This shareable copy leaves out captures, UI dumps, raw log li
                   "It keeps redacted stacks, signatures, statistics and replay commands. "
                   "Redaction is best effort: stacks, signatures and notes may still hold personal data; "
                   "read it before you send it.")
-TAPS_SENT = ("random taps were sent to a production backend at the owner's risk; blocked screens lower the risk, "
+TAPS_SENT = ("taps were sent to a production backend at the owner's risk; blocked screens lower the risk, "
              "they do not remove it.")
 BATTERY_NOTE = "battery temperature not available"
 STACK_LINES = 200
 NOISE_NOTE = "A test flagged with noise had a heap dump or a hot device: its frame and CPU figures are skewed."
 NOT_AVAILABLE = "n/a"
-REPORT_NAME = "report.html"
-SHAREABLE_NAME = "report-shareable.html"
-RESULTS_NAME = "results.json"
 
 STATUS_MARKS = {"completed": "✓", "stopped": "■", "interrupted": "⚠", "refused": "✕", "running": "…"}
 STATE_MARKS = {"passed": "✓", "found": "!", "aborted": "■", "error": "✕", "notrun": "–"}
 STATE_ORDER = ("passed", "found", "aborted", "error", "notrun")
-KIND_ORDER = ("crash", "native-crash", "anr", "process-death", "leak", "strictmode", "http-error", "http-loop", "input-escaped")
 HISTORY_ORDER = ("new", "seen")
 
 COLUMNS = ("Test", "Screen", "Recipe", "Seed", "Events", "Stressors", "No effect", "Recoveries", "Reopens", "Findings",
@@ -101,9 +97,9 @@ def render(results, shareable=False):
 def write(folder, results=None, shareable=False):
     folder = Path(folder)
     if results is None:
-        results = _read_results(folder / RESULTS_NAME)
-    path = folder / (SHAREABLE_NAME if shareable else REPORT_NAME)
-    _write_private(path, render(results, shareable))
+        results = _read_results(folder / runfolder.RESULTS)
+    path = folder / (runfolder.REPORT_SHAREABLE if shareable else runfolder.REPORT)
+    write_private(path, render(results, shareable))
     return path
 
 
@@ -116,21 +112,6 @@ def _read_results(path):
     if not isinstance(data, dict):
         raise Refused("Cannot read %s: it is not a results file" % path)
     return data
-
-
-def _write_private(path, text):
-    descriptor, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
-        os.chmod(temp, 0o600)
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
-        raise
 
 
 # Bidirectional controls and direction marks would reorder the words around them: show them as text (Arabic letters are
@@ -148,6 +129,8 @@ _BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 # host; a known host joined to such text is left out all the same. A prefix before a known host is at most 8 labels (bounded
 # on purpose: a longer dotted string would take quadratic time), so labels beyond the 8th stay
 # (a.b.c.d.e.f.g.h.i.j.k.mab.etisalat.com.eg gives a.b.c.[host]). A hyphen after a known host does not hide it.
+_HOME = re.compile(r"(?:/Users|/home|[A-Za-z]:(?:\\{1,2}|/)Users)(?:\\{1,2}|/)"  # it names a person, on Windows also with a space
+                   r"(?:[^/\\\"'<>:\n]{1,64}(?=[/\\])|[^/\\\s\"'<>:]+)")
 _SERIAL_FORMS = re.compile(r"emulator-[0-9]+")
 _IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]+)?(?![0-9])")
 _IPV6 = re.compile(r"\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?|(?<![\w:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
@@ -219,7 +202,7 @@ def _name_part(match):
 def _scrub_text(text, serial_pattern, known, guess):
     if serial_pattern:
         text = serial_pattern.sub(SERIAL_LEFT_OUT, text)
-    text = _SERIAL_FORMS.sub(SERIAL_LEFT_OUT, text)
+    text = _HOME.sub("~", _SERIAL_FORMS.sub(SERIAL_LEFT_OUT, text))
     text = _BACKEND_CHANGED.sub(lambda match: match.group(1) + HOST_LEFT_OUT, text)
     if guess:
         text = _IPV4.sub(HOST_MARK, _IPV6.sub(_ipv6_part, text))
@@ -379,14 +362,13 @@ def _backend(backend, shareable=False):
 
 def _battery_words(results):
     """FR-M6: battery temperature at the start and the end of the tests, n/a with its note when the device did not say."""
-    contexts = [_dict(_dict(test.get("metrics")).get("context")) for test in _dicts(results.get("tests"))]
-    starts = [c.get("batteryTempStartC") for c in contexts if c.get("batteryTempStartC") is not None]
-    ends = [c.get("batteryTempEndC") for c in contexts if c.get("batteryTempEndC") is not None]
+    metrics = [_dict(test.get("metrics")) for test in _dicts(results.get("tests"))]
+    starts, ends = ([value for value in (_dict(m.get("batteryC")).get(at) for m in metrics) if value is not None] for at in ("start", "end"))
     start = starts[0] if starts else _dict(_dict(results.get("device")).get("battery")).get("tempC")
     end = ends[-1] if ends else None
     words = "start %s, end %s" % tuple("%s °C" % value if value is not None else NOT_AVAILABLE for value in (start, end))
     if start is None or end is None:
-        notes = [_text(note) for c in contexts for note in _dict(c.get("notes")).values() if note]
+        notes = [_text(note) for note in (_dict(m.get("notes")).get("batteryC") for m in metrics) if note]
         words += " (%s)" % (notes[0] if notes else BATTERY_NOTE)
     return words
 
@@ -435,7 +417,7 @@ def _kind_counts(findings):
 
 
 def _kinds_in_order(kinds):
-    return [kind for kind in KIND_ORDER if kind in kinds] + sorted(kind for kind in kinds if kind not in KIND_ORDER)
+    return [kind for kind in KINDS if kind in kinds] + sorted(kind for kind in kinds if kind not in KINDS)
 
 
 def _holds_capture(results):
@@ -494,7 +476,7 @@ def _finding(found, shareable):
             parts.append("<p class=\"muted small\">%s more stack lines left out.</p>" % (len(stack) - STACK_LINES))
     if not shareable:
         parts.extend(_evidence(found))
-    parts.extend(_replay(_dict(found.get("replay"))))
+    parts.extend(_replay(_dict(found.get("replay")), shareable))
     parts.append("</section>")
     return "\n".join(parts)
 
@@ -584,12 +566,15 @@ def _evidence_link(test, file):
     return "tests/%s/%s" % (quote(folder), "/".join(quote(part) for part in parts))
 
 
-def _replay(replay):
+def _replay(replay, shareable):
     if not replay:
         return []
     parts = []
     if replay.get("command"):
-        parts.append("<p>Replay: <code>%s</code></p>" % _e(replay["command"]))
+        command = _text(replay["command"])
+        if shareable:  # where the runs are kept says who ran them and for whom
+            command = command.split(" --runs ")[0]
+        parts.append("<p>Replay: <code>%s</code></p>" % _e(command))
     facts = []
     if replay.get("class"):
         facts.append("class %s" % replay["class"])
@@ -725,9 +710,6 @@ def _test_details(tests, shareable):
         cancelled = _dict(_dict(test.get("metrics")).get("http")).get("cancelled")
         if cancelled:
             words.append("%s cancelled HTTP calls (not errors)" % _text(cancelled))
-        killed = _dict(_dict(test.get("metrics")).get("http")).get("killedByStress")
-        if killed:
-            words.append("%s HTTP calls ended when Strata stopped the app (not errors)" % _text(killed))
         if words or capture_html:
             items.append("<li><strong>%s</strong>: %s%s</li>" % (_e(test.get("id")), _e("; ".join(words)),
                                                                 capture_html))

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from strata import profile as profile_module, redact
 from strata.errors import Refused
-from strata.profile import load_catalogue, load_profile, search
+from strata.profile import available_profiles, load_catalogue, load_profile, search
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = ROOT / "tests" / "fixtures" / "profiles" / "sample"
@@ -241,6 +241,28 @@ class CatalogueTest(ProfileCase):
         self.assertEqual(home["gatedBy"], [])
         self.assertEqual(home["blocked"], {"ids": [], "texts": []})
         self.assertFalse(home["noCapture"])
+
+    def test_names_that_reach_the_devices_shell_are_checked(self):
+        bad = ("Foo;reboot", "Foo Bar", "$(id)", "a'b", ".Foo|x", "")
+        for name in bad:
+            with self.subTest(name=name):
+                self.assertIn("open.activity", self.refused_catalogue([{"id": "a", "open": {"kind": "activity", "activity": name}, "expectedActivity": ".A"}]))
+                self.assertIn("open.entry_activity", self.refused(self.folder(open={"entry_activity": name})))
+                self.assertIn("launcher_activity", self.refused(self.folder(launcher_activity="com.example.shop/" + name)))
+        self.assertIn("packages", self.refused(self.folder(packages=["com.x; reboot"])))
+        screens = self.load([{"id": "a", "open": {"kind": "activity", "activity": ".Main$Inner"}, "expectedActivity": ".A"}])
+        self.assertEqual(screens[0]["open"]["activity"], ".Main$Inner")
+
+    def test_a_deeplink_needs_an_address_and_the_activity_it_is_sent_to(self):
+        link = [{"id": "a", "open": {"kind": "deeplink"}, "expectedActivity": ".A"}]
+        for opening, key in (({"deeplink_template": "https://x/{id}"}, "open.entry_activity"), ({"entry_activity": ".S"}, "open.url")):
+            with self.subTest(key), self.assertRaises(Refused) as caught:
+                load_catalogue(load_profile(str(self.folder(screens=link, open=opening))))
+            self.assertIn(key, str(caught.exception))
+
+    def test_the_shipped_profile_and_catalogue_load(self):
+        for name in available_profiles():
+            self.assertTrue(load_catalogue(load_profile(name)))
 
     def test_catalogue_entries_are_checked(self):
         base = sample_screens()

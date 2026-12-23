@@ -9,7 +9,11 @@ Existing code is not the standard. Write new code the modern way and leave what 
 - **Small units.** Put new behaviour in a focused file; when you change a large function, extract the part you change.
 - **Fail closed** where the product says so: unknown context means disabled, not a default.
 
-<Add the stack's own rules here with `path:line` examples from this repo: one good example and one weak one per rule. Real examples teach agents far better than abstract rules.>
+In this repo:
+- **One way in to the device.** Every device call goes through `strata/adb.py`, with a time limit (`Adb.shell`), never a `subprocess` of your own.
+- **One way to write a file.** `files.write_private` in `strata/files.py` writes whole or not at all, readable by the owner only. Do not write a second one.
+- **One parser for a log line.** Take a `Line` from `strata/logline.py`; do not match the raw text again.
+- **Look a name up once.** Weak example: `control.wait` in `strata/control.py` looks up `latest` on every poll, so it can switch to another run.
 
 ## Before you finish
 

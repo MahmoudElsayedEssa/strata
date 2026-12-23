@@ -2,8 +2,10 @@
   "name": "offline",
   "description": "Taps while the network drops and comes back.",
   "noTap": false,
-  "events": 800,
-  "burst": 80,
+  "aim": "elements",
+  "tapsPerStep": 1,
+  "events": 240,
+  "burst": 30,
   "throttleMs": 300,
   "mix": {
     "tap": 60,

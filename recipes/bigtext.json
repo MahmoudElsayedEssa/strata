@@ -2,8 +2,10 @@
   "name": "bigtext",
   "description": "Font scale 1.5 and slow scrolls, a capture every burst.",
   "noTap": false,
-  "events": 300,
-  "burst": 50,
+  "aim": "elements",
+  "tapsPerStep": 1,
+  "events": 200,
+  "burst": 40,
   "throttleMs": 400,
   "mix": {
     "tap": 30,

@@ -5,9 +5,12 @@ import zlib
 from pathlib import Path
 
 from strata import redact
+from strata.adb import DeviceLost
 from strata.captures import CapturePolicy
+from strata import elements
 from strata import evidence as evidence_module
-from strata.evidence import DATE_COMMAND, Evidence, parse_screencap, png_bytes
+from strata.logline import CLOCK_COMMAND, parse
+from strata.evidence import Evidence, parse_screencap, png_bytes
 from strata.logstream import Keeper
 from strata.screens import FRONT_COMMAND
 from tests.fakes import FakeDevice
@@ -36,16 +39,29 @@ def profile():
             "redact_patterns": []}
 
 
+def see(evidence, text):
+    """One line of the log, as the observer hands it on."""
+    line = parse(text)
+    evidence.keeper.learn(line)
+    evidence.see(line, evidence.keeper.owns(line))
+
+
+def window(evidence, time):
+    """`(texts, how many left out)` of the log around `time`, from what was seen so far."""
+    return evidence.window(time).read(evidence.keeper.text)
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name) / "tests" / "t1"
 
-    def make(self, policy=None, device=None, keeper=None, ui_dump=None):
-        self.device = device or FakeDevice(binary={"screencap": raw()})
+    def make(self, policy=None, device=None, keeper=None, ui_dump=None, patterns=()):
+        self.device = device or FakeDevice(binary={"screencap": raw()}, answers={
+            FRONT_COMMAND: front("com.etisalat.mvvm.presentation.screens.home.MainActivity")})
         self.policy = policy or CapturePolicy([], False)
-        return Evidence(self.device, self.policy, self.folder, keeper=keeper, ui_dump=ui_dump)
+        return Evidence(self.device, PACKAGE, self.policy, self.folder, keeper=keeper, ui_dump=ui_dump, patterns=patterns)
 
     def keeper(self):
         keeper = Keeper(PACKAGE, profile())
@@ -73,6 +89,38 @@ class ScreenshotTest(Case):
             parse_screencap(b"\x01\x02")
         with self.assertRaises(ValueError):
             parse_screencap(raw(5, 2)[:-3])
+
+    def test_another_app_is_never_shown(self):  # FR-S12: a chat or a mail in front at that moment is nobody's evidence
+        other = "  topResumedActivity=ActivityRecord{1a2 u0 com.chat/com.chat.TalkActivity t9}"
+        evidence = self.make(ui_dump=lambda: self.fail("the tree of another app was read"))
+        evidence.boundary("com.chat.TalkActivity", "home", "12-16 10:00:01.000", package="com.chat")
+        self.assertEqual(self.device.log, [])  # known before: no picture is taken at all
+        self.device.answers[FRONT_COMMAND] = other
+        evidence.boundary(HOME, "home", "12-16 10:00:02.000", package=PACKAGE)  # it came up while the picture was taken
+        self.assertEqual([(shot.state, shot.reason, shot.pixels) for shot in evidence.held], [("withheld", "another app was in front", None)] * 2)
+        self.assertEqual(evidence.capture_for("F-0001", "finding", "12-16 10:00:03.000")["state"], "withheld")
+        self.assertEqual(evidence.ui_dump_after_finding("F-0001", HOME, "home"), {"state": "withheld", "reason": "another app was in front", "file": None})
+
+        def dump():
+            self.device.answers[FRONT_COMMAND] = other
+            return "<hierarchy><node text='private' /></hierarchy>"
+        self.device.answers[FRONT_COMMAND] = front("com.etisalat.view.MainActivity")
+        evidence = self.make(device=self.device, ui_dump=dump)  # it comes up during the dump
+        self.assertEqual(evidence.ui_dump_after_finding("F-0002", HOME, "home")["reason"], "another app was in front")
+        self.assertEqual(self.files(), [])
+
+    def test_a_front_that_cannot_be_read_shows_nothing(self):
+        def lost():
+            raise DeviceLost("offline")
+        for policy in (None, CapturePolicy(["SubscribeUsingNewCardActivity"], False)):  # with a no-capture list and without one
+            for answer in ("", lost):
+                evidence = self.make(policy=policy, ui_dump=lambda: self.fail("a tree of nobody knows what was read"))
+                self.device.answers[FRONT_COMMAND] = ""
+                if answer is lost:
+                    self.device.on(FRONT_COMMAND, lost)
+                self.assertEqual(evidence.boundary(HOME, "home", "12-16 10:00:01.000").state, "withheld")
+                self.assertEqual(evidence.ui_dump_after_finding("F-0001", HOME, "home")["state"], "withheld")
+        self.assertEqual(self.files(), [])
 
     def test_only_the_last_two_screenshots_are_held(self):
         evidence = self.make()
@@ -116,7 +164,7 @@ class ScreenshotTest(Case):
         self.device.binary["screencap"] = raw(pixel=(1, 1, 1))
         evidence.boundary(HOME, "home", "12-16 10:00:01.000")
         for time in ("10:00:03.000", "10:00:05.000", "10:00:06.000"):  # a crash at :05 is among them
-            evidence.add_log(log(time, "line " + time))
+            see(evidence, log(time, "line " + time))
         self.device.binary["screencap"] = raw(pixel=(2, 2, 2))
         evidence.boundary(HOME, "home", "12-16 10:00:06.000")  # the last line's time
         capture = evidence.capture_for("F-0001", "finding", "12-16 10:00:05.000")
@@ -127,27 +175,27 @@ class ScreenshotTest(Case):
 
     def test_boundary_without_a_time_is_stamped_with_the_device_clock_read_after_the_picture(self):
         evidence = self.make(keeper=self.keeper())
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:06.512345678"
-        evidence.add_log(log("10:00:03.000", "line"))
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:06.512345678"
+        see(evidence, log("10:00:03.000", "line"))
         shot = evidence.boundary(HOME, "home")
         self.assertEqual(shot.time, "12-16 10:00:06.512")
-        self.assertEqual(self.device.log, ["exec-out screencap", DATE_COMMAND, FRONT_COMMAND])
+        self.assertEqual(self.device.log, ["exec-out screencap", CLOCK_COMMAND, FRONT_COMMAND])
         # a clock with whole seconds only is stamped at the end of that second (the picture was taken within it)
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:07"
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:07"
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:07.999")
 
     def test_a_log_line_that_arrives_after_the_boundary_is_not_before_a_picture_taken_after_it(self):
         # a crash at :05 was still in flight when the log was drained (last line :03); the picture is taken at :06
         evidence = self.make(keeper=self.keeper())
         self.device.binary["screencap"] = raw(pixel=(1, 1, 1))
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:02.000"
-        evidence.add_log(log("10:00:01.000", "line"))
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:02.000"
+        see(evidence, log("10:00:01.000", "line"))
         evidence.boundary(HOME, "home")
-        evidence.add_log(log("10:00:03.000", "line"))
+        see(evidence, log("10:00:03.000", "line"))
         self.device.binary["screencap"] = raw(pixel=(2, 2, 2))
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:06.000"
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:06.000"
         evidence.boundary(HOME, "home")
-        evidence.add_log(log("10:00:05.000", "FATAL EXCEPTION"))  # arrives late, after the picture
+        see(evidence, log("10:00:05.000", "FATAL EXCEPTION"))  # arrives late, after the picture
         capture = evidence.capture_for("F-0001", "finding", "12-16 10:00:05.000")
         _, _, pixels = parse_screencap(raw(pixel=(1, 1, 1)))
         self.assertEqual(capture["state"], "kept")
@@ -156,9 +204,9 @@ class ScreenshotTest(Case):
 
     def test_without_a_readable_clock_the_last_log_line_time_is_used(self):
         evidence = self.make(keeper=self.keeper())
-        evidence.add_log(log("10:00:06.000", "line"))
+        see(evidence, log("10:00:06.000", "line"))
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:06.000")
-        self.device.answers[DATE_COMMAND] = "date: bad format %N"
+        self.device.answers[CLOCK_COMMAND] = "date: bad format %N"
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:06.000")
         self.assertIsNone(self.make().boundary(HOME, "home").time)  # no clock and no log read: no time
 
@@ -168,49 +216,49 @@ class ScreenshotTest(Case):
         home = front("com.etisalat.mvvm.presentation.screens.home.MainActivity")
         device = FakeDevice(binary={"screencap": raw()}, answers={FRONT_COMMAND: home})
         evidence = self.make(policy=policy, device=device, keeper=self.keeper())
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:02.000"
-        evidence.add_log(log("10:00:01.000", "line"))
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:02.000"
+        see(evidence, log("10:00:01.000", "line"))
         self.assertEqual(evidence.boundary(HOME, "home").state, "kept")
-        evidence.add_log(log("10:00:03.000", "line"))
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:06.000"
+        see(evidence, log("10:00:03.000", "line"))
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:06.000"
         shot = evidence.boundary(CARD, "card")  # the policy lists this screen: no picture is taken
         self.assertEqual((shot.state, shot.time), ("withheld", "12-16 10:00:06.000"))  # not the last line's :03
-        evidence.add_log(log("10:00:05.000", "FATAL EXCEPTION"))  # arrives late, after the withheld shot
+        see(evidence, log("10:00:05.000", "FATAL EXCEPTION"))  # arrives late, after the withheld shot
         capture = evidence.capture_for("F-0001", "finding", "12-16 10:00:05.000")
         self.assertEqual((capture["state"], capture["offsetS"]), ("kept", 3.0))  # the kept picture at :02, not the later one
         # a screencap that fails is stamped the same way, and without a readable clock the last line's time stays
         self.device.binary.pop("screencap")
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:09.000"
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:09.000"
         failed = evidence.boundary(HOME, "home")
         self.assertEqual((failed.state, failed.time), ("withheld", "12-16 10:00:09.000"))
-        self.device.answers[DATE_COMMAND] = "garbage"
+        self.device.answers[CLOCK_COMMAND] = "garbage"
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:05.000")
 
     def test_a_clock_without_fractions_is_the_end_of_that_second_and_noted_once(self):
         for answer in ("12-16 10:00:00", "12-16 10:00:00.%N"):
             with self.subTest(answer):
                 evidence = self.make()
-                self.device.answers[DATE_COMMAND] = answer
+                self.device.answers[CLOCK_COMMAND] = answer
                 self.assertEqual(evidence.notes, [])
                 self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
                 self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
                 self.assertEqual(evidence.notes, ["device clock has whole seconds only"])
         evidence = self.make()  # a clock with fractions adds no note
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:00.250000000"
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:00.250000000"
         evidence.boundary(HOME, "home")
         self.assertEqual(evidence.notes, [])
 
     def test_a_clock_with_a_trailing_dot_is_read_as_the_end_of_that_second_and_noted_once(self):
         evidence = self.make()
-        self.device.answers[DATE_COMMAND] = "12-16 10:00:00."
+        self.device.answers[CLOCK_COMMAND] = "12-16 10:00:00."
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:00.999")
         self.assertEqual(evidence.notes, ["device clock has whole seconds only"])
 
     def test_a_clock_with_non_ascii_digits_is_not_read(self):
         evidence = self.make(keeper=self.keeper())
-        evidence.add_log(log("10:00:06.000", "line"))
-        self.device.answers[DATE_COMMAND] = "12-16 \u0661\u0660:00:00.000"
+        see(evidence, log("10:00:06.000", "line"))
+        self.device.answers[CLOCK_COMMAND] = "12-16 \u0661\u0660:00:00.000"
         self.assertEqual(evidence.boundary(HOME, "home").time, "12-16 10:00:06.000")  # the last line's time
         self.assertEqual(evidence.notes, [])
 
@@ -224,9 +272,6 @@ class ScreenshotTest(Case):
         capture = evidence.capture_for("F-0001", "finding", "12-16 10:00:02.000")
         self.assertEqual((capture["state"], capture["file"]), ("withheld", None))
         self.assertEqual(self.files(), [])
-        # a front that cannot be read while screens are listed is withheld too
-        unknown = self.make(policy=policy)
-        self.assertEqual(unknown.boundary(HOME, "home", "12-16 10:00:01.000").state, "withheld")
         # and an allowed front keeps the picture
         device.answers[FRONT_COMMAND] = front("com.etisalat.mvvm.presentation.screens.home.MainActivity")
         self.assertEqual(evidence.boundary(HOME, "home", "12-16 10:00:03.000").state, "kept")
@@ -250,7 +295,8 @@ class ScreenshotTest(Case):
         self.assertEqual(self.files(), ["evidence/aborted.png"])
 
     def test_black_screenshot_is_recorded_as_blocked(self):
-        evidence = self.make(device=FakeDevice(binary={"screencap": raw(pixel=(0, 0, 0))}))
+        evidence = self.make()
+        self.device.binary["screencap"] = raw(pixel=(0, 0, 0))
         shot = evidence.boundary(HOME, "home", "12-16 10:00:01.000")
         self.assertEqual(shot.state, "blocked")
         capture = evidence.capture_for("F-0001", "finding", "12-16 10:00:02.000")
@@ -310,7 +356,17 @@ class UiDumpTest(Case):
         result = evidence.ui_dump_after_finding("F-0001", HOME, "home")
         self.assertEqual(calls, [1])
         self.assertEqual((result["state"], result["file"]), ("kept", "evidence/F-0001.ui.xml"))
-        self.assertEqual((self.folder / result["file"]).read_text(encoding="utf-8"), "<hierarchy/>")
+        self.assertEqual((self.folder / result["file"]).read_text(encoding="utf-8"), "<hierarchy />")
+
+    def test_a_ui_dump_is_written_redacted_and_one_that_is_no_tree_is_not_written(self):
+        answers = ['<hierarchy><node text="Ahmed a@example.com" bounds="[0,0][9,9]" password="false" /></hierarchy>', "ERROR: could not get idle state"]
+        evidence = self.make(ui_dump=lambda: answers.pop(0), patterns=("Ahmed",))
+        kept = evidence.ui_dump_after_finding("F-0001", HOME, "home")
+        text = (self.folder / kept["file"]).read_text(encoding="utf-8")
+        self.assertEqual([item.text for item in elements.parse(text)], ["<redacted> <redacted>"])
+        refused = evidence.ui_dump_after_finding("F-0002", HOME, "home")
+        self.assertEqual((refused["state"], refused["file"]), ("withheld", None))
+        self.assertFalse((self.folder / "evidence" / "F-0002.ui.xml").exists())
 
     def test_ui_dump_follows_the_capture_policy(self):
         calls = []
@@ -344,11 +400,6 @@ class UiDumpTest(Case):
         result = evidence.ui_dump_after_finding("F-0001", HOME, "home")  # the caller's activity is stale
         self.assertEqual((result["state"], calls, self.files()), ("withheld", [], []))
 
-    def test_ui_dump_is_withheld_when_the_front_cannot_be_read_and_screens_are_listed(self):
-        evidence = self.make(policy=CapturePolicy(["SubscribeUsingNewCardActivity"], False), ui_dump=lambda: "<x/>")
-        result = evidence.ui_dump_after_finding("F-0001", HOME, "home")  # the fake device answers nothing
-        self.assertEqual((result["state"], result["file"]), ("withheld", None))
-
     def test_a_failing_dump_is_recorded_not_raised(self):
         def dump():
             raise RuntimeError("uiautomator died")
@@ -364,51 +415,43 @@ class LogWindowTest(Case):
         evidence = self.make(keeper=self.keeper())
         for time in ("10:00:00.000", "10:00:29.999", "10:00:30.000", "10:00:55.000", "10:01:00.000",
                      "10:01:05.000", "10:01:05.001"):
-            evidence.add_log(log(time, "line " + time))
-        evidence.add_log(log("10:00:40.000", "other app", pid=999))
-        window = evidence.log_window("12-16 10:00:30.000")
-        self.assertEqual([line.split()[-1] for line in window], ["10:00:00.000", "10:00:29.999", "10:00:30.000"])
-        window = evidence.log_window("12-16 10:01:00.000")
-        self.assertEqual([line.split()[-1] for line in window], ["10:00:30.000", "10:00:55.000", "10:01:00.000", "10:01:05.000"])
+            see(evidence, log(time, "line " + time))
+        see(evidence, log("10:00:40.000", "other app", pid=999))
+        shown = window(evidence, "12-16 10:00:30.000")[0]
+        self.assertEqual([line.split()[-1] for line in shown], ["10:00:00.000", "10:00:29.999", "10:00:30.000"])
+        shown = window(evidence, "12-16 10:01:00.000")[0]
+        self.assertEqual([line.split()[-1] for line in shown], ["10:00:30.000", "10:00:55.000", "10:01:00.000", "10:01:05.000"])
 
     def test_log_window_across_new_year(self):
         evidence = self.make(keeper=self.keeper())
         for day, time in (("12-31", "23:59:30.000"), ("12-31", "23:59:40.000"), ("12-31", "23:59:58.000"),
                           ("01-01", "00:00:03.000"), ("01-01", "00:00:09.000")):
-            evidence.add_log(log(time, "line " + day + " " + time, day=day))
-        window = evidence.log_window("01-01 00:00:01.000")
-        self.assertEqual([line.split()[-1] for line in window], ["23:59:40.000", "23:59:58.000", "00:00:03.000"])
+            see(evidence, log(time, "line " + day + " " + time, day=day))
+        shown = window(evidence, "01-01 00:00:01.000")[0]
+        self.assertEqual([line.split()[-1] for line in shown], ["23:59:40.000", "23:59:58.000", "00:00:03.000"])
 
     def test_log_window_is_capped_around_the_finding_and_the_count_is_a_field_not_a_line(self):
         evidence = self.make(keeper=self.keeper())
         for n in range(1000):  # a flood: 50 lines a second for 20 seconds
-            evidence.add_log(log("10:%02d:%02d.%03d" % (0, n // 50, n % 50 * 20), "line %d" % n))
-        window = evidence.log_window("12-16 10:00:10.000")  # line 500; lines 0 to 750 are in the window
-        self.assertEqual(len(window), evidence_module.LOG_WINDOW_MAX)
-        self.assertTrue(all("line " in line for line in window))  # every entry is a real log line
-        self.assertEqual(evidence.log_omitted("12-16 10:00:10.000"), 751 - evidence_module.LOG_WINDOW_MAX)
-        text = "\n".join(window)
+            see(evidence, log("10:%02d:%02d.%03d" % (0, n // 50, n % 50 * 20), "line %d" % n))
+        shown = window(evidence, "12-16 10:00:10.000")[0]  # line 500; lines 0 to 750 are in the shown
+        self.assertEqual(len(shown), evidence_module.LOG_WINDOW_MAX)
+        self.assertTrue(all("line " in line for line in shown))  # every entry is a real log line
+        self.assertEqual(window(evidence, "12-16 10:00:10.000")[1], 751 - evidence_module.LOG_WINDOW_MAX)
+        text = "\n".join(shown)
         self.assertIn("line 500", text)
         self.assertNotIn("line 0\n", text + "\n")
         self.assertNotIn("line 750", text)
-        numbers = [int(line.split("line ")[1]) for line in window]
+        numbers = [int(line.split("line ")[1]) for line in shown]
         self.assertEqual(numbers, sorted(numbers))
         self.assertEqual(numbers[-1] - numbers[0], evidence_module.LOG_WINDOW_MAX - 1)  # one run around the finding
-        self.assertEqual(evidence.log_omitted("12-16 10:00:00.000"), 0)  # a small window omits nothing
-
-    def test_add_log_returns_what_it_stored(self):
-        evidence = self.make(keeper=self.keeper())
-        stored = evidence.add_log(log("10:00:01.000", "hello"))
-        self.assertIn("hello", stored)
-        self.assertFalse(evidence.add_log(log("10:00:02.000", "other app", pid=999)))
-        self.assertFalse(evidence.add_log("not a log line"))
-        self.assertFalse(self.make().add_log(log("10:00:03.000", "no keeper")))
+        self.assertEqual(window(evidence, "12-16 10:00:00.000")[1], 0)  # a small shown omits nothing
 
     def test_old_lines_are_dropped_so_memory_stays_bounded(self):
         evidence = self.make(keeper=self.keeper())
-        evidence.add_log(log("10:00:00.000", "old"))
-        evidence.add_log(log("10:05:00.000", "new"))
-        self.assertEqual(evidence.log_window("12-16 10:00:00.000"), [])
+        see(evidence, log("10:00:00.000", "old"))
+        see(evidence, log("10:05:00.000", "new"))
+        self.assertEqual(window(evidence, "12-16 10:00:00.000")[0], [])
 
     def test_stored_evidence_holds_no_http_header_or_body(self):
         evidence = self.make(keeper=self.keeper())
@@ -421,9 +464,9 @@ class LogWindowTest(Case):
             log("10:00:02.000", "FATAL EXCEPTION: main", tag="AndroidRuntime", level="E"),
         ]
         for line in lines:
-            evidence.add_log(line)
-        window = evidence.log_window("12-16 10:00:02.000")
-        text = "\n".join(window)
+            see(evidence, line)
+        shown = window(evidence, "12-16 10:00:02.000")[0]
+        text = "\n".join(shown)
         for forbidden in ("Authorization", "abcdefghijklmnop", "balance", "Sample Person", "abc1234"):
             self.assertNotIn(forbidden, text)
         self.assertIn("api.staging.example.test/v1/users", text)

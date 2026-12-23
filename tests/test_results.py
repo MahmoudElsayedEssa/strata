@@ -288,7 +288,7 @@ class WriterTest(unittest.TestCase):
         self.assertEqual(self.read()["stratErrors"][1], {"test": None, "detail": "run-level", "t": 13})
 
     def test_events_that_change_nothing_do_not_write(self):
-        self.feed({"t": 1, "type": "test-started", "test": "t1"}, {"t": 2, "type": "stressor", "test": "t1"},
+        self.feed({"t": 1, "type": "burst", "test": "t1", "burst": 1, "events": 1}, {"t": 2, "type": "stressor", "test": "t1"},
                   {"t": 3, "type": "recovery", "test": "t1"}, {"t": 4, "type": "run-ended", "status": "completed", "exitCode": 0})
         self.assertFalse((self.folder / runfolder.RESULTS).exists())
 
@@ -297,12 +297,13 @@ class WriterTest(unittest.TestCase):
         self.assertIsNone(self.writer.error)
         with mock.patch("strata.results.runfolder.write_json", side_effect=OSError("disk full")) as patched:
             self.feed({"t": 0, "type": "run-started", "runId": RUN, "tests": 2})
-            self.feed({"t": 1, "type": "burst", "test": "t1", "burst": 1, "events": 1})
+            self.feed({"t": 1, "type": "test-started", "test": "t1"})
+            self.feed({"t": 1, "type": "burst", "test": "t1", "burst": 1, "events": 1})  # changes nothing the file shows
         self.assertEqual(patched.call_count, 2)
         self.assertIsInstance(self.writer.error, OSError)
         self.assertIn("disk full", str(self.writer.error))
         # the next write, once the disk works, succeeds; the first error stays
-        self.feed({"t": 2, "type": "burst", "test": "t1", "burst": 2, "events": 1})
+        self.feed({"t": 2, "type": "test-ended", "test": "t1", "state": "passed", "reason": None})
         self.assertTrue((self.folder / runfolder.RESULTS).exists())
         self.assertIn("disk full", str(self.writer.error))
 

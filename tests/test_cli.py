@@ -11,7 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strata.device import SERIAL_COMMAND
 from strata import adb, cli, runfolder, runner
+from strata.findings import replay_command
 from strata.errors import NotRestored, Refused
 from strata.journal import Journal
 from strata.lock import DeviceLock
@@ -504,7 +506,7 @@ class CommandLineTest(unittest.TestCase):
         code, out, err = call("restore")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("run-20261210-090000", err)
-        self.assertEqual(self.device.log, before)  # nothing was sent to the device
+        self.assertEqual(self.device.log, before + [SERIAL_COMMAND])  # only which phone it is was asked; nothing changed
         self.assertEqual([e.key for e in Journal(self.device, "phone-1", self.journal_folder).pending()], ["font"])
         self.assertTrue((self.locks / "phone-1.lock").exists())  # the run's lock is not touched
 
@@ -527,7 +529,7 @@ class CommandLineTest(unittest.TestCase):
                 seen.append(("restore", lock_file.exists()))
                 return []
 
-        self.patch("strata.journal.Journal", new=Spy)
+        self.patch("strata.prepare.Journal", new=Spy)
         self.assertEqual(call("restore")[0], 0)
         self.assertEqual([step for step, _ in seen if step != "init"], ["reload", "restore"])
         self.assertTrue(all(held for step, held in seen if step != "init"))
@@ -588,7 +590,8 @@ class CommandLineTest(unittest.TestCase):
 
     def test_ui_starts_the_web_server(self):
         web = types.SimpleNamespace(serve=mock.Mock())
-        with mock.patch.dict(sys.modules, {"strata.web": web}):
+        # both: `from strata import web` reads the package's attribute once any earlier test has imported the module
+        with mock.patch.dict(sys.modules, {"strata.web": web}), mock.patch("strata.web", web, create=True):
             self.assertEqual(call("ui", "--port", "8123", "--no-browser", "--runs", "r", "--profile", "p")[0], 0)
             web.serve.assert_called_once_with("r", profile="p", port=8123, open_browser=False, json=False)
             web.serve.reset_mock()
@@ -661,13 +664,13 @@ class CommandLineTest(unittest.TestCase):
                 self.assertEqual(shlex.split(command)[-2:], ["--runs", os.path.abspath(root)])
         # the Windows rules, as the command line of cmd.exe reads them
         for folder in ("C:\\Program Files (x86)\\runs", "C:\\\u0645\u062c\u0644\u062f", "D:\\strata-runs_2"):
-            self.assertEqual(cli._replay_command("F-0001", "run-1", folder, os_name="nt")[0],
+            self.assertEqual(replay_command("F-0001", "run-1", folder, os_name="nt")[0],
                              'strata replay F-0001 --run run-1 --until-first --runs "%s"' % folder)
-        quiet, note = cli._replay_command("F-0001", "run-1", "C:\\my runs", os_name="nt")
+        quiet, note = replay_command("F-0001", "run-1", "C:\\my runs", os_name="nt")
         self.assertEqual(quiet, 'strata replay F-0001 --run run-1 --until-first --runs "C:\\my runs"')
         for folder in ("C:\\a&b", "C:\\a^b", "C:\\100%", "C:\\a|b", "C:\\a<b", 'C:\\a"b', "C:\\a$b", "C:\\a`b",
                        "C:\\a!b", "C:\\$(id)", "C:\\a\u201cb", "C:\\a\u201db", "C:\\a\u201eb", "C:\\a;b", "C:\\a'b"):
-            command, note = cli._replay_command("F-0001", "run-1", folder, os_name="nt")
+            command, note = replay_command("F-0001", "run-1", folder, os_name="nt")
             self.assertIsNone(command, folder)
             self.assertIn(folder, note)  # the folder is given in the text instead
 
@@ -771,7 +774,7 @@ class CommandLineTest(unittest.TestCase):
     def test_a_run_id_of_dots_gives_no_replay_command(self):
         for run_id in ("..", "."):
             with self.subTest(run_id=run_id):
-                self.assertIsNone(cli._replay_command("F-0001", run_id)[0])
+                self.assertIsNone(replay_command("F-0001", run_id)[0])
 
     def test_from_request_refuses_every_other_run_flag(self):
         child = self.patch("strata.launch.child", return_value=runner.Outcome(0, "run-1", None))
@@ -1024,7 +1027,7 @@ class CommandLineTest(unittest.TestCase):
     def test_an_nt_runs_folder_ending_in_a_backslash_gives_no_command(self):
         for folder in ("C:\\", "\\\\server\\share\\", "C:\\runs\\"):
             with self.subTest(folder=folder):
-                command, note = cli._replay_command("F-0001", "run-1", folder, os_name="nt")
+                command, note = replay_command("F-0001", "run-1", folder, os_name="nt")
                 self.assertIsNone(command)
                 self.assertIn(folder, note)
 

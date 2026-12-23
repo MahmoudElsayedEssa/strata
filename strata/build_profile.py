@@ -8,12 +8,12 @@ import copy
 import json
 import os
 import re
-import tempfile
 from pathlib import Path
 from xml.sax.saxutils import unescape
 
 from strata import profile as profiles
 from strata.errors import Refused
+from strata.files import write_private
 
 PROPOSED_FILE = "catalogue.proposed.json"
 DEFAULT_ENDPOINT = r'@(?P<method>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\(\s*"(?P<path>[^"]*)"'
@@ -253,16 +253,8 @@ def write_proposed(profile, repo):
                       "into the app repo. Keep the profile outside it.")
     proposal = build(profile, repo)
     target = folder / PROPOSED_FILE
-    fd, temp = tempfile.mkstemp(dir=str(folder), prefix=".proposed-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(proposal, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
-        os.replace(temp, target)
+        write_private(target, json.dumps(proposal, indent=2, ensure_ascii=False) + "\n")
     except OSError as err:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
         raise Refused(f"{target}: cannot write the proposed catalogue ({err}).")
     return target

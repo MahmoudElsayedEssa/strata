@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
-from strata import detectors, redact
+from strata import redact
+from strata.logline import parse
 
 TEST, PRODUCTION, UNKNOWN = "test", "production", "unknown"
 KINDS = ("production", "test", "neutral", "unlisted")
@@ -57,42 +58,38 @@ def _host_in(text: str, patterns: dict) -> Optional[str]:
     return None
 
 
-def call_host(line: str, profile: dict, any_tag: bool = False) -> Optional[str]:
+def call_host(line, profile: dict, any_tag: bool = False) -> Optional[str]:
     """The host a request or response line names, or None for any other line.
 
-    A threadtime line counts only when its tag is an HTTP client tag (`http_tags` of the profile, else
+    A line of the log counts only when its tag is an HTTP client tag (`http_tags` of the profile, else
     `redact.HTTP_TAGS`; a profile's list REPLACES the defaults, it does not add to them): another tag in
     the app's process that logs `--> GET https://...` is not a call the app's HTTP client made, and
     unknown is never treated as test. With `any_tag=True` the tag check is skipped: use it only to look
-    for evidence that points away from test (see `counted_host`). The patterns are then tried on the
-    whole line, then on its message part (loaded profiles anchor them with `^` and expect the message).
-    A bare message, not a threadtime line, is matched as it is. A line that matches nothing gives None.
+    for evidence that points away from test (see `counted_host`). The patterns are tried on the message, then on the
+    whole line. A bare message, not a line of the log, is matched as it is.
 
-    The caller (the observer, step 7i, and 7m) must feed `classify` and `BackendWatch.see` only
-    the app's own lines: filter by pid first, as prepare.py does with `redact.keep_line`.
+    The caller must feed `classify` and `BackendWatch.see` only the app's own lines (`Keeper.owns`).
     """
-    patterns = profile.get("http_patterns") or {}
-    text = line.rstrip("\r\n")
-    parsed = detectors.parse_line(text)
-    if not any_tag and parsed is not None and not redact.is_http_tag(parsed.tag, profile.get("http_tags") or redact.HTTP_TAGS):
+    parsed = parse(line)
+    text = parsed.text if parsed is not None else line
+    if "//" not in text:
+        return None  # no address, no host
+    if not any_tag and not _of_a_client(parsed, profile):
         return None
-    host = _host_in(text, patterns)
-    if host is not None:
-        return host
-    if parsed is not None and parsed.msg != text:
-        return _host_in(parsed.msg, patterns)
-    return None
+    patterns = profile.get("http_patterns") or {}
+    return (_host_in(parsed.msg, patterns) if parsed is not None else None) or _host_in(text.rstrip("\r\n"), patterns)
 
 
-def _counted(line: str, profile: dict) -> Tuple[Optional[str], bool]:
+def _of_a_client(parsed, profile: dict) -> bool:
+    return parsed is None or redact.is_http_tag(parsed.tag, profile.get("http_tags") or redact.HTTP_TAGS)
+
+
+def _counted(line, profile: dict) -> Tuple[Optional[str], bool]:
     """(host, True when only the any-tag rule counted it)."""
-    host = call_host(line, profile)
-    if host is not None:
-        return host, False
     host = call_host(line, profile, any_tag=True)
-    if host is not None and host_kind(host, profile) in ("production", "unlisted"):
-        return host, True
-    return None, False
+    if host is None or _of_a_client(parse(line), profile):
+        return host, False
+    return (host, True) if host_kind(host, profile) in ("production", "unlisted") else (None, False)
 
 
 def counted_host(line: str, profile: dict) -> Optional[str]:

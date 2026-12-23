@@ -1,29 +1,10 @@
 """The screen flow of one test: which screens were reached from which (pure, no device)."""
-from strata import captures
+from strata.activities import full, listed, simple
 
 MONEY_NAME_WORDS = ("pay", "checkout", "recharge", "cash", "wallet", "purchase", "buy", "subscribe",
                     "topup", "renew", "bill", "otp", "transfer", "creditcard")
 VIA_MAX = 5
 LABEL_MAX = 40
-
-
-def simple(activity):
-    """'pkg/.a.b.Cls' or 'a.b.Cls' -> 'Cls'; None or empty -> ''."""
-    if not activity:
-        return ""
-    return str(activity).replace("/", ".").rsplit(".", 1)[-1]
-
-
-def full(activity):
-    """The key of a screen: the full class name. 'pkg/.a.Cls' -> 'pkg.a.Cls', 'pkg/pkg.a.Cls' -> 'pkg.a.Cls';
-    None or blank -> ''. Two classes with one simple name in two packages stay two screens."""
-    if not activity:
-        return ""
-    text = str(activity).strip()
-    if "/" in text:
-        package, name = text.split("/", 1)
-        text = package + name if name.startswith(".") else name
-    return text
 
 
 def level(depth, open_depth):
@@ -45,7 +26,7 @@ def entry_for(catalogue, activity):
     found = []
     for entry in entries or []:
         names = [entry.get("expectedActivity")] + list(entry.get("alsoActivities") or [])
-        if any(name and captures._matches(name, activity, None) for name in names):
+        if listed(names, activity):
             found.append(entry)
     if len(found) == 1:
         return found[0]

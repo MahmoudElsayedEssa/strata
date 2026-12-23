@@ -274,12 +274,12 @@ class ReportTest(unittest.TestCase):
     def test_the_header_says_taps_were_sent_to_production(self):
         both = text_of(report.render(small(acknowledged="--allow-production-backend --allow-production-taps")))
         self.assertIn("Taps", both)
-        self.assertIn("random taps were sent to a production backend at the owner's risk; blocked screens lower the "
+        self.assertIn("taps were sent to a production backend at the owner's risk; blocked screens lower the "
                       "risk, they do not remove it.", both)
         only = text_of(report.render(small(acknowledged="--allow-production-backend")))
-        self.assertNotIn("random taps were sent", only)
+        self.assertNotIn("taps were sent", only)
         self.assertNotRegex(only, r"\bTaps\b")
-        self.assertNotIn("random taps were sent", text_of(report.render(small())))
+        self.assertNotIn("taps were sent", text_of(report.render(small())))
 
     def test_log_text_is_escaped(self):
         evil = "<script>alert(1)</script>"
@@ -322,15 +322,13 @@ class ReportTest(unittest.TestCase):
         self.assertIn("shows a logged-in account", aborted)
 
     def test_the_header_shows_battery_temperature_at_start_and_end(self):
-        context = {"batteryTempStartC": 31.5, "batteryTempEndC": 36.0, "notes": {}}
-        tests = [one_test(metrics=full_metrics(context=context))]
+        both = {"start": 31.5, "end": 36.0}
+        tests = [one_test(metrics=full_metrics(batteryC=both))]
         words = text_of(report.render(small(tests=tests)))
         self.assertRegex(words, r"Battery start 31\.5 .?C, end 36\.0 .?C")
-        missing = {"batteryTempStartC": None, "batteryTempEndC": None,
-                   "notes": {"batteryTempStartC": "battery temperature not available",
-                             "batteryTempEndC": "battery temperature not available"}}
-        words = text_of(report.render(small(tests=[one_test(metrics=full_metrics(context=missing))])))
-        self.assertRegex(words, r"Battery start n/a, end n/a \(battery temperature not available\)")
+        missing = full_metrics(batteryC={"start": None, "end": None}, notes={"batteryC": "device call failed: gone"})
+        words = text_of(report.render(small(tests=[one_test(metrics=missing)])))
+        self.assertRegex(words, r"Battery start n/a, end n/a \(device call failed: gone\)")
         words = text_of(report.render(small(tests=[one_test()])))
         self.assertRegex(words, r"Battery start n/a, end n/a \(battery temperature not available\)")
         device = {"model": "Pixel 8", "battery": {"level": 80, "tempC": 29.0}}
@@ -338,10 +336,10 @@ class ReportTest(unittest.TestCase):
         self.assertRegex(words, r"Battery start 29\.0 .?C, end n/a")
 
     def test_the_start_temperature_comes_from_the_first_test_that_has_one(self):
-        first = one_test(id="t1", metrics=full_metrics(context={"batteryTempStartC": None, "batteryTempEndC": None, "notes": {}}))
-        second = one_test(id="t2", n=2, metrics=full_metrics(context={"batteryTempStartC": 30.0, "batteryTempEndC": 35.0}))
-        third = one_test(id="t3", n=3, metrics=full_metrics(context={"batteryTempStartC": 31.0, "batteryTempEndC": 38.0}))
-        fourth = one_test(id="t4", n=4, metrics=full_metrics(context={"batteryTempStartC": 32.0, "batteryTempEndC": None, "notes": {}}))
+        first = one_test(id="t1", metrics=full_metrics(batteryC={"start": None, "end": None}))
+        second = one_test(id="t2", n=2, metrics=full_metrics(batteryC={"start": 30.0, "end": 35.0}))
+        third = one_test(id="t3", n=3, metrics=full_metrics(batteryC={"start": 31.0, "end": 38.0}))
+        fourth = one_test(id="t4", n=4, metrics=full_metrics(batteryC={"start": 32.0, "end": None}))
         words = text_of(report.render(small(tests=[first, second, third, fourth])))
         self.assertRegex(words, r"Battery start 30\.0 .?C, end 38\.0 .?C")
 
@@ -379,6 +377,19 @@ class ReportTest(unittest.TestCase):
         words = text_of(shareable)
         self.assertIn("backend changed: a host not on the test list", words)
         self.assertIn("Crash in MainActivity.kt line 4", words)
+
+    def test_the_shareable_copy_does_not_say_whose_folder_the_runs_are_in(self):
+        command = "strata replay F-0001 --run run-20261216-101112 --until-first"
+        for folder in ("/Users/ahmed/ClientX/strata-runs", "/home/ahmed/ClientX/strata-runs", '"C:\\Users\\Ahmed Salem\\ClientX\\strata-runs"',
+                       "'/Volumes/Work/Client X/runs'"):
+            with self.subTest(folder=folder):
+                results = small(findings=[finding(replay={"command": command + " --runs " + folder, "class": "same-input"})],
+                                stratErrors=[{"test": "t1", "detail": "cannot write %s" % folder.strip("'\"")}] if "Volumes" not in folder else [])
+                self.assertIn("ClientX", report.render(results).replace("Client X", "ClientX"))
+                shareable = text_of(report.render(results, shareable=True))
+                self.assertIn(command, shareable)
+                self.assertNotIn("--runs", shareable)
+                self.assertNotRegex(shareable, r"(?i)ahmed|salem|Client X")
 
     def test_the_device_serial_is_left_out_of_the_shareable_copy_wherever_it_is_named(self):
         results = fixture("20261216-0942")
@@ -735,12 +746,6 @@ class CancelledTest(unittest.TestCase):
         metrics["http"]["cancelled"] = 7
         words = text_of(report.render(small(tests=[one_test(metrics=metrics)])))
         self.assertIn("7 cancelled", words)
-
-    def test_calls_ended_by_a_stressor_are_shown(self):  # F1 R4
-        metrics = full_metrics()
-        metrics["http"]["killedByStress"] = 3
-        words = text_of(report.render(small(tests=[one_test(metrics=metrics)])))
-        self.assertIn("3 HTTP calls ended when Strata stopped the app", words)
 
     def test_no_cancelled_figure_when_absent(self):
         self.assertNotIn("cancelled", text_of(report.render(small(tests=[one_test()]))))

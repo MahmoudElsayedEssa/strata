@@ -2,9 +2,13 @@
 
 A finding is a plain `dict` shaped like docs/schema.md `findings[]`, so it goes into `results.json` as it is.
 """
-from .redact import redact
+import os
+import re
+import shlex
 
-REPLAY_CLASSES = ("same-input", "same-input-env", "best-effort")
+from strata import runfolder
+from strata.redact import redact
+
 # What counts as "the same environment" for a replay (FR-F3): (section, key) of a manifest.
 ENVIRONMENT = (
     ("app", "package"), ("app", "versionName"), ("app", "versionCode"), ("app", "buildType"),
@@ -20,9 +24,34 @@ ENVIRONMENT = (
 NULL_IS_A_VALUE = (("start", "snapshot"),)
 
 
-def replay_command(target, run_id, until_first=False):
-    """`strata replay <F-NNNN|tN> --run <runId> [--until-first]`; step 7 parses it."""
-    return "strata replay %s --run %s%s" % (target, run_id, " --until-first" if until_first else "")
+TARGET = re.compile(r"F-[0-9]{4,}|t[0-9]+")                 # what can be replayed: a finding or a test
+RUN_ID = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")  # never a leading `-`: it would read as an option
+_NT_SAFE = set(" _.-:\\/()+,=@#~")  # beside letters and digits: a folder Strata will put inside double quotes on `nt`
+
+
+def replay_command(target, run_id, runs=runfolder.DEFAULT_RUNS, os_name=os.name):
+    """`(command, note)`: what a person or an agent runs to replay `target`, for the report, the page and `strata findings`.
+
+    It is always built from a checked target and run id, never from text a results file holds, and names the runs folder when
+    that is not the default one. `command` is None, with the reason in `note`, when a part cannot be trusted or the folder
+    cannot be quoted."""
+    if not isinstance(target, str) or not TARGET.fullmatch(target):
+        return None, "the finding has no id Strata can replay"
+    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id) or not run_id.strip("."):
+        return None, "the run id in the results file is not one Strata can replay"
+    command = f"strata replay {target} --run {run_id} --until-first"
+    if str(runs) == runfolder.DEFAULT_RUNS:
+        return command, None
+    folder = os.path.abspath(runs) if os_name == os.name else str(runs)
+    if os_name != "nt":
+        return f"{command} --runs {shlex.quote(folder)}", None
+    if folder.endswith(("\\", "/")):  # in double quotes `\"` is a literal quote (a drive or share root ends so)
+        return None, ("the runs folder %s ends in a backslash, which a quoted command line reads as a quote; give it "
+                      "to `strata replay` yourself with --runs" % folder)
+    if not all(c.isalnum() or c in _NT_SAFE for c in folder):  # cmd.exe and PowerShell act on much else, curly quotes too
+        return None, ("the runs folder %s holds characters a command line acts on; give it to `strata replay` "
+                      "yourself with --runs" % folder)
+    return f'{command} --runs "{folder}"', None
 
 
 def _record(value):
@@ -74,9 +103,9 @@ def replay_class(recorded, current, lists_changed=()):
 class Findings:
     """The findings of one run, in the order they were first seen."""
 
-    def __init__(self, run_id, first_number=1, redact_patterns=()):
-        self.run_id = run_id
-        self._next = first_number
+    def __init__(self, run_id, redact_patterns=(), runs=runfolder.DEFAULT_RUNS):
+        self.run_id, self.runs = run_id, runs
+        self._next = 1
         self._patterns = tuple(redact_patterns or ())
         self._by_key = {}
         self._order = []
@@ -116,7 +145,7 @@ class Findings:
             "last": dict(position),
             "history": {"state": "new"},
             "evidence": {"capture": None, "log": [], "logOmitted": 0},
-            "replay": {"command": replay_command(identifier, self.run_id, until_first=True),
+            "replay": {"command": replay_command(identifier, self.run_id, self.runs)[0],
                        "class": "same-input-env", "differs": [], "reproduced": {"times": 0, "of": 0}},
         }
         if evidence:
@@ -150,8 +179,3 @@ class Findings:
             finding["evidence"]["log"] = list(log)
         finding["evidence"].update(more)
         return finding
-
-    def set_replay(self, identifier, cls, differs, times, of):
-        """What a replay showed: its class, what differed, and how often the finding came back."""
-        replay = self._need(identifier)["replay"]
-        replay.update({"class": cls, "differs": list(differs), "reproduced": {"times": times, "of": of}})

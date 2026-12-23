@@ -32,7 +32,10 @@ def detach(folder, popen=subprocess.Popen, os_name=os.name, executable=sys.execu
     """
     folder = Path(folder)
     argv = [executable, "-m", "strata", "run", "--from-request", str(folder.resolve())]
-    options = {"stdin": subprocess.DEVNULL}
+    # `-m strata` must find this same Strata from whatever folder it was started in
+    home = str(Path(__file__).resolve().parent.parent)
+    options = {"stdin": subprocess.DEVNULL,
+               "env": dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [home, os.environ.get("PYTHONPATH")])))}
     if os_name == "nt":
         options.update(creationflags=_WINDOWS_FLAGS | _BREAKAWAY, close_fds=True)
     else:
@@ -54,18 +57,14 @@ def detach(folder, popen=subprocess.Popen, os_name=os.name, executable=sys.execu
     return process.pid
 
 
-def _current(events):
-    """`{test, burst}` of the test that has begun and not ended, else None; burst is the last one finished."""
-    current = None
-    for event in events:
-        kind = event.get("type")
-        if kind == "test-started":
-            current = {"test": event.get("test"), "burst": None}
-        elif kind == "burst" and current is not None and event.get("test") == current["test"]:
-            current["burst"] = event.get("burst")
-        elif kind == "test-ended" and current is not None and event.get("test") == current["test"]:
-            current = None
-    return current
+_PROGRESS = ("test-started", "burst", "test-ended", "run-ended")
+
+
+def _current(event):
+    """`{test, burst}` of the test that runs, else None, from the last event of `_PROGRESS`; burst is the last one finished."""
+    if event.get("type") not in ("test-started", "burst"):
+        return None
+    return {"test": event.get("test"), "burst": event.get("burst") if event["type"] == "burst" else None}
 
 
 def _counts(items, key):
@@ -85,7 +84,7 @@ def _results(folder):
     return data if isinstance(data, dict) else None
 
 
-def status(root, ref, alive=lock.pid_alive):
+def status(root, ref, alive=lock.pid_alive, read=_results):
     """The state of a run, from its files: `results.json`, `events.ndjson`, `run.pid`, `stop`. `Refused` for an unknown run.
 
     `status` is the run's own while it says so; a run that was not closed (no `run-ended`) whose process is gone is
@@ -95,9 +94,9 @@ def status(root, ref, alive=lock.pid_alive):
     `PermissionError` as alive, on purpose); `wait --timeout` ends such a wait.
     """
     folder = runfolder.find_run(root, ref)
-    results = _results(folder)
-    events, _ = runfolder.read_events(folder)
-    ended = next((e for e in reversed(events) if e.get("type") == "run-ended"), None)
+    results = read(folder)
+    last = (runfolder.last_events(folder, _PROGRESS) or [{}])[0]
+    ended = last if last.get("type") == "run-ended" else None
     data = {
         "runId": (results or {}).get("runId") or runfolder.run_id_of(folder.name), "folder": folder.name,
         "status": "running", "reason": None, "exitCode": None, "restored": None,
@@ -115,7 +114,7 @@ def status(root, ref, alive=lock.pid_alive):
             return data
         data.update(status=ended.get("status"), reason=ended.get("reason"), exitCode=ended.get("exitCode"))
         return data
-    data["current"] = _current(events)
+    data["current"] = _current(last)
     if pid is None:
         if results is None:
             data["reason"] = "starting"
@@ -157,34 +156,42 @@ def stop(root, ref):
 
 
 class StopSource:
-    """The run's stop level for the engine: the larger of the `stop` file and Ctrl-C (0 go on, 1 finish, 2 at once)."""
+    """The run's stop level for the engine: the larger of the `stop` file and the signals (0 go on, 1 finish, 2 at once).
+
+    Ctrl-C asks to finish the burst, the second one stops at once. A closed terminal and `kill` (an IDE's stop button, a
+    CI job that is cancelled) stop at once: a harder kill may follow, and the phone must be put back before it.
+    """
 
     def __init__(self, folder):
         self.folder = Path(folder)
         self._level = 0
+        self._held = False
 
     def __call__(self):
         return max(runfolder.stop_level(self.folder), self._level)
 
-    def interrupted(self):
-        """Ctrl-C: the first asks to finish; the second raises `KeyboardInterrupt`, the engine's "at once"."""
-        if self._level >= 1:
-            self._level = 2
+    def hold(self):
+        """From here no signal raises: the device is being put back and the report written, and that runs to its end
+        (every device command has a time limit). `kill -9` still ends Strata; the journal keeps what was not put back."""
+        self._held = True
+
+    def interrupted(self, at_once=False):
+        """A signal came. Stopping at once is a `KeyboardInterrupt`, wherever the run is."""
+        at_once = at_once or self._level >= 1
+        self._level = 2 if at_once else 1
+        if at_once and not self._held:
             raise KeyboardInterrupt
-        self._level = 1
 
     def install(self, signal_module):
-        """Handle SIGINT (and SIGBREAK where it exists); returns the function that puts the old handlers back."""
-        numbers = [signal_module.SIGINT]
-        if hasattr(signal_module, "SIGBREAK"):
-            numbers.append(signal_module.SIGBREAK)
+        """Handle the signals this system has; returns the function that puts the old handlers back."""
+        names = {"SIGINT": False, "SIGBREAK": False, "SIGTERM": True, "SIGHUP": True}  # -> stop at once
+        numbers = {getattr(signal_module, name): at_once for name, at_once in names.items() if hasattr(signal_module, name)}
         old = {number: signal_module.getsignal(number) for number in numbers}
-
-        def handler(number, frame):
-            self.interrupted()
-
-        for number in numbers:
-            signal_module.signal(number, handler)
+        for number, previous in list(old.items()):
+            if numbers[number] and previous == signal_module.SIG_IGN:  # `nohup`: whoever started Strata wants it to go on
+                del numbers[number], old[number]
+        for number, at_once in numbers.items():
+            signal_module.signal(number, lambda _number, _frame, at_once=at_once: self.interrupted(at_once))
 
         def restore():
             for number, previous in old.items():

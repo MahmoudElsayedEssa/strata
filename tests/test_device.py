@@ -2,7 +2,7 @@ import re
 import unittest
 from pathlib import Path
 
-from strata.device import choose_package, find_launcher, read_app, read_facts
+from strata.device import device_key, choose_package, find_launcher, read_app, read_facts
 from strata.errors import Refused
 from strata.ready import after_logout
 from tests.fakes import FakeDevice
@@ -193,6 +193,18 @@ class AppTest(unittest.TestCase):
         with self.assertRaises(Refused) as caught:
             read_app(phone(**{"dumpsys package com.etisalat": no_flags}), "com.etisalat")
         self.assertIn("could not be read", str(caught.exception))
+
+
+
+class DeviceKeyTest(unittest.TestCase):
+    def test_one_phone_is_one_device_over_a_cable_and_over_the_network(self):
+        for serial in ("abc123", "192.168.1.5:5555", "adb-abc123-x._adb-tls-connect._tcp"):
+            self.assertEqual(device_key(serial, "abc123"), "abc123")
+
+    def test_a_device_with_no_number_of_its_own_keeps_the_adb_serial(self):
+        for own in ("", None, "unknown", "0123456789ABCDEF", "00000000", "EMULATOR36X1"):
+            self.assertEqual(device_key("192.168.1.5:5555", own), "192.168.1.5:5555", own)
+        self.assertEqual(device_key("emulator-5554", "abc123"), "emulator-5554")
 
 
 if __name__ == "__main__":

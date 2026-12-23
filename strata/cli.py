@@ -1,28 +1,22 @@
+"""The command line (FR-C1 to C7): each command prints text for a person or, with `--json`, one JSON object.
+
+A command imports what it needs when it runs: `strata status` in a loop must not load the engine, the web server and the
+report each time.
+"""
 import argparse
 import copy
-import dataclasses
-import importlib
 import json
 import os
-import re
-import shlex
-import subprocess
 import sys
 import time
 import unicodedata
 from pathlib import Path
 
-from strata import __version__
-from strata.errors import NotRestored, Refused
-from strata import adb, build_profile, control, doctor, findings as finding_module, history, launch, lock, prepare, recipes
-from strata import journal as journals
-from strata import profile as profiles
-from strata import report, runfolder, runner
+from strata import SCHEMA, __version__, runfolder
+from strata.errors import DeviceTrouble, Refused
 
-DEFAULT_RUNS = "strata-runs"
 SCHEMA_FILE = Path(__file__).resolve().parent.parent / "docs" / "schema.md"
 RUN_COMMANDS = ("run", "replay")  # their errors are one `run-ended` event line under --json (FR-C4)
-_DEVICE_ERRORS = (adb.AdbNotFound, adb.NoDevice, adb.SeveralDevices, adb.DeviceTimeout)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -41,7 +35,7 @@ def _json_flag(p):
 
 
 def _runs_flag(p):
-    p.add_argument("--runs", default=DEFAULT_RUNS, help="The folder of the runs (default: strata-runs).")
+    p.add_argument("--runs", default=runfolder.DEFAULT_RUNS, help="The folder of the runs (default: strata-runs).")
 
 
 def _device_flags(p):
@@ -104,6 +98,17 @@ def parser():
     _json_flag(run)
     run.add_argument("--from-request", help=argparse.SUPPRESS)
 
+    quick = sub.add_parser("check", help="Check a screen in about a minute: each button once, a rotation, a restart. Without one: the screens your uncommitted change affects.")
+    quick.add_argument("screen", nargs="?", help="A screen id (`strata screens` lists them).")
+    quick.add_argument("--here", action="store_true", help="Check the screen the phone shows now.")
+    quick.add_argument("--minutes", type=float, default=1.0, help="About how long each screen may take (default: 1).")
+    quick.add_argument("--repo", help="The app's source: which screens you changed, and who changed a line that crashed (default: the current folder).")
+    quick.add_argument("--profile", help="Profile name or folder (default: the only installed profile).")
+    _device_flags(quick)
+    _safety_flags(quick)
+    _runs_flag(quick)
+    _json_flag(quick)
+
     for name, help_text in (("status", "Say how a run is."), ("stop", "Ask a running run to stop.")):
         one = sub.add_parser(name, help=help_text)
         one.add_argument("run", help="A run id, a folder name or `latest`.")
@@ -120,6 +125,14 @@ def parser():
     found.add_argument("--kind", help="Only findings of this kind (crash, anr, ...).")
     _runs_flag(found)
     _json_flag(found)
+
+    marked = sub.add_parser("known", help="Mark a finding as known, so that new ones stand out; without one, list them.")
+    marked.add_argument("finding", nargs="?", help="A finding of the run (F-0003), or a name from the list (K-1a2b3c4d) to forget.")
+    marked.add_argument("--run", default="latest", help="The run the finding is in (default: latest).")
+    marked.add_argument("--note", help="Why it is known, such as a ticket number.")
+    marked.add_argument("--forget", action="store_true", help="It is known no longer.")
+    _runs_flag(marked)
+    _json_flag(marked)
 
     again = sub.add_parser("replay", help="Send one recorded test again.")
     again.add_argument("target", help="A finding (F-0003) or a test (t2) of the run.")
@@ -166,10 +179,11 @@ def _utf8_output():
 
 
 def run_screens(args):
+    from strata import profile as profiles
     profile = profiles.load_profile(args.profile or profiles.default_profile_name())
     found = profiles.search(profiles.load_catalogue(profile), args.search)
     if args.json:
-        _say(json.dumps({"schema": profiles.SCHEMA, "screens": found}, indent=2))
+        _say(json.dumps({"schema": SCHEMA, "screens": found}, indent=2))
         return 0
     for screen in found:
         line = f"{screen['id']}\t{screen['name']}\t{screen['open']['kind']}"
@@ -185,6 +199,7 @@ def _plural(count, word):
 
 
 def run_profile_build(args):
+    from strata import build_profile, profile as profiles
     profile = profiles.load_profile(args.profile or args.name or profiles.default_profile_name())
     path = build_profile.write_proposed(profile, args.repo)
     proposal = json.loads(path.read_text(encoding="utf-8"))
@@ -197,7 +212,7 @@ def run_profile_build(args):
         "endpoints": len(proposal["endpoints"]),
     }
     if args.json:
-        _say(json.dumps({"schema": profiles.SCHEMA, "file": str(path), "counts": counts,
+        _say(json.dumps({"schema": SCHEMA, "file": str(path), "counts": counts,
                           "notes": proposal["notes"]}, indent=2, ensure_ascii=False))
         return 0
     _say(f"Wrote {path}")
@@ -279,7 +294,7 @@ def _safe(text):
 def _answer(args, data, lines):
     """One JSON object under --json (with the schema name), else the text lines."""
     if args.json:
-        _print_json({"schema": profiles.SCHEMA, **data})
+        _print_json({"schema": SCHEMA, **data})
     else:
         for line in lines:
             _say(_safe(line))
@@ -304,6 +319,7 @@ def _words(counts):
 # -- doctor, devices, recipes ---------------------------------------------------------------------
 
 def run_doctor(args):
+    from strata import doctor, profile as profiles
     report_data = doctor.check(args.profile or profiles.default_profile_name(), serial=args.device,
                                package=args.package, launch=args.launch)
     lines = []
@@ -317,14 +333,16 @@ def run_doctor(args):
 
 
 def run_devices(args):
+    from strata import adb, prepare
     path = adb.find_adb()
     prepare.start_server(path)
     found = prepare.devices(path)
     lines = [f"{d.serial}\t{d.state}\t{d.model or ''}" for d in found] or ["No device is connected."]
-    return _answer(args, {"devices": [dataclasses.asdict(d) for d in found]}, lines)
+    return _answer(args, {"devices": [vars(d) for d in found]}, lines)
 
 
 def run_recipes(args):
+    from strata import recipes
     listed = recipes.list_recipes()
     lines = [f"{r['name']}\t{'no taps' if r.get('noTap') else 'taps'}\t{r.get('description', '')}"
              for r in listed["recipes"]]
@@ -341,6 +359,7 @@ def _flags(args):
 
 
 def run_run(args):
+    from strata import launch, runner
     if args.from_request:  # the hidden argument a detached child runs with: it reads every option from the request
         given = {key: value for key, value in vars(args).items() if key != "from_request"}
         if given != {key: value for key, value in vars(parser().parse_args(["run"])).items() if key != "from_request"}:
@@ -353,7 +372,62 @@ def run_run(args):
     return (launch.detach if args.detach else runner.run)(options).exit_code
 
 
+def run_check(args):
+    from strata import blame, changed, check, runner
+    if args.screen and args.here:
+        raise Refused("Name a screen or use --here, not both.")
+    options = runner.Options(profile=args.profile, **_flags(args))
+    repo = blame.repository(args.repo)  # before the phone is touched: a wrong folder is said at once
+    if args.screen or args.here:
+        code, result, problem = _check_one(args, options, args.screen or check.screen_in_front(options), repo)
+        if result is None:
+            return _error("check", args.json, problem, code)
+        if args.json:
+            _print_json(result)
+        return code
+    if repo is None:
+        raise Refused("Name a screen, use --here for the one the phone shows, or start it in the app's source folder (or with "
+                      "--repo) to check the screens you changed.")
+    found = changed.find(repo, *runner.profile_for(options))
+    if not args.json:
+        for line in changed.lines(found):
+            _say(_safe(line))
+    codes, results, problem = [], [], None
+    for screen in found.screens:
+        if not args.json:
+            _say()
+        code, result, problem = _check_one(args, options, screen, repo)
+        codes.append(code)
+        if result is None:  # what refuses one screen refuses the next one too
+            break
+        results.append(result)
+        if check.was_stopped(result) or code == 4:
+            break
+    if problem and not results:
+        return _error("check", args.json, problem, codes[-1])
+    code = next((one for one in (4, 2, 3, 1) if one in codes), 0)
+    if args.json:
+        _print_json({"schema": SCHEMA, "changed": found.to_dict(), "checks": results, "problem": problem, "exitCode": code})
+    elif problem:
+        _err(_safe(f"strata: {problem}"))
+    return code
+
+
+def _check_one(args, options, screen, repo):
+    """Check one screen, and print the answer for a person."""
+    from strata import check
+    if not args.json:
+        _err("Checking %s, about %g minute%s. Keep your hands off the phone; Ctrl-C stops." % (
+            _safe(screen), args.minutes, "" if args.minutes == 1 else "s"))
+    code, result, problem = check.run(options, screen, args.minutes, repo=repo)
+    if result is not None and not args.json:
+        for line in check.lines(result):
+            _say(_safe(line))
+    return code, result, problem
+
+
 def run_replay(args):
+    from strata import launch, runner
     options = runner.Options(
         profile=args.profile, detach=args.detach, replay={"target": args.target, "run": args.run,
                                                           "untilFirst": args.until_first}, **_flags(args))
@@ -377,11 +451,13 @@ def _status_lines(data):
 
 
 def run_status(args):
+    from strata import control
     data = control.status(args.runs, args.run)
     return _answer(args, data, _status_lines(data))
 
 
 def run_wait(args):
+    from strata import control
     timeout = args.timeout
     if timeout is not None and (timeout != timeout or timeout < 0):  # NaN never ends the wait; a negative one is no wait
         raise Refused("--timeout must be a number of seconds, 0 or more.")
@@ -398,59 +474,10 @@ def run_wait(args):
 
 
 def run_stop(args):
+    from strata import control
     data = control.stop(args.runs, args.run)
     more = " Ask again to stop at once." if data.get("level") == 1 else ""
     return _answer(args, data, [f"Stop requested for run {data['runId']}: {data['meaning']}.{more}"])
-
-
-_FINDING_ID = re.compile(r"F-[0-9]{4,}|t[0-9]+")
-_RUN_ID = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,63}")  # as `launch._RUN_ID`, and never a leading `-`
-_TEST_ID = re.compile(r"t[0-9]+")
-_NT_SAFE = set(" _.-:\\/()+,=@#~")  # beside letters and digits: a folder Strata will put inside double quotes on `nt`
-
-
-def _replay_command(target, run_id, folder=None, os_name=os.name):
-    """`(command, note)`: always rebuilt from a checked target and run id, never from text a results file holds.
-
-    `folder` is the absolute runs folder when it is not the default. `command` is None, with the reason in `note`, when a
-    part cannot be trusted or the folder cannot be quoted."""
-    if not isinstance(target, str) or not _FINDING_ID.fullmatch(target):
-        return None, "the finding has no id Strata can replay"
-    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id) or not run_id.strip("."):
-        return None, "the run id in the results file is not one Strata can replay"
-    command = f"strata replay {target} --run {run_id} --until-first"
-    if folder is None:  # the runs folder is the default one
-        return command, None
-    if os_name == "nt":
-        if folder.endswith(("\\", "/")):  # in double quotes `\"` is a literal quote (a drive or share root ends so)
-            return None, ("the runs folder %s ends in a backslash, which a quoted command line reads as a quote; give it "
-                          "to `strata replay` yourself with --runs" % folder)
-        if not all(c.isalnum() or c in _NT_SAFE for c in folder):  # cmd.exe and PowerShell act on much else, curly quotes too
-            return None, ("the runs folder %s holds characters a command line acts on; give it to `strata replay` "
-                          "yourself with --runs" % folder)
-        return f'{command} --runs "{folder}"', None
-    return f"{command} --runs {shlex.quote(folder)}", None
-
-
-def _evidence_path(folder, test, name):
-    """The absolute path of an evidence file, or None when anything could leave `tests/<test>` of the run.
-
-    Neither `tests` nor `tests/<test>` may be a link, and the file's own resolved path must stay under `tests/<test>`."""
-    if not isinstance(test, str) or not _TEST_ID.fullmatch(test) or not isinstance(name, str):
-        return None
-    parts = name.replace("\\", "/").split("/")
-    if any(part in ("", ".", "..") or ":" in part for part in parts):
-        return None
-    try:
-        tests = Path(folder).resolve() / runfolder.TESTS
-        base = tests / test
-        if os.path.islink(str(tests)) or os.path.islink(str(base)):
-            return None
-        path = base.joinpath(*parts).resolve()  # a link loop or a NUL byte raises here
-        path.relative_to(base)
-    except (OSError, ValueError, RuntimeError):
-        return None
-    return str(path)
 
 
 def _dict(value):
@@ -467,8 +494,9 @@ def _writable(text):
 
 def _bare_row(found, run_id, runs):
     """What a finding that cannot be read shows: its id and kind (when they are texts), and that it was unreadable."""
+    from strata.findings import replay_command
     row = {key: found[key] for key in ("id", "kind") if isinstance(found.get(key), str) and _writable(found[key])}
-    command, note = _replay_command(row.get("id"), run_id, None if runs == DEFAULT_RUNS else os.path.abspath(runs))
+    command, note = replay_command(row.get("id"), run_id, runs)
     row["unreadable"] = True
     row["replay"] = {"command": command, "commandNote": note or "the finding could not be read in full"}
     return row
@@ -486,6 +514,7 @@ def _finding_row(found, folder, run_id, runs):
 
 
 def _full_row(found, folder, run_id, runs):
+    from strata.findings import replay_command
     row = copy.deepcopy(found)
     first = _dict(row.get("first"))
     tests = row.get("tests") if isinstance(row.get("tests"), list) else []
@@ -495,11 +524,11 @@ def _full_row(found, folder, run_id, runs):
         item = evidence.get(key)
         if isinstance(item, dict) and item.get("state") == "kept":
             name = item.get("file") or f"evidence/{row.get('id')}{suffix}"
-            path = _evidence_path(folder, test, name)
+            path = runfolder.evidence_path(folder, test, name)
             if path:
                 item["path"] = path
     replay = _dict(row.get("replay"))
-    command, note = _replay_command(row.get("id"), run_id, None if runs == DEFAULT_RUNS else os.path.abspath(runs))
+    command, note = replay_command(row.get("id"), run_id, runs)
     replay = {key: value for key, value in replay.items() if key != "commandNote"}
     replay["command"] = command
     if note:
@@ -522,6 +551,8 @@ def _finding_lines(row):
     lines = [f"{_name(row.get('id'))}\t{_name(row.get('kind'))}\t{_name(row.get('frame') or row.get('signature'))}"
              f"\tseen {count}x"
              + (f" in {tests}" if tests else "")]
+    if row.get("known"):
+        lines.append(f"    known since {row['known']['since']}" + (f": {row['known']['note']}" if row["known"]["note"] else ""))
     lines += [f"    {line}" for line in _texts(row.get("stack"))[:5]]
     for key in ("capture", "uiDump"):
         item = _dict(_dict(row.get("evidence")).get(key))
@@ -536,6 +567,8 @@ def _finding_lines(row):
 
 
 def run_findings(args):
+    from strata import known
+    from strata.history import finding_key
     folder = runfolder.find_run(args.runs, args.run)
     data = runfolder.read_json(folder / runfolder.RESULTS)
     if not isinstance(data, dict):
@@ -544,15 +577,49 @@ def run_findings(args):
     listed = data.get("findings") if isinstance(data.get("findings"), list) else []
     rows = [_finding_row(f, folder, run_id, args.runs) for f in listed
             if isinstance(f, dict) and (not args.kind or f.get("kind") == args.kind)]
+    marked = known.load_or_nothing(args.runs)
+    for row in rows:
+        entry = marked.get(finding_key(row))
+        if entry is not None:
+            row["known"] = {"since": entry.get("since"), "note": entry.get("note")}
     lines = [] if args.json else [line for row in rows for line in _finding_lines(row)] or ["No findings."]
     return _answer(args, {"runId": run_id, "findings": rows}, lines)
 
 
+def run_known(args):
+    from strata import history, known
+    if args.finding is None:
+        if args.forget or args.note is not None:
+            raise Refused("Name the finding: `strata known F-0003 --run <run>`.")
+        rows = [{"id": known.short(key), **entry} for key, entry in known.load(args.runs).items()]
+        lines = [f"{row['id']}\t{row.get('kind')}\t{row.get('signature')}\tsince {row.get('since')}\t{row.get('note') or ''}" for row in rows]
+        return _answer(args, {"known": rows}, lines or ["No finding is marked as known."])
+    if args.finding.startswith("K-"):
+        key = next((key for key in known.load(args.runs) if known.short(key) == args.finding), None)
+        if key is None or not args.forget:
+            raise Refused(f"{args.finding} is " + ("not in the list." if key is None else "known already; --forget takes it off the list."))
+    else:
+        folder = runfolder.find_run(args.runs, args.run)
+        data = _dict(runfolder.read_json(folder / runfolder.RESULTS))
+        listed = data.get("findings") if isinstance(data.get("findings"), list) else []
+        found = next((one for one in listed if _dict(one).get("id") == args.finding), None)
+        if found is None or not isinstance(found.get("signature"), str):
+            raise Refused(f"The run {folder.name} has no finding {args.finding} that can be read. `strata findings {args.run}` lists them.")
+        key = history.finding_key(found)
+        if not args.forget:
+            known.mark(args.runs, found, args.note, data.get("runId"))
+    if args.forget:
+        known.forget(args.runs, key)
+    return _answer(args, {"id": known.short(key), "known": not args.forget},
+                   [f"{known.short(key)} is " + ("known no longer." if args.forget else "known now. `strata check` no longer counts it.")])
+
+
 def run_report(args):
+    from strata import report
     folder = runfolder.find_run(args.runs, args.run)
     path = report.write(folder, shareable=args.shareable)
     if args.json:
-        _print_json({"schema": profiles.SCHEMA, "runId": runfolder.run_id_of(folder.name), "file": str(path),
+        _print_json({"schema": SCHEMA, "runId": runfolder.run_id_of(folder.name), "file": str(path),
                      "shareable": args.shareable})
     else:
         _say(_safe(path))
@@ -560,10 +627,12 @@ def run_report(args):
 
 
 def run_history(args):
+    from strata import history, known
     index = history.load(args.runs)
     if args.findings:
-        rows = history.finding_states(index)
-        lines = [f"{r['key']}\t{r['kind']}\t{r['state']}\tseen {r['seenCount']}x\tlast {r['lastRun']}\t{r['screen']}"
+        marked = known.load_or_nothing(args.runs)
+        rows = [dict(row, known=row["key"] in marked) for row in history.finding_states(index)]
+        lines = [f"{r['key']}\t{r['kind']}\t{r['state']}{' (known)' if r['known'] else ''}\tseen {r['seenCount']}x\tlast {r['lastRun']}\t{r['screen']}"
                  for r in rows] or ["No findings yet."]
         return _answer(args, {"findings": rows}, lines)
     runs = index["runs"]
@@ -575,53 +644,19 @@ def run_history(args):
 # -- restore --------------------------------------------------------------------------------------
 
 def run_restore(args):
-    """Put back what a run left (FR-S5): the device lock first, the journal read again, then `restore`."""
-    path = adb.find_adb()
-    prepare.start_server(path)
-    serial = adb.choose_device(prepare.devices(path), args.device)
-    device = adb.Adb(path, serial)
-    journal = journals.Journal(device, serial)
-    try:
-        held = lock.DeviceLock(serial, f"restore-{os.getpid()}", prepare.LOCKS).acquire()  # a live run refuses here
-    except OSError as error:
-        raise Refused(f"The device lock could not be taken in {prepare.LOCKS}: {error}. "
-                      "Check that the folder can be written.") from error
-    try:
-        journal.reload()  # another run may have journaled a change since the journal was read
-        waiting = [entry.key for entry in journal.pending()]
-        try:
-            problems = journal.restore()
-        except KeyboardInterrupt as stopped:  # Ctrl-C partway: what is still listed is still on the device
-            keys = ", ".join(entry.key for entry in journal.pending())
-            if not keys:
-                raise
-            raise NotRestored(f"Stopped while changes were put back; entries not put back: {keys}. "
-                              "Run `strata restore` again.") from stopped
-        except OSError as error:  # the pipe to adb broke, a file could not be written: say what stays
-            keys = ", ".join(entry.key for entry in journal.pending())
-            if not keys:
-                raise
-            raise NotRestored(f"Changes were being put back when this failed ({error}); entries not put back: {keys}. "
-                              "Run `strata restore` again.") from error
-        except adb.DeviceTimeout as error:
-            keys = ", ".join(entry.key for entry in journal.pending()) or "unknown"
-            raise NotRestored(f"The device gave no answer while changes were put back ({error}); entries not put back: "
-                              f"{keys}. Run `strata restore` when the device answers.") from error
-    finally:
-        held.release()
-    stuck = {problem.key for problem in problems}
-    data = {"device": serial, "putBack": [key for key in waiting if key not in stuck],
-            "problems": [dataclasses.asdict(problem) for problem in problems]}
-    if problems:
-        lines = [f"Could not put back on {serial}:"]
-        lines += [f"  {p.key}: expected {p.expected!r}, the device says {p.actual!r}" for p in problems]
+    """Put back what a run left (FR-S5)."""
+    from strata import prepare
+    data = prepare.restore_device(args.device)
+    if data["problems"]:
+        lines = [f"Could not put back on {data['device']}:"]
+        lines += [f"  {p['key']}: expected {p['expected']!r}, the device says {p['actual']!r}" for p in data["problems"]]
         lines.append("Run `strata restore` again when it can be done.")
-    elif waiting:
-        lines = [f"Put back {len(waiting)} change(s) on {serial}: {', '.join(waiting)}."]
+    elif data["putBack"]:
+        lines = [f"Put back {len(data['putBack'])} change(s) on {data['device']}: {', '.join(data['putBack'])}."]
     else:
-        lines = [f"Nothing to put back on {serial}."]
+        lines = [f"Nothing to put back on {data['device']}."]
     _answer(args, data, lines)
-    return 4 if problems else 0
+    return 4 if data["problems"] else 0
 
 
 # -- schema, ui -----------------------------------------------------------------------------------
@@ -632,14 +667,14 @@ def run_schema(args):
     except OSError as error:
         raise Refused(f"Strata could not read {SCHEMA_FILE}: {error}.") from error
     if args.json:
-        _print_json({"schema": profiles.SCHEMA, "text": text})
+        _print_json({"schema": SCHEMA, "text": text})
     else:
         _say(text.rstrip("\n"))
     return 0
 
 
 def run_ui(args):
-    web = importlib.import_module("strata.web")  # only here: the other commands never load the server
+    from strata import web
     try:
         web.serve(args.runs, profile=args.profile, port=args.port, open_browser=not args.no_browser, json=args.json)
     except KeyboardInterrupt:
@@ -649,6 +684,7 @@ def run_ui(args):
 
 COMMANDS = {
     "screens": run_screens, "doctor": run_doctor, "devices": run_devices, "recipes": run_recipes, "run": run_run,
+    "check": run_check, "known": run_known,
     "status": run_status, "wait": run_wait, "stop": run_stop, "findings": run_findings, "replay": run_replay,
     "report": run_report, "history": run_history, "restore": run_restore, "schema": run_schema, "ui": run_ui,
 }
@@ -716,7 +752,7 @@ def _main(argv):
         return COMMANDS[command](args)
     except Refused as refusal:
         return _error(command, as_json, str(refusal), refusal.exit_code)
-    except _DEVICE_ERRORS as error:
+    except DeviceTrouble as error:
         return _error(command, as_json, str(error), 2)
     except KeyboardInterrupt:
         return _error(command, as_json, _interrupted(command), 3, "interrupted")

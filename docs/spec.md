@@ -168,12 +168,12 @@ Each runs between bursts, chosen by the recipe's probability and the test seed, 
 | FR-DT4 | Process died without a crash line | The process id changed while the app was in front and no stressor killed it | P1 |
 | FR-DT5 | Memory leak | LeakCanary lines in `logcat` (debug builds; the app's 3.0-alpha log format is **unverified**, item 8). Analysis finishes seconds to minutes after the leak, so a leak is attached to the run and to "first seen during test N", marked approximate. Strata waits up to a set time at the end of the run for a running analysis | P1 |
 | FR-DT6 | StrictMode violation | `logcat` tag `StrictMode`, only if the app enables it | P1 |
-| FR-DT7 | HTTP errors and loops | The profile gives patterns for the app's request and response log lines, with named parts: method, address, status and, if the line has it, duration. An endpoint is the method plus the path, with query values dropped and id-like parts replaced. Lines belong to a test by their device time. Reported: 4xx/5xx and failed calls per endpoint, and the same endpoint more than N times in M seconds (default 8 in 10 s). MyEtisalat's format is read from its code (section 8.1); its presence in the device log on every variant is **unverified** (item 6) | P1 |
+| FR-DT7 | HTTP errors and loops | The profile gives patterns for the app's request and response log lines, with named parts: method, address, status and, if the line has it, duration. An endpoint is the method plus the path, with query values dropped and id-like parts replaced. Lines belong to a test by their device time. Reported: 4xx/5xx and failed calls per endpoint (a call the app cancelled itself, `Canceled` or `Socket closed`, is counted and is no finding), and the same endpoint more than N times in M seconds (default 8 in 10 s). MyEtisalat's format is read from its code (section 8.1); its presence in the device log on every variant is **unverified** (item 6) | P1 |
 | FR-DT8 | Input escaped the app | FR-S8 (c) | P1 |
 | FR-DT9 | Blank screen | A burst-boundary screenshot is one flat colour while the app is in front | P2 |
 | FR-DT10 | Thresholds as findings | Slow frames, memory growth and CPU over profile limits become "performance" findings | P2 |
 
-The `logcat` stream is started per test from a device timestamp. If the stream dies or the device buffer overruns, Strata restarts it from the last timestamp it saw and notes the gap in the report.
+The `logcat` stream is started once per run, from a device timestamp, and followed to its end, so what the app does between two tests is seen too. If the stream dies or the device buffer overruns, Strata restarts it from the last timestamp it saw and notes the gap in the report; when it cannot, no input is sent.
 
 ### 5.7 Measurements
 
@@ -243,7 +243,7 @@ Read at burst boundaries, when no input is running. Nothing is polled during a b
 
 | ID | Requirement | P |
 |---|---|---|
-| FR-C1 | Commands: `doctor`, `devices`, `screens`, `recipes`, `run`, `status`, `wait`, `stop`, `findings`, `replay`, `report`, `history`, `restore`, `schema`, `ui`. | P1 |
+| FR-C1 | Commands: `doctor`, `devices`, `screens`, `recipes`, `check`, `known`, `run`, `status`, `wait`, `stop`, `findings`, `replay`, `report`, `history`, `restore`, `schema`, `ui`. | P1 |
 | FR-C2 | `strata run --screen <id> --recipe <name> [--events N] [--seed S]` for one test; `--screen` and `--recipe` can repeat to make a grid; `strata run --plan <name>` for a plan file. | P1 |
 | FR-C3 | `--dry-run` prints what would run: the tests, the recipes this backend class refuses, the stressors that will be skipped on this device and why, and a time estimate with its sum shown (events × pace + bursts × boundary work + opening the screen). | P1 |
 | FR-C4 | Every command takes `--json` and then prints only JSON: one object for queries, one event per line for `run`. Human output is the default on a terminal (FR-R10). | P1 |
@@ -253,6 +253,9 @@ Read at burst boundaries, when no input is running. Nothing is polled during a b
 | FR-C8 | Recipes and plans are JSON files. Built-in recipes: `taps`, `fast`, `restore`, `offline`, `rotate`, `largescreen`, `bigtext`, `locale` (if FR-ST8 holds), `chaos`, and the no-tap `sweep` (FR-I7). Each recipe says whether it is no-tap. A plan can override events and recipe per test. | P1 |
 | FR-C9 | An agent skill file ships with Strata (`skills/strata/SKILL.md`): when to use it, the commands, how to read findings. It can be copied into an app repo's `.agents/skills/`. | P1 |
 | FR-C10 | An MCP server exposing the same commands as tools. Only if the command line turns out not to be enough for agents. | P3 |
+| FR-C11 | `strata check <screen>` (`--here`: the screen in front; `--minutes N`, default 1): one screen, the built-in recipe `check` and a time limit that holds the start and the end of the run too. Taps go to the button tapped least so far, each once before any twice, then the screen is scrolled on; a button that opens another screen costs one Back. One rotation and one process death. The answer is short: ok, broken or not finished, the buttons tapped of those seen, each crash with its exception, line, last button and replay command, and who changed that line, from the git of the app's source (`--repo`, default the current folder; only read, and never stored with a run). All safety rules of `run` hold. | P1 |
+| FR-C12 | `strata known <finding> [--run <run>] [--note <text>]` marks a finding as known, by its kind and signature, so in every run; `--forget` takes it back, and without a finding it lists them. `check` names known findings last and counts them neither in its verdict nor in its exit code; `findings` and `history --findings` say which are known. `run` counts them as before. | P1 |
+| FR-C13 | `strata check` without a screen, in the app's source folder or with `--repo`: the screens of the catalogue that run what the uncommitted change wrote, from `codesoul check --json`, the nearest first, at most 5, each checked by itself. What is affected and not checked is said with its reason (blocked in the profile, not in the catalogue, more than 5), and so are changed files no screen was found for. Without Codesoul, or with one that has no `--json`, only changed activities themselves are found, and that is said. The exit code is the highest of the checks (4, 2, 3, 1, 0); 0 when there was nothing to check. | P1 |
 
 ### 5.13 Web page (people)
 
@@ -476,6 +479,28 @@ Asked by the product owner ("does tag id could help u?? also theres codesoul too
 - NFR-10, section 8.1, section 9 items 23 and 24.
 - Section 9's round-1 summary moved below the table it described (in draft 4 it split the table).
 - ADR 0005 records the decision.
+
+### 12.8 Foundation work, 2026-12-21
+
+Asked by the product owner. No requirement removed; these are the points where the code now says more than the table.
+
+- FR-S4: Strata's two temporary files on the device are not journal entries: they have fixed names and every restore removes them. Auto-rotate and the screen's own rotation are journaled at the start of a run, because Monkey changes both each time it ends. What puts a value back is made from the value read just before the change, and an answer that is no value (a phone whose services are restarting) changes nothing. A value is read again for up to 5 s after a change is put back or a radio is switched, because Android answers before a radio has changed.
+- FR-S5, FR-D7: the journal, the lock and the consent are kept per phone (`ro.serialno`), so a phone on a cable and on the network is one device. A lost connection is an error, never an empty answer.
+- FR-K4: a closed terminal and `kill` stop a run at once, like the second Ctrl-C. Once the device is being put back, no signal interrupts it. `adb` runs in a process group of its own, so Ctrl-C in a terminal reaches Strata alone. A run started with `nohup` goes on when the terminal closes.
+- FR-S3: taps at random points never run on a production or unknown backend, also with both flags: only taps aimed at the controls are kept off Pay buttons. All built-in recipes with taps aim them, except `fast`. An aimed tap costs a look at the screen, so those recipes have fewer events.
+- FR-S3: a refusal says how the backend was judged, and names a host that is missing in the profile.
+- FR-S2: the log is judged as it arrives: a production or unlisted host stops the input at once. It is read without a gap from the cold start to the end of the run, and no step is sent while it is being started again. The cold start ends early (5 s without a new call) once the answer is clear: only test hosts were called, or a host that is not in the profile.
+- FR-S7: e-mail addresses, card numbers, numbers of the Emirates and one-time codes are redacted too. Kept UI trees are redacted and stay readable XML. The shareable report names no home folder.
+- FR-S12: another app in front (a chat, a mail) is never in the evidence: no picture and no UI tree of it is kept, nor when nobody can say what is in front.
+- FR-I9: no tap goes into a confirmation that shows a skip word: a dialog, a sheet, or the biggest group around a Cancel or Close button that has at most 5 buttons. On a screen that shows one, a plain OK, Next or Continue is left out. A screen that taps opened gets none at all, also when the skip word is only a label.
+- FR-I9: a button that stands with a price gets no tap, whatever it says: the group of at most 5 buttons around the price, or on a flat page the next button and the last wide one; nor does a plain OK, Next or Continue on a screen with a price. `safe_buttons` in the profile names buttons a price does not matter for; it never lifts a skip word.
+- FR-S2, FR-I9: a web view gets no aimed tap, because its calls are not in the log. `safe_web_views` in the profile lists the screens whose web view only talks to a test server. Flutter and image loading are still not seen.
+- FR-I9: a tap is aimed at what the screen shows after the last scroll: it never shares a step with a scroll, a pinch or typed text before it. When a look fails, nothing is sent before the screen in front was read again.
+- FR-K1, FR-K3: a crash or an ANR that stops Monkey is a finding and the test goes on after a recovery. Monkey says so on its error output, which was not read: such a test ended as an error of Strata.
+- FR-K6: a test of taps that could not send a single tap ends as aborted, not as passed.
+- FR-M6, FR-M7: the battery temperature and the noise flag reach the report (both were shown, but nothing set them).
+- FR-R5: the 5 latest covering runs are named with build and device; the count is of all of them.
+- ADR 0006 records the open shell and the single log.
 
 ### 12.5 Draft 1 to draft 2, for the record
 

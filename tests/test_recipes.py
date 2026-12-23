@@ -5,10 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strata import recipes, stress_app, stress_display
+from strata import recipes
 from strata.errors import Refused
+from strata.stressors import STRESSORS
 
-KNOWN_STRESSORS = {**stress_display.STRESSORS, **stress_app.STRESSORS}
+KNOWN_STRESSORS = STRESSORS
 
 
 class RecipeCase(unittest.TestCase):
@@ -44,6 +45,7 @@ class BuiltInTest(unittest.TestCase):
         self.assertEqual(no_tap, ["sweep"])
         sweep = recipes.load_recipe("sweep")
         self.assertEqual(sweep["stressorOrder"], "each")
+        self.assertGreater(-(-sweep["events"] // sweep["burst"]), len(sweep["stressors"]))  # one is applied between two bursts
         self.assertEqual(set(sweep["mix"]), {"scroll", "back"})
         for name in recipes.BUILT_IN:
             if name != "sweep":
@@ -233,12 +235,14 @@ class AimTest(RecipeCase):
         self.assertEqual(recipes.digest(recipes.check_recipe({}, "r.json")),
                          recipes.digest(recipes.check_recipe({"mix": {}}, "r.json")))
 
-    def test_only_the_taps_recipe_aims_at_elements(self):
+    def test_every_recipe_with_taps_aims_at_elements_but_fast(self):
         for name in recipes.BUILT_IN:
             with self.subTest(name=name):
                 recipe = recipes.load_recipe(name)
-                self.assertEqual(recipes.aim(recipe), "elements" if name == "taps" else "random")
-        self.assertEqual(recipes.load_recipe("taps")["aim"], "elements")
+                self.assertEqual(recipes.aim(recipe), "random" if name in ("fast", "sweep") else "elements")
+                if recipes.aim(recipe) == "elements":
+                    self.assertEqual(recipes.taps_per_step(recipe), 1)  # one look, one tap
+        self.assertTrue(recipes.load_recipe("sweep")["noTap"])
 
 
 class FollowKeyTest(RecipeCase):
@@ -254,7 +258,7 @@ class FollowKeyTest(RecipeCase):
                 self.assertEqual(recipe["follow"], follow)
 
     def test_follow_out_of_range_or_unknown_inner_key_is_refused(self):
-        bad = [{"depth": -1}, {"depth": 6}, {"depth": "2"}, {"depth": True}, {"stepsPerScreen": 0},
+        bad = [{"depth": -1}, {"depth": 6}, {"depth": "2"}, {"depth": True}, {"stepsPerScreen": -1},
                {"stepsPerScreen": 51}, {"stepsPerScreen": True}, {"levels": 2}, "2", None, [1]]
         for follow in bad:
             with self.subTest(follow=follow):
@@ -296,8 +300,11 @@ class FollowKeyTest(RecipeCase):
         recipe = recipes.load_recipe("taps")
         self.assertEqual(recipe["follow"], {"depth": 2, "stepsPerScreen": 5})
         self.assertEqual(recipe["tapsPerStep"], 1)
+        self.assertEqual(recipes.load_recipe("check")["follow"], {"depth": 1, "stepsPerScreen": 0})  # Back at once
+        with self.assertRaisesRegex(Refused, 'coverage needs "aim": "elements"'):
+            recipes.check_recipe({"coverage": True}, "here")
         for name in recipes.BUILT_IN:
-            if name != "taps":
+            if name not in ("taps", "check"):
                 self.assertNotIn("follow", recipes.load_recipe(name))
 
 

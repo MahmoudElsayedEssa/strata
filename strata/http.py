@@ -1,8 +1,7 @@
 """HTTP errors, loops and the app's own network figures (FR-DT7, FR-M5).
 
 The profile's patterns read the app's request, response and failed-call log lines. The
-tracker is fed the lines of one test (the caller gives them, or gives `start` and `end`
-device times and the tracker drops the others). Latency is the app's own figure from its
+tracker is fed the lines of one test. Latency is the app's own figure from its
 response line; with no duration in the line it is "not available", never zero.
 """
 import re
@@ -10,8 +9,9 @@ import urllib.parse
 from collections import deque
 from typing import Dict, List
 
-from . import detectors, redact
+from . import redact
 from .detectors import Detection
+from .logline import elapsed, parse
 
 DEFAULT_FAILED = r"^<-- HTTP FAILED: (?P<error>.+)$"
 LOOP_COUNT = 8
@@ -148,31 +148,30 @@ def _percentile(values, percent):
     return ordered[max(rank, 1) - 1]
 
 
-KILL_CAUSED = "SocketException: Socket closed"  # what the run 18-46-33 showed after the process_death stressor
+# Java says "Socket closed" only when the app itself closed it: a server that hangs up is "Connection reset" or "unexpected
+# end of stream", a lost network "Software caused connection abort". OkHttp shows a cancelled call as either of the two.
+CANCELLED = ("IOException: Canceled", "SocketException: Socket closed")
 
 
 class HttpTracker:
-    def __init__(self, patterns, loop_count=LOOP_COUNT, loop_seconds=LOOP_SECONDS, start=None, end=None):
+    def __init__(self, patterns, loop_count=LOOP_COUNT, loop_seconds=LOOP_SECONDS):
         self._request = re.compile(patterns["request"])
         self._response = re.compile(patterns["response"])
         self._failed = re.compile(patterns.get("failed") or DEFAULT_FAILED)
         self.loop_count = loop_count
         self.loop_seconds = loop_seconds
-        self._start = detectors.seconds(start) if start else None
-        self._end = detectors.seconds(end) if end else None
         self._pending = []  # unanswered requests, oldest first
         self._windows = {}  # endpoint -> deque of (seconds, time text)
         self._looping = set()
         self._stats = {}
         self._durations = {}
-        self._requests = self._errors = self._loops = self._cancelled = self._killed = 0
+        self._requests = self._errors = self._loops = self._cancelled = 0
         self._tracked = set()  # endpoints with their own entry (at most MAX_ENDPOINTS)
         self._overflow = False
-        self.killed_by_stress = False  # set by the observer: event 1 of a burst after a stressor that killed the app
 
     def feed(self, line) -> List[Detection]:
-        parsed = detectors.parse_line(line)
-        if not parsed or not self._in_test(parsed.time):
+        parsed = parse(line)
+        if not parsed:
             return []
         msg = parsed.msg.strip()
         found = self._failed.search(msg)
@@ -186,12 +185,6 @@ class HttpTracker:
             return self._on_response(parsed, found.groupdict())
         return []
 
-    def _in_test(self, time):
-        now = detectors.seconds(time)
-        if self._start is not None and detectors.elapsed(self._start, now) < 0:
-            return False
-        return self._end is None or detectors.elapsed(self._end, now) <= 0
-
     def _slot(self, name):
         """The name figures are kept under: the endpoint itself, or `other` once MAX_ENDPOINTS are tracked."""
         if name in self._tracked:
@@ -203,7 +196,7 @@ class HttpTracker:
         return OTHER
 
     def _entry(self, name):
-        return self._stats.setdefault(self._slot(name), {"requests": 0, "errors": 0, "loops": 0, "cancelled": 0, "killedByStress": 0})
+        return self._stats.setdefault(self._slot(name), {"requests": 0, "errors": 0, "loops": 0, "cancelled": 0})
 
     def _on_request(self, line, groups):
         method = (groups.get("method") or "?").upper()
@@ -219,9 +212,9 @@ class HttpTracker:
         if self._slot(name) != name:
             return []  # past the endpoint cap: not watched for loops
         window = self._windows.setdefault(name, deque())
-        now = detectors.seconds(line.time)
+        now = line.at
         window.append((now, line.time))
-        while detectors.elapsed(window[0][0], now) > self.loop_seconds + 1e-6:
+        while elapsed(window[0][0], now) > self.loop_seconds + 1e-6:
             window.popleft()
         if len(window) <= self.loop_count:
             self._looping.discard(name)
@@ -231,7 +224,7 @@ class HttpTracker:
         self._looping.add(name)
         self._loops += 1
         self._entry(name)["loops"] += 1
-        span = detectors.elapsed(window[0][0], now)
+        span = elapsed(window[0][0], now)
         detail = "%d requests in %.1f s (more than %d in %d s)" % (len(window), span, self.loop_count, self.loop_seconds)
         return [Detection("http-loop", name, name, [detail], window[0][1], line.pid, detail)]
 
@@ -280,15 +273,10 @@ class HttpTracker:
 
     def _on_failed(self, line, error):
         pending = self._take(line.tid)
-        if error.rstrip().endswith("IOException: Canceled"):  # the app closed the call itself (D13)
+        if error.rstrip().endswith(CANCELLED):  # the app closed the call itself (D13): its screen went away, or its process
             self._cancelled += 1
             if pending:
                 self._entry(pending["name"])["cancelled"] += 1
-            return []
-        if self.killed_by_stress and error.rstrip().endswith(KILL_CAUSED):  # Strata killed the app itself
-            self._killed += 1
-            if pending:
-                self._entry(pending["name"])["killedByStress"] += 1
             return []
         self._errors += 1
         detail = "request failed: " + error
@@ -309,7 +297,6 @@ class HttpTracker:
             "errors": self._errors,
             "loops": self._loops,
             "cancelled": self._cancelled,
-            "killedByStress": self._killed,
             "timed": len(every),
             "latencyP50Ms": _percentile(every, 50),
             "latencyP90Ms": _percentile(every, 90),

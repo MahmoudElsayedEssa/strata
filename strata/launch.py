@@ -8,14 +8,12 @@ sends the recorded input of one test and nothing a normal run would not.
 import dataclasses
 import json
 import os
-import re
 from pathlib import Path
 
-from strata import control, lock, manifest, prepare, replay as replays, results, runfolder, runner
-from strata.errors import Refused
+from strata import control, findings, lock, manifest, prepare, replay as replays, results, runfolder, runner
+from strata.errors import Refused, home_as_tilde
 
 _REPLAY_KEYS = ("target", "run", "untilFirst")
-_RUN_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _NOT_RUN = ("notrun", "blocked", "error")  # states of a test that never sent its bursts
 
 
@@ -24,7 +22,7 @@ _NOT_RUN = ("notrun", "blocked", "error")  # states of a test that never sent it
 def _holder(prepared, env):
     """The run id of a live run that holds the device (`""` when the lock does not name it in a plain way), else
     None; the lock file is read, never taken."""
-    path = lock.DeviceLock(prepared.serial, "launch", env.lock_folder).path
+    path = lock.DeviceLock(prepared.facts.key, "launch", env.lock_folder).path
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         pid = data["pid"]
@@ -33,7 +31,7 @@ def _holder(prepared, env):
         if not (env.alive or lock.pid_alive)(pid):
             return None
         name = data.get("run_id")
-        return name if isinstance(name, str) and _RUN_ID.fullmatch(name) else ""
+        return name if isinstance(name, str) and findings.RUN_ID.fullmatch(name) else ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return None  # missing or unreadable: the child takes the lock and refuses then
 
@@ -41,7 +39,7 @@ def _holder(prepared, env):
 def _not_started(options, env, folder, run_id, started_at, reason):
     """Nothing was started: the folder says so in a final `results.json`, so it never reads `running` or `starting`.
     When even that cannot be written, an empty folder is removed (never anything else)."""
-    reason = runner._home_as_tilde(reason)
+    reason = home_as_tilde(reason)
     try:
         runfolder.write_json(folder / runfolder.RESULTS,
                              results.refused(run_id, folder.name, {}, reason, 2, started_at))
@@ -70,6 +68,7 @@ def detach(options, env=None, tests=None):
             runner._profile_ref(options), serial=options.device, package=options.package,
             captures_off=options.no_captures, adb_path=env.adb_path, run=env.run, make_device=env.make_device,
             env=env.environ, journal_folder=env.journal_folder)
+        prepared.close()  # what follows needs no answer from the device; the child opens its own connection
         busy = _holder(prepared, env)
         if busy is not None:
             raise Refused("Run %s is using device %s; wait for it or stop it with `strata stop %s`."
@@ -213,7 +212,10 @@ def replay(options, env=None):
             runner._profile_ref(options), serial=options.device, package=options.package,
             captures_off=options.no_captures, adb_path=env.adb_path, run=env.run, make_device=env.make_device,
             env=env.environ, journal_folder=env.journal_folder)
-        cold = prepare.passive_backend(prepared)
+        try:
+            cold = prepare.passive_backend(prepared)
+        finally:
+            prepared.close()
         start = {"cold": True, "snapshot": None, "loggedIn": None,  # not known before the run: shown as not compared
                  "screen": {"id": test["screen"]["id"], "confirmed": None}}
         cls, differs = replays.classify(

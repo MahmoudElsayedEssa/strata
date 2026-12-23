@@ -10,7 +10,7 @@ from unittest import mock
 from strata import doctor
 from strata import device as device_module
 from strata.adb import AdbNotFound, DeviceTimeout
-from strata.evidence import DATE_COMMAND
+from strata.logline import CLOCK_COMMAND
 from strata.journal import STOP_MONKEY, Journal
 from strata.journal import file_name as journal_file_name
 from strata.lock import DeviceLock
@@ -31,6 +31,7 @@ PROFILE = {
     "name": "shop",
     "packages": [PACKAGE],
     "hosts": {"production": ["mab.etisalat.com.eg"], "test": ["stg.etisalat.eg"], "neutral": ["cdn.example.test"]},
+    "open": {"entry_activity": ".SplashActivity", "deeplink_template": "https://example.test/?screen={id}"},
     "login_activities": ["com.etisalat.view.login.LoginActivity"],
 }
 IDS = ["adb", "device", "app", "logged-in", "logs", "backend", "pending", "busy", "storage", "codesoul"]
@@ -272,7 +273,7 @@ class DoctorTest(unittest.TestCase):
         self.assertFalse(self.lock_folder.exists())  # nothing was locked: nothing was changed
         self.assertIsNone(plain["backend"]["decidedAt"])
         seen = []
-        answers = self.answers(**{DATE_COMMAND: CLOCK_NOW})
+        answers = self.answers(**{CLOCK_COMMAND: CLOCK_NOW})
         device = FakeDevice(answers=answers, streams=[[log_line(50, APP_PID, request("https://stg.etisalat.eg/api/profile"))]])
         app_launch = prepare_launch(device)
         device.on(app_launch, lambda: seen.append(sorted(p.name for p in self.lock_folder.glob("*.lock"))))
@@ -294,8 +295,24 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(self.states(result)["backend"], "warning")
             self.assertIn("run-other", self.by_id(result)["backend"]["detail"])
 
+    def test_after_a_launch_the_app_is_judged_as_the_launch_left_it(self):
+        ps = "PID RSS NAME\n999 1000 system_server"
+        answers = self.answers(**{CLOCK_COMMAND: CLOCK_NOW, FRONT_COMMAND: written("activities-launcher.txt"), PS_COMMAND: ps,
+                                  RECENT: written("logcat-other-apps-only.txt")})
+        device = FakeDevice(answers=answers, streams=[[log_line(50, APP_PID, request("https://stg.etisalat.eg/api/profile"))]])
+
+        def starts():
+            device.answers.update({key: value for key, value in self.answers().items() if key in (FRONT_COMMAND, PS_COMMAND, RECENT)})
+
+        device.on(prepare_launch(device), starts)
+        clock = Clock()
+        result = self.check(device=device, launch=True, clock=clock.clock, sleep=clock.sleep, spawn=inline)
+        self.assertEqual({id: self.states(result)[id] for id in ("logged-in", "logs", "backend")},
+                         {"logged-in": "ok", "logs": "ok", "backend": "ok"})
+        self.assertEqual([entry["id"] for entry in result["checks"]], IDS)  # shown in the same order as without a launch
+
     def test_a_cold_start_that_fails_is_a_backend_warning(self):
-        device = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+        device = FakeDevice(answers=self.answers(**{CLOCK_COMMAND: CLOCK_NOW}), streams=[[]])
         held = []
 
         def fails(*args):
@@ -365,7 +382,7 @@ class DoctorTest(unittest.TestCase):
     def test_launch_with_a_lock_folder_that_cannot_be_made_falls_back_to_the_guess(self):
         blocker = self.tmp / "not-a-folder"
         blocker.write_text("a file where the lock folder should be", encoding="utf-8")
-        device = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+        device = FakeDevice(answers=self.answers(**{CLOCK_COMMAND: CLOCK_NOW}), streams=[[]])
         result = self.check(device=device, launch=True, lock_folder=blocker, spawn=inline)
         self.assertEqual([c for c in device.log if c.startswith(("am ", "stream "))], [])
         backend = self.by_id(result)["backend"]
@@ -379,7 +396,7 @@ class DoctorTest(unittest.TestCase):
     def test_launch_waits_while_changes_from_an_earlier_run_are_pending(self):
         self.leftover_journal()
         device = self.device
-        device.answers.update({DATE_COMMAND: CLOCK_NOW})
+        device.answers.update({CLOCK_COMMAND: CLOCK_NOW})
         device.streams.append([])
         result = self.check(device=device, launch=True, spawn=inline)
         self.assertEqual([c for c in device.log if c.startswith(("am ", "stream "))], [])
@@ -393,14 +410,14 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(result["pending"], [{"key": "font", "original": "1.0"}])
         with self.subTest("a journal that cannot be read holds the launch back too"):
             (self.journal_folder / (SERIAL + ".json")).write_text("{not json", encoding="utf-8")
-            broken = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+            broken = FakeDevice(answers=self.answers(**{CLOCK_COMMAND: CLOCK_NOW}), streams=[[]])
             again = self.check(device=broken, launch=True, spawn=inline)
             self.assertEqual([c for c in broken.log if c.startswith(("am ", "stream "))], [])
             self.assertEqual(self.states(again)["backend"], "warning")
 
     def test_a_change_journaled_while_the_lock_is_taken_holds_the_launch_back(self):
         device = self.device
-        device.answers.update({DATE_COMMAND: CLOCK_NOW})
+        device.answers.update({CLOCK_COMMAND: CLOCK_NOW})
         device.streams.append([])
         original = DeviceLock.acquire
         other = FakeDevice(answers=self.answers())
@@ -432,7 +449,7 @@ class DoctorTest(unittest.TestCase):
                 (self.journal_folder / (SERIAL + ".json")).write_text("{not json", encoding="utf-8")
                 return original(lock)
 
-            broken = FakeDevice(answers=self.answers(**{DATE_COMMAND: CLOCK_NOW}), streams=[[]])
+            broken = FakeDevice(answers=self.answers(**{CLOCK_COMMAND: CLOCK_NOW}), streams=[[]])
             with mock.patch.object(DeviceLock, "acquire", acquire_after_a_bad_write):
                 again = self.check(device=broken, launch=True, spawn=inline)
             self.assertEqual([c for c in broken.log if c.startswith(("am ", "stream "))], [])
@@ -480,20 +497,12 @@ class DoctorTest(unittest.TestCase):
         odd = "192.168.1.5:5555"
         text = (ADB_LISTS / "devices-one.txt").read_text(encoding="utf-8").replace(SERIAL, odd)
         self.journal_folder.mkdir()
-        new_name, old_name = journal_file_name(odd), odd + ".json"
-        self.assertNotEqual(new_name, old_name)
+        new_name = journal_file_name(odd)
         (self.journal_folder / new_name).write_text("{not json", encoding="utf-8")
         broken = self.check(listing_text=text)
         detail = self.by_id(broken)["pending"]["detail"]
         self.assertEqual(self.states(broken)["pending"], "failure")
         self.assertIn(new_name, detail)
-        self.assertNotIn(old_name, detail)
-        with self.subTest("a file under the old raw name is named when it is the one that cannot be read"):
-            (self.journal_folder / new_name).unlink()
-            (self.journal_folder / old_name).write_text("{not json", encoding="utf-8")
-            old_only = self.check(listing_text=text)
-            self.assertEqual(self.states(old_only)["pending"], "failure")
-            self.assertIn(old_name, self.by_id(old_only)["pending"]["detail"])
         with self.subTest("a serial the journal refuses as a file name never raises"):
             for odd_serial in ("a/b", "..\\x", "/abs"):
                 listing_odd = (ADB_LISTS / "devices-one.txt").read_text(encoding="utf-8").replace(SERIAL, odd_serial)
@@ -510,15 +519,11 @@ class DoctorTest(unittest.TestCase):
         for name, device in (("API 25", FakeDevice(answers=self.answers(getprop=old))), ("no answer", self.timing_out())):
             with self.subTest(name):
                 result = self.check(device=device)
-                self.assertEqual([entry["id"] for entry in result["checks"]], ["adb", "device", "pending", "busy", "codesoul"])
+                self.assertEqual([entry["id"] for entry in result["checks"]], ["adb", "device", "codesoul"])
                 self.assertEqual(self.states(result)["device"], "failure")
-                self.assertEqual(self.states(result)["pending"], "warning")
-                self.assertEqual(self.states(result)["busy"], "warning")
-                self.assertEqual(result["pending"], [{"key": "font", "original": "1.0"}])
-                for left_out in ("app", "logged-in", "logs", "backend", "storage"):
+                # the journal and the lock carry a name that only the device can say: never "nothing is waiting" on a guess
+                for left_out in ("app", "logged-in", "logs", "backend", "pending", "busy", "storage"):
                     self.assertIn(left_out, self.by_id(result)["device"]["detail"])
-                for ran in ("pending", "busy"):
-                    self.assertNotIn(ran, self.by_id(result)["device"]["detail"])
 
     def timing_out(self):
         device = FakeDevice(answers=self.answers())

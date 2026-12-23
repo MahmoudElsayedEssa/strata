@@ -8,7 +8,7 @@ Code, types, tests and git history are the source of truth. A doc earns its plac
 | Where work stands | [STATE.md](../STATE.md) | Under 30 lines; the lead updates it at the end of each session. |
 | Work in progress | [tasks/](../tasks/README.md) | One `T-NNN-name.md` per task: brief, Contract, log, handoff. |
 | How agents work | [autopilot.md](autopilot.md) | Roles, the loop, routing, escalation, proof, stop rules. |
-| How to do the work well | [guides/](guides/) | Planning, testing, code, review, this machine. Real examples from this repo; improve a guide when a review finding repeats. |
+| How to do the work well | [guides/](guides/) | Quality, planning, testing, code, review, this machine. Real examples from this repo; improve a guide when a review finding repeats. |
 | Tests that already fail | [known-failures.md](known-failures.md) | The gate subtracts these. Remove a line when its test is fixed. |
 | Decisions | [decisions/](decisions/README.md) | One ADR per decision. Never rewrite an accepted ADR; supersede it. |
 | Lessons from running this setup | [LESSONS.md](LESSONS.md) | Why each rule exists. |

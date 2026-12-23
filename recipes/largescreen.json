@@ -2,8 +2,10 @@
   "name": "largescreen",
   "description": "Taps while the display size changes to a large screen and back.",
   "noTap": false,
-  "events": 600,
-  "burst": 60,
+  "aim": "elements",
+  "tapsPerStep": 1,
+  "events": 240,
+  "burst": 30,
   "throttleMs": 250,
   "mix": {
     "tap": 60,

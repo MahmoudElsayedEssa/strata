@@ -1,0 +1,3 @@
+#!/bin/sh
+# `monkey` on the simulated device
+exec "$SIM_PYTHON" "$SIM_HERE/monkey.py" "$@"

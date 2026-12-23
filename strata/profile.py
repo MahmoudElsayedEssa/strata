@@ -9,31 +9,37 @@ import re
 import unicodedata
 from pathlib import Path
 
+from strata import SCHEMA
 from strata import redact
 from strata.errors import Refused
 
 PROFILES = Path(__file__).resolve().parent.parent / "profiles"
 PROFILE_FILE = "profile.json"
 CATALOGUE_FILE = "catalogue.json"
-SCHEMA = "strata/1"
 DEFAULT_FAILED = r"^<-- HTTP FAILED: (?P<error>.+)$"
 
 KEYS = (
     "schema", "name", "packages", "launcher_activity", "hosts", "http_patterns", "http_tags",
     "redact_patterns", "no_capture_screens", "login_activities", "blocked_screens",
-    "app_frame_prefixes", "open", "snapshot", "hot_battery_c", "codesoul", "source",
+    "safe_buttons", "safe_web_views", "app_frame_prefixes", "open", "snapshot", "hot_battery_c", "codesoul", "source",
 )
 REQUIRED = ("packages", "hosts")
 HOST_KINDS = ("production", "test", "neutral")
 HTTP_GROUPS = {"request": ("method", "url"), "response": ("status", "url"), "failed": ("error",)}
 SOURCE_GROUPS = {"registry_pattern": ("id", "cls"), "endpoint_pattern": ("method", "path")}
-LIST_KEYS = ("redact_patterns", "no_capture_screens", "login_activities", "blocked_screens", "app_frame_prefixes")
+LIST_KEYS = ("redact_patterns", "no_capture_screens", "login_activities", "blocked_screens", "app_frame_prefixes",
+             "safe_buttons", "safe_web_views")
 
 ENTRY_KEYS = ("id", "name", "open", "expectedActivity", "confirm", "keywords", "marker", "gatedBy",
               "blocked", "noCapture", "alsoActivities", "source", "evidence")
 OPEN_KINDS = ("app", "deeplink", "activity")
 CONFIRMS = ("activity", "marker", "unconfirmed")
 SOURCES = ("codesoul", "source-files", "person")
+
+
+# What Android takes as a name; all of these reach a shell on the device.
+_PACKAGE = re.compile(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+", re.ASCII)
+_CLASS = re.compile(r"\.?[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*", re.ASCII)
 
 
 def _fail(where, key, problem):
@@ -130,7 +136,7 @@ def _open_block(value, where):
     _check_unknown(value, ("entry_activity", "deeplink_template"), where, "open.")
     entry = value.get("entry_activity")
     template = value.get("deeplink_template")
-    if entry is not None and (not isinstance(entry, str) or not entry):
+    if entry is not None and (not isinstance(entry, str) or not _CLASS.fullmatch(entry)):
         _fail(where, "open.entry_activity", "must be an activity class name.")
     if template is not None and (not isinstance(template, str) or "{id}" not in template):
         _fail(where, "open.deeplink_template", "must be a text holding {id}.")
@@ -160,7 +166,7 @@ def _launcher(value, packages, where):
     if value is None:
         return None
     package = value.split("/", 1)[0] if isinstance(value, str) and "/" in value else None
-    if not package or not value.split("/", 1)[1]:
+    if not package or not _CLASS.fullmatch(value.split("/", 1)[1]):
         _fail(where, "launcher_activity", f"must look like <package>/<.Class>, got {value!r}.")
     if package not in packages:
         _fail(where, "launcher_activity",
@@ -226,6 +232,9 @@ def load_profile(name_or_path):
         _fail(where, "schema", f"must be \"{SCHEMA}\".")
 
     packages = _text_list(data["packages"], where, "packages", allow_empty=False)
+    for package in packages:
+        if not _PACKAGE.fullmatch(package):
+            _fail(where, "packages", f"{package!r} is not a package name.")
     http_tags = _text_list(data.get("http_tags", list(redact.HTTP_TAGS)), where, "http_tags", allow_empty=False)
     lists = {key: _text_list(data.get(key, []), where, key) for key in LIST_KEYS}
     for i, pattern in enumerate(lists["redact_patterns"]):
@@ -267,7 +276,7 @@ def _entry_list(entry, key, where, ident, shape):
     return {k: _text_list(value.get(k, []), where, f"{ident}.{key}.{k}") for k in ("ids", "texts")}
 
 
-def _check_entry(raw, index, where):
+def _check_entry(raw, index, where, links):
     if not isinstance(raw, dict):
         _fail(where, f"screens[{index}]", "must be an object.")
     ident = raw.get("id") if isinstance(raw.get("id"), str) and raw.get("id") else f"screens[{index}]"
@@ -281,8 +290,12 @@ def _check_entry(raw, index, where):
     opening = entry.get("open")
     if not isinstance(opening, dict) or opening.get("kind") not in OPEN_KINDS:
         _fail(where, f"{ident}.open.kind", f"must be one of {', '.join(OPEN_KINDS)}.")
-    if opening["kind"] == "activity" and not (isinstance(opening.get("activity"), str) and opening["activity"]):
-        _fail(where, f"{ident}.open.activity", "is needed when open.kind is \"activity\".")
+    if opening["kind"] == "activity" and not (isinstance(opening.get("activity"), str) and _CLASS.fullmatch(opening["activity"])):
+        _fail(where, f"{ident}.open.activity", "must be an activity class name when open.kind is \"activity\".")
+    if opening["kind"] == "deeplink" and not links.get("entry_activity"):
+        _fail(where, f"{ident}.open", "a deeplink needs the profile's open.entry_activity, the activity it is sent to.")
+    if opening["kind"] == "deeplink" and not (opening.get("url") or links.get("deeplink_template")):
+        _fail(where, f"{ident}.open.url", "is needed when the profile has no open.deeplink_template.")
     _check_unknown(opening, ("kind", "url", "activity", "extras"), where, f"{ident}.open.")
     if "url" in opening and not isinstance(opening["url"], str):
         _fail(where, f"{ident}.open.url", "must be a text.")
@@ -332,7 +345,7 @@ def load_catalogue(profile):
         _fail(where, "schema", f"must be \"{SCHEMA}\".")
     screens, seen = [], {}
     for index, raw in enumerate(data["screens"]):
-        entry = _check_entry(raw, index, where)
+        entry = _check_entry(raw, index, where, profile.get("open") or {})
         folded = entry["id"].casefold()
         if folded in seen:
             _fail(where, entry["id"], f"has the same id as \"{seen[folded]}\" apart from letter case "

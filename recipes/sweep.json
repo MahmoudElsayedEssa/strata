@@ -2,7 +2,7 @@
   "name": "sweep",
   "description": "Opens and scrolls each screen, then applies every stressor once.",
   "noTap": true,
-  "events": 120,
+  "events": 180,
   "burst": 20,
   "throttleMs": 600,
   "mix": {

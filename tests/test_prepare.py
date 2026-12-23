@@ -9,11 +9,12 @@ from unittest import mock
 
 from strata import backend, device as device_module, prepare
 from strata.adb import AdbNotFound, DeviceTimeout
+from strata.stressors import STRESSORS
 from strata.errors import NotRestored, Refused
-from strata.evidence import DATE_COMMAND
+from strata.logline import CLOCK_COMMAND, parse
 from strata.journal import STOP_MONKEY, Entry, Journal
 from strata.lock import DeviceLock
-from tests.fakes import FakeDevice
+from tests.fakes import FakeDevice, inline
 from tests.test_device import fixture, phone_answers
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -33,6 +34,7 @@ PROFILE = {
     "name": "shop",
     "packages": [PACKAGE],
     "hosts": {"production": ["mab.etisalat.com.eg"], "test": ["stg.etisalat.eg"], "neutral": ["cdn.example.test"]},
+    "open": {"entry_activity": ".SplashActivity", "deeplink_template": "https://example.test/?screen={id}"},
     "no_capture_screens": ["PinEntryActivity"],
 }
 
@@ -85,10 +87,6 @@ class Clock:
 
     def sleep(self, seconds):
         self.now += seconds
-
-
-def inline(target):
-    target()
 
 
 class PrepareTest(unittest.TestCase):
@@ -277,6 +275,26 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(self.device.settings["system font_scale"], "1.0")
         self.assertFalse((self.journal_folder / (SERIAL + ".json")).exists())
 
+    def test_a_phone_that_an_earlier_run_had_left_changed_is_described_as_it_is_now(self):
+        """The facts go into the manifest, and a density that was a leftover must never be what is put back at the end."""
+        self.leftover_journal()
+        self.device.answers["wm density"] = "Physical density: 480\nOverride density: 240"
+        prepared = self.open()
+        self.assertEqual(prepared.facts.density_override, 240)
+        self.device.answers["wm density"] = "Physical density: 480"  # as the restore leaves it
+        prepare.take_device(prepared, "run-mine", self.lock_folder)
+        self.assertIsNone(prepared.facts.density_override)
+
+    def test_a_device_that_is_refused_is_closed(self):
+        """The page asks again after each change of its form: an open shell each time would pile up."""
+        for name, answers, trouble in (("no such app", {"pm path com.none": ""}, Refused), ("odd", {}, ZeroDivisionError)):
+            closed = []
+            device = FakeDevice(answers=dict(self.device.answers, **answers))
+            device.close = lambda: closed.append(1)
+            with self.subTest(name), mock.patch.object(prepare.device_module, "read_app", side_effect=trouble("no")), self.assertRaises(trouble):
+                self.open(device=device)
+            self.assertEqual(closed, [1])
+
     def test_entries_written_while_waiting_for_the_lock_are_restored_not_lost(self):
         # run A holds the lock with E1, then journals E2 and dies; B loaded [E1] before it got the lock
         self.leftover_journal()
@@ -407,10 +425,10 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(prepare.setting_keys([test()], set()), ["screen timeout"])
         self.assertEqual(prepare.setting_keys([test(permission_revoke=1, large_screen=0.1)], set()),
                          ["app permissions", "screen size and density", "screen timeout"])
-        self.assertEqual(prepare.SETTING_WORDS["dont_keep_activities"], "don't keep activities")
+        self.assertEqual(prepare.setting_keys([test(dont_keep_activities=1)], set()), ["don't keep activities", "screen timeout"])
 
     def test_setting_keys_skip_a_chance_that_is_not_a_number(self):
-        stressors = {name: True for name in prepare.SETTING_WORDS}
+        stressors = {name: True for name in STRESSORS}
         tests = [{"id": "t1", "recipe": {"name": "r", "stressors": stressors}}]
         self.assertEqual(prepare.setting_keys(tests, set()), ["screen timeout"])
         for bad in ("1", float("nan"), 10 ** 400, None, 0, -1):
@@ -444,7 +462,7 @@ class PrepareTest(unittest.TestCase):
     def cold(self, lines, wait_s=prepare.COLD_START_S, answers=None):
         """A cold start on a device whose app is process APP_PID; returns (prepared, result, clock)."""
         self.device.streams = [list(lines)]
-        self.device.answers.update({DATE_COMMAND: CLOCK_NOW, PS: "PID RSS NAME\n%d 1000 %s" % (APP_PID, PACKAGE)})
+        self.device.answers.update({CLOCK_COMMAND: CLOCK_NOW, PS: "PID RSS NAME\n%d 1000 %s" % (APP_PID, PACKAGE)})
         self.device.answers.update(answers or {})
         prepared = self.started()
         clock = Clock()
@@ -462,6 +480,7 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(result.backend.cls, "test")
         self.assertEqual(result.calls, {"stg.etisalat.eg": 2, "cdn.example.test": 1})
         self.assertEqual(sorted(host for host, _ in result.backend.evidence), ["cdn.example.test", "stg.etisalat.eg"])
+        self.assertEqual(result.log_time, parse(lines[-1]).time)  # the observer reads the log on from here
         self.assertRegex(result.decided_at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 
     def test_cold_start_stops_waiting_at_a_production_host(self):
@@ -512,6 +531,15 @@ class PrepareTest(unittest.TestCase):
             result = prepare.passive_backend(self.open())
             self.assertEqual(result.backend.note, prepare.PASSIVE_NOTE)
 
+    def test_cold_start_ends_when_the_class_is_clear_and_the_app_is_quiet(self):
+        for host, cls, whole in (("stg.etisalat.eg", "test", False), ("api.dev.example.org", "unknown", False), ("cdn.example.test", "unknown", True)):
+            _, result, clock = self.cold([log_line(50, APP_PID, request("https://%s/a" % host))])
+            with self.subTest(host):
+                self.assertEqual(result.backend.cls, cls)
+                # a host that is not in the profile will not become a test host; after a neutral one a test host may still come
+                self.assertEqual(clock.now >= prepare.COLD_START_S, whole)
+                self.assertGreaterEqual(clock.now, prepare.QUIET_S)
+
     def test_cold_start_with_no_calls_is_unknown(self):
         prepared, result, clock = self.cold([log_line(50, APP_PID, "onCreate", tag="MainActivity")])
         self.assertEqual(result.backend.cls, "unknown")
@@ -530,13 +558,13 @@ class PrepareTest(unittest.TestCase):
         with self.subTest("an unreadable device clock closes the question without a log stream"):
             self.device.before.clear()
             self.device.log.clear()
-            device = FakeDevice(answers=self.answers(**{DATE_COMMAND: "", PS: ""}))
+            device = FakeDevice(answers=self.answers(**{CLOCK_COMMAND: "", PS: ""}))
             self.device = device
             prepared = self.started()
             clock = Clock()
             result = prepare.cold_start(prepared, clock.clock, clock.sleep, inline)
             self.assertEqual(result.backend.cls, "unknown")
-            self.assertIn("device clock unreadable", result.backend.note)
+            self.assertIn("device clock could not be read", result.backend.note)
             self.assertFalse([c for c in device.log if c.startswith("stream ")])
 
     def test_cold_start_force_stops_then_starts_the_log_then_launches(self):
@@ -544,8 +572,8 @@ class PrepareTest(unittest.TestCase):
         log = self.device.log
         launch = log.index(prepared.app.launch_command)
         stream = next(i for i, c in enumerate(log) if c.startswith("stream logcat"))
-        self.assertLess(log.index("am force-stop " + PACKAGE), log.index(DATE_COMMAND))
-        self.assertLess(log.index(DATE_COMMAND), stream)
+        self.assertLess(log.index("am force-stop " + PACKAGE), log.index(CLOCK_COMMAND))
+        self.assertLess(log.index(CLOCK_COMMAND), stream)
         self.assertLess(stream, launch)
         self.assertLess(launch, log.index(PS))  # the app's processes are read after it started
         self.assertIn("-T '12-16 17:08:48.123'", log[stream])

@@ -79,11 +79,6 @@ def parse_proc_lives(text: str) -> Dict[int, Tuple[Optional[int], int]]:
     return lives
 
 
-def parse_proc_stat(text: str) -> Dict[int, int]:
-    """`{pid: utime + stime}` in clock ticks, from one or more `/proc/<pid>/stat` lines; other lines are skipped."""
-    return {pid: ticks for pid, (_, ticks) in parse_proc_lives(text).items()}
-
-
 def _ps_rows(text: str) -> Dict[int, Tuple[int, str]]:
     """`{pid: (RSS in KB, name)}` for every well-formed row of `ps -A -o PID,RSS,NAME`; the header and noise are skipped."""
     rows = {}
@@ -111,19 +106,13 @@ def parse_meminfo_pss(text: str) -> Optional[int]:
     return int(found.group(1)) if found else None
 
 
-def parse_launch_ms(text: str) -> Optional[int]:
-    """`TotalTime` of `am start -W`; None when the app was not started (TotalTime 0) or there is none."""
-    found = _search(r"^\s*TotalTime:\s*(\d+)", text)
-    return int(found.group(1)) if found and int(found.group(1)) > 0 else None
-
-
 def _stat_files(pids: Sequence[int]) -> str:
     return " ".join(f"/proc/{int(pid)}/stat" for pid in pids) or "/dev/null"
 
 
 def start_command(package: str, pids: Sequence[int] = ()) -> str:
     """The one shell call of a test start (NFR-3): reset the frame counters, read CPU ticks, read total PSS."""
-    return f"dumpsys gfxinfo {package} reset; echo {SEPARATOR}; cat {_stat_files(pids)}; echo {SEPARATOR}; dumpsys meminfo {package}"
+    return f"dumpsys gfxinfo {package} reset; echo {SEPARATOR}; cat {_stat_files(pids)}; echo {SEPARATOR}; dumpsys meminfo {package}; echo {SEPARATOR}; dumpsys battery"
 
 
 def boundary_command(package: str, pids: Sequence[int], pss: bool = False) -> str:
@@ -131,7 +120,7 @@ def boundary_command(package: str, pids: Sequence[int], pss: bool = False) -> st
     stat = _stat_files(pids)
     command = f"dumpsys gfxinfo {package}; echo {SEPARATOR}; cat {stat}; echo {SEPARATOR}; {PS_COMMAND}"
     if pss:
-        command += f"; echo {SEPARATOR}; dumpsys meminfo {package}"
+        command += f"; echo {SEPARATOR}; dumpsys meminfo {package}; echo {SEPARATOR}; dumpsys battery"
     return command
 
 
@@ -151,49 +140,21 @@ def _mb(kb: Optional[float]) -> Optional[float]:
     return None if kb is None else round(kb / 1024, 1)
 
 
-def noise(heap_dumped: bool, temp_start_c: Optional[float], temp_end_c: Optional[float], hot_c: float = HOT_BATTERY_C) -> List[str]:
-    """FR-M7: flags that say frames and CPU of this test are skewed. Hot means at or above `hot_c`."""
-    flags = []
-    if heap_dumped:
-        flags.append("heap-dump")
-    if any(t is not None and t >= hot_c for t in (temp_start_c, temp_end_c)):
-        flags.append("hot-device")
-    return flags
-
-
-def context(
-    build_type: Optional[str],
-    version_code: Optional[int],
-    backend: str,
-    temp_start_c: Optional[float],
-    temp_end_c: Optional[float],
-    model: Optional[str] = None,
-) -> dict:
-    """FR-M6: what a number was measured on, and the sentence that says it compares only to the same."""
-    notes = {}
-    for key, value in (("batteryTempStartC", temp_start_c), ("batteryTempEndC", temp_end_c)):
-        if value is None:
-            notes[key] = "battery temperature not available"
-    return {
-        "device": model,
-        "buildType": build_type,
-        "versionCode": version_code,
-        "backend": backend,
-        "batteryTempStartC": temp_start_c,
-        "batteryTempEndC": temp_end_c,
-        "note": COMPARE_NOTE,
-        "notes": notes,
-    }
+def parse_battery_c(text: str) -> Optional[float]:
+    """Degrees Celsius from `dumpsys battery`, which gives tenths."""
+    found = _search(r"^\s*temperature:\s*(-?\d+)", text)
+    return int(found.group(1)) / 10 if found else None
 
 
 class Meter:
     """Measures one test. Reads the device only inside `start_test` and `boundary`."""
 
-    def __init__(self, device, package: str, clk_tck: int = CLK_TCK):
+    def __init__(self, device, package: str, clk_tck: int = CLK_TCK, hot_c: float = HOT_BATTERY_C):
         if not isinstance(package, str) or not PACKAGE_NAME.fullmatch(package):
             raise ValueError(f"not a package name: {package!r} (letters, digits and underscores in dotted parts)")
         self.device = device
         self.package = package
+        self.hot_c = hot_c
         self.clk_tck = clk_tck if clk_tck and clk_tck > 0 else CLK_TCK
         self._reset()
 
@@ -212,7 +173,7 @@ class Meter:
         self._pss_start = None  # type: Optional[int]
         self._pss_end = None  # type: Optional[int]
         self._launches = []  # type: List[Optional[int]]
-        self._noise = []  # type: List[str]
+        self._battery = {"start": None, "end": None}  # type: Dict[str, Optional[float]]  # degrees Celsius
         self._why = {}  # type: Dict[str, str]
         self._ran = False
 
@@ -231,11 +192,12 @@ class Meter:
         """
         self._reset()
         self._ran = True
-        output = self._ask(start_command(self.package, pids), ("frames", "cpu", "pssStartMb"))
+        output = self._ask(start_command(self.package, pids), ("frames", "cpu", "pssStartMb", "batteryC"))
         if "frames" in self._why:  # the call failed: no reset, no starting reading
             self._start_failed = self._why["frames"]
         parts = output.split(SEPARATOR)
-        parts += [""] * (3 - len(parts))
+        parts += [""] * (4 - len(parts))
+        self._battery["start"] = parse_battery_c(parts[3])
         lives = parse_proc_lives(parts[1])
         self._base = {(pid, start): ticks for pid, (start, ticks) in lives.items()}
         self._life = {pid: start for pid, (start, _) in lives.items()}
@@ -248,16 +210,17 @@ class Meter:
         """Read frames, CPU and RSS in one call; `events` is how many events the burst sent."""
         self._ran = True
         self._events += events
-        figures = ("frames", "cpu", "rssPeakMb") + (("pssEndMb",) if pss else ())
+        figures = ("frames", "cpu", "rssPeakMb") + (("pssEndMb", "batteryC") if pss else ())
         output = self._ask(boundary_command(self.package, pids, pss), figures)
         parts = output.split(SEPARATOR)
-        parts += [""] * (4 - len(parts))
-        gfx, stat, ps, meminfo = parts[:4]
+        parts += [""] * (5 - len(parts))
+        gfx, stat, ps, meminfo, battery = parts[:5]
         self._take_frames(gfx)
         self._take_cpu(stat, pids)
         rss = self._take_rss(ps)
         if pss:
             self._pss_end = parse_meminfo_pss(meminfo)
+            self._battery["end"] = parse_battery_c(battery)
             if self._pss_end is None:
                 self._why.setdefault("pssEndMb", "total PSS not found in dumpsys meminfo")
         return {"rssMb": rss, "pssMb": _mb(self._pss_end) if pss else None}
@@ -323,28 +286,12 @@ class Meter:
         """
         return list(self._pids)
 
-    def record_launch(self, am_start_output: str) -> None:
-        """FR-M4: keep `TotalTime` of one `am start -W` (launch or reopen)."""
-        ms = parse_launch_ms(am_start_output)
-        if ms is None and "not started" in am_start_output:
-            self.record_launch_ms(None, "launch time not available: the app was already running (Activity not started)")
-        else:
-            self.record_launch_ms(ms)
-
     def record_launch_ms(self, ms: Optional[int], why: Optional[str] = None) -> None:
         """FR-M4: keep a launch time read elsewhere; None is kept with a note."""
         self._ran = True
         if ms is None:
             self._why["launchMs"] = why or "launch time not available: no TotalTime in the am start output"
         self._launches.append(ms)
-
-    def noise(self, heap_dumped: bool, temp_start_c: Optional[float], temp_end_c: Optional[float], hot_c: float = HOT_BATTERY_C) -> List[str]:
-        self._noise = noise(heap_dumped, temp_start_c, temp_end_c, hot_c)
-        return list(self._noise)
-
-    def context(self, *args, **kwargs) -> dict:
-        """FR-M6; same as the module function `context`."""
-        return context(*args, **kwargs)
 
     def _frames(self) -> dict:
         lives = self._lives + ([self._current] if self._current else [])
@@ -419,6 +366,10 @@ class Meter:
             notes["cpu"] = f"{self._start_failed}; no starting reading, CPU may include time before the test"
         elif cpu["seconds"] is not None and cpu["atLeast"]:
             notes["cpu"] = "at least: a process ended during a burst and the rest of its CPU time was lost"
+        if None in self._battery.values():
+            notes["batteryC"] = self._why.get("batteryC", "battery temperature not available")
+        hot = any(value is not None and value >= self.hot_c for value in self._battery.values())
         if None in self._launches:
             notes["launchMs"] = self._why.get("launchMs", "launch time not available")
-        return {"frames": frames, "cpu": cpu, "memory": memory, "launchMs": list(self._launches), "noise": list(self._noise), "notes": notes}
+        return {"frames": frames, "cpu": cpu, "memory": memory, "launchMs": list(self._launches), "batteryC": dict(self._battery),
+                "noise": ["hot-device"] if hot else [], "notes": notes}  # FR-M7; the observer adds a heap dump

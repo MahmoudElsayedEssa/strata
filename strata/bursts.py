@@ -1,37 +1,32 @@
 """One test, burst by burst (FR-I1, I2, I4, I5, K1 to K6, ST0, ST1, F3, F6, M).
 
-`run_test(session, test)` opens the screen, then per burst: saves the event list, sends it through Monkey in steps
-(`events.split_steps`; before each step the front and the task depth are read, and no step goes out when the front is
-not the app's own screen, a Back is left out when the task holds fewer than two screens), reads the measurements once, looks at what Monkey and the detectors found, checks the boundary, undoes the last stressor
-and applies the next one. Nothing is read from the device while Monkey runs. A device problem or a failure inside
-Strata ends only this test, in exactly one state (FR-K6); the plan goes on (the engine's job).
+`run_test(session, test)` opens the screen, then per burst: sends the event list through Monkey in steps, reads the
+measurements once, looks at what Monkey and the detectors found, checks the boundary, undoes the last stressor and applies
+the next one. Nothing is read from the device while Monkey runs. A device problem or a failure inside Strata ends only this
+test, in exactly one state (FR-K6); the plan goes on (the engine's job).
+
+A step (`_ready`, then `_send`) is at most 20 events. Before each one the screen in front is read: input goes to the tested
+screen, or with a recipe that follows to a screen its taps opened, and nowhere else. A `Cut` ends the burst. `strata.aim`
+says which elements may be tapped, `strata.flow` records which screens were reached.
 """
 from pathlib import Path
 
-import os
-import re
-
-from strata import elements, events, flow, measure, monkey, ready, recipes, redact, screens
-from strata.adb import DeviceTimeout
-from strata.boundary import BACK_COMMAND, Boundary, _listed
-from strata.captures import make_private_folder
-from strata.engine import blank_result
+from strata import activities, aim, coverage, cuts, events, flow, measure, monkey, ready, recipes, redact, screens
+from strata.adb import DeviceError
+from strata.boundary import BACK_COMMAND, Boundary
+from strata.cuts import Cut
+from strata.detectors import SEVERE
+from strata.engine import HOOKS, blank_result, settle
+from strata.errors import home_as_tilde
 from strata.guard import Guard
 from strata.observe import BACKEND_CHANGED
 
 MAX_FAILED_REOPENS = 3  # in a row (FR-K2)
 MAX_RECOVERIES = 10     # the 11th crash ends the test (FR-K2)
 MAX_EMPTY_CUTS = 3      # bursts in a row that Strata cut before any input landed (FR-K2)
-RECOVERY_KINDS = ("crash", "native-crash", "anr", "process-death")
-DEFAULT_EVENTS = 1000
-DEFAULT_BURST = 100
-DEFAULT_THROTTLE_MS = 250
-EXPECTED_AFTER_CUT = "Monkey printed something unexpected"  # what a Monkey that was killed prints (monkey.py makes it alone)
 HOOK_FAILED = "hook failed: the backend cannot be watched"  # `burst_started` raised: send no input
-TESTED_CUT = "input left the tested screen"  # the cut of a stay test; with `follow` it may be a screen to follow (D02)
-WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {f"COM{n}" for n in range(1, 10)} | {f"LPT{n}" for n in range(1, 10)}
+FRONT_UNREADABLE = "front not readable: no input sent"
 BACK_SETTLE = 0.3  # seconds after a leaving Back, before the front is read again
-BLOCKED_OPENED = re.compile(r"^blocked screen (\S+) opened$")  # the log watcher's cut text
 
 
 def _whole(value, default, low=1):
@@ -46,36 +41,49 @@ def _seconds(value):
     return value
 
 
-def _tap_point(line):
-    """`(x, y)` of a recorded Tap or PressAndHold line, else None. A line of those kinds that is malformed gives (-1, -1):
-    it is looked at as a tap and left out, never sent unchecked."""
-    if events._kind(line) not in ("Tap", "PressAndHold"):
-        return None
-    try:
-        x, y = line[line.index("(") + 1:line.index(")")].split(",")[:2]
-        return int(x), int(y)
-    except ValueError:
-        return -1, -1
-
-
-def _tap_lines(step):
-    return [line for line in events._script_lines(step) if _tap_point(line)]
-
-
 def run_test(session, test):
-    """Run one test and return its result (the Shared names shape). `KeyboardInterrupt` is the engine's to handle."""
+    """Run one test and return its result (`engine.blank_result`). `KeyboardInterrupt` is the engine's to handle."""
     return _Test(session, test).run()
 
 
-AIM_COST_NOTE = "Aimed taps read a UI dump before each step: the jank and CPU figures of this test include the dump cost, so they are not comparable with a test of random taps."
+class _Step:
+    """One step on its way to the device: the screen it was made for, and what a look at that screen changed."""
+
+    def __init__(self, front, entry):
+        self.front = front      # (package, activity, depth) read before the step
+        self.entry = entry      # the catalogue entry of that screen
+        self.followed = False   # it is a screen the taps opened, not the tested one
+        self.leave = None       # why a followed screen gets no tap
+        self.after = None       # the front read again after the UI tree; (None, None, 0) when that could not be read
+        self.text, self.left_out = None, 0  # what is sent, and the places left out of it
+        self.pick = None        # the button that `coverage` chose
+
+    @property
+    def depth(self):
+        """The task depth read last; an unreadable one is 0, which permits no Back."""
+        return (self.after or self.front)[2]
+
+
+class _Sent:
+    """What the steps of one burst did."""
+
+    def __init__(self):
+        self.spent = 0          # places of the burst used up: what was sent, and what was left out on purpose
+        self.taps_out = 0       # of those, the taps that could not be aimed: they were not sent and are not said to be
+        self.begun = 0          # events Monkey really began
+        self.last = None        # the last `MonkeyResult`
+        self.cut = None
+        self.stopped_by = None  # the crash or ANR that ended it
+        self.closed = False     # the observer's watch of this burst was ended
+        self.carry = []         # markers of a step that sent nothing: they go with the next one
 
 
 class _Test:
     def __init__(self, session, test):
         self.session, self.test = session, test
-        self.device, self.journal = session.device, session.journal
+        self.device, self.journal, self.profile = session.device, session.journal, session.profile or {}
         self.id = test["id"]
-        self.recipe = test.get("recipe") or {}
+        self.recipe = {**recipes.DEFAULTS, **(test.get("recipe") or {})}
         self.entry = test.get("screen") or {}
         self.package = session.app.package
         self.replay = test.get("replay") or None
@@ -84,42 +92,36 @@ class _Test:
         self.limit = _seconds(test.get("maxSeconds"))
         if self.limit is None and _seconds(self.recipe.get("maxMinutes")):
             self.limit = self.recipe["maxMinutes"] * 60
-        self.planned = _whole(test.get("events"), _whole(self.recipe.get("events"), DEFAULT_EVENTS, 0), 0)
-        self.burst_size = _whole(self.recipe.get("burst"), DEFAULT_BURST)
-        throttle = self.recipe.get("throttleMs")
-        self.throttle = throttle if isinstance(throttle, int) and not isinstance(throttle, bool) and throttle >= 0 else DEFAULT_THROTTLE_MS
-        self.folder = self.meter = self.boundary = self.area = None
+        self.planned = _whole(test.get("events"), _whole(self.recipe["events"], recipes.DEFAULTS["events"], 0), 0)
+        self.burst_size = _whole(self.recipe["burst"], recipes.DEFAULTS["burst"])
+        self.throttle = _whole(self.recipe["throttleMs"], recipes.DEFAULTS["throttleMs"], 0)
+        self.folder = self.meter = self.boundary = self.aim = None
+        self.notes = []
         self.pids = []
-        self.sent = 0
+        self.spent = 0              # of the planned events: sent, or left out on purpose
+        self.taps = {"sent": 0, "leftOut": 0}  # of an aimed test
         self._replay_left = 0
         self.ended = False          # an end state (aborted or error) was set
         self.crashed = False        # Monkey reported a crash or an ANR
         self.failed_reopens = 0
-        self.open_depth = None      # task depth at the first front read after an open; None until then
         self.empty_cuts = 0         # cut bursts in a row that landed no input
-        self.last_failure = ""
         self.undo = None            # (stressor table entry, its result record) of the last stressor that has an undo
-        self.notes = []
+        self.burst_n = 0
         self.aimed = None           # the burst being made step by step (`"aim": "elements"`), else None
-        self.replay_aims = bool(self.replay) and recipes.aim(self.recipe) == "elements"  # a replay of an aimed test reads the tree too
-        self.dump_cut = None        # the cut text when the front moved to another app or a screen not tapped while a tree was read
-        self.depth_after = None     # the task depth read after the dump of this step, else None (G8: the newer read counts)
+        self.replay_aims = bool(self.replay) and aim.is_aimed(self.recipe)  # a replay of an aimed test reads the tree too
+        # Where the input is
+        self.open_depth = None      # task depth at the first front read after an open; None until then
         self.flow = flow.Flow()     # the screens reached in this test (D07)
         self.last_screen = None     # the activity of the last front read; None after an open (a reopen is no move)
         self.last_by, self.last_via = "none", []   # how the last step sent moved the screen: tap|back|other|none, labels tapped
         self.step_via = []          # labels of the targets the step being built taps
-        self.burst_n = 0
         self.follow = None          # (depth, stepsPerScreen) when this stay test follows the screens its taps open (D01, D03)
         self.visit = ["", 0]        # the followed screen of this visit (full class name) and the steps sent on it
-        self.on_followed = False    # the step being built goes to a followed screen, not the tested one
-        self.follow_entry = {}      # the catalogue entry of that screen (D06), else {}
-        self.after_front = None     # the front read after the dump of this step, else None
         self.followed_move = None   # (from, to) of the last move into a followed screen
-        self.leaving = False        # the front read being fed to the flow is a followed screen that is left without a tap
-        self.leave_reason = None    # why the dump of a followed screen sends no step (D05), else None
-        self.moved_reason = None    # the leave reason the read after the dump found (the screen is no longer captured), else None
-        self.learned = set()        # labels of tapped elements that took the front off the tested screen: not aimed at again in this test (F4)
-        self.trees = {}             # full class name -> the kept first tree of that screen, relative to the test folder (D12)
+        self.backs = 0              # leaving Backs in a row (D04)
+        self.opened_on = None       # the activity in front when the screen had opened
+        self.coverage = None        # the `Coverage` of a test that taps each button once, else None
+        self.unsteady = 0           # looks in a row whose screen was not the one in front when the step began
 
     # -- the test -------------------------------------------------------------------------------
 
@@ -130,13 +132,27 @@ class _Test:
             self._emit("test-started", test=self.id, screen=self.entry.get("id"), recipe=self.recipe.get("name"),
                        bursts=self._planned_bursts())
             if self._start():
+                self._say_what_has_no_room()
                 self._bursts()
-        except DeviceTimeout as error:  # FR-K3: a command that timed out is a Strata error on this test
+        except DeviceError as error:  # FR-K3: a command that timed out is a Strata error on this test
             self._fail(f"The device did not answer: {error}")
         except Exception as error:  # FR-K3: a failure inside Strata ends this test only
             self._fail(f"{type(error).__name__}: {error}")
         self._finish()
         return self.result
+
+    def _say_what_has_no_room(self):
+        """A recipe that applies each stressor once needs one burst more than it has stressors."""
+        if self.replay:
+            return
+        turns = events.each_in_turn(self.recipe, self._available())
+        left = turns[max(self._planned_bursts() - 1, 0):]
+        if left:
+            self._note(f"{self._planned_bursts()} bursts have room for {len(turns) - len(left)} of the {len(turns)} stressors of this "
+                       f"recipe. Not applied: {', '.join(left)}. More events make room.")
+
+    def _available(self):
+        return [name for name in self.session.stressors if name not in self.session.skipped]
 
     def _planned_bursts(self):
         if self.replay:
@@ -147,12 +163,12 @@ class _Test:
         opened, why = self._open()
         if opened is None:
             return self._end("aborted", why)
-        self.result["screen"]["confirmed"] = opened.state
-        if ready.on_login_screen(opened.activity, self.session.profile):
+        self.result["screen"]["confirmed"], self.opened_on = opened.state, opened.activity
+        if ready.on_login_screen(opened.activity, self.profile):
             return self._end("aborted", "logged out", "logged-out")
         if opened.state == "not-opened":
             return self._end("aborted", opened.reason)
-        self.meter = measure.Meter(self.device, self.package)
+        self.meter = measure.Meter(self.device, self.package, hot_c=self.profile.get("hot_battery_c") or measure.HOT_BATTERY_C)
         self.pids = self._app_pids()
         self.meter.start_test(self.pids)  # resets the launch times, so the launch is recorded after it
         self.meter.record_launch_ms(opened.launch_ms)
@@ -161,11 +177,14 @@ class _Test:
         mode = self.recipe.get("stay")
         if mode not in ("stay", "roam"):
             mode = "roam" if (self.entry.get("open") or {}).get("kind", "app") == "app" else "stay"
-        self.boundary = Boundary(self.device, self.journal, self.session.profile, self.package, self.session.policy,
+        self.boundary = Boundary(self.device, self.profile, self.package, self.session.policy,
                                  self.entry, mode == "stay", guard)
-        if not self.replay:
+        self.aim = aim.Aim(self.device, self.session.policy, self.profile, self.folder, self.flow, self._note)
+        if not self.replay or self.replay_aims:
             self._read_area()
-        if mode == "stay" and not self.replay and recipes.aim(self.recipe) == "elements":
+        if self.recipe.get("coverage") and not self.replay:
+            self.coverage = coverage.Coverage(self.session.runlog.folder.parent, self.package, self.profile.get("redact_patterns"))
+        if mode == "stay" and not self.replay and aim.is_aimed(self.recipe):
             self.follow = recipes.follow(self.recipe)  # D01: a roam test, a recipe without `follow` and a replay do not follow
         return True
 
@@ -173,18 +192,19 @@ class _Test:
         s = self.session
         self.open_depth = None  # the first front read after each open (start, reopen, recovery) records it (G8)
         self.last_screen = self.followed_move = None  # a reopen is not a move
+        s.back = screens.back_command(self.entry, self.package, s.profile, s.app)
         try:
-            opened = screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, self.journal,
-                                         s.policy, s.clock, s.sleep)
-        except DeviceTimeout as error:
+            opened = screens.open_screen(self.device, self.entry, self.package, s.profile, s.app, s.policy,
+                                         s.clock, s.sleep)
+        except DeviceError as error:
             return None, f"The device did not answer while opening the screen: {error}"
         self._hook("opened", self.id, opened)  # start, reopen and recovery alike
         return opened, ""
 
     def _read_area(self):
-        self.area, note = events.read_area(self.device, self.session.facts)
-        if note and note not in self.notes:
-            self.notes.append(note)
+        self.aim.area, note = events.read_area(self.device, self.session.facts)
+        if note:
+            self._note(note)
 
     def _app_pids(self):
         try:
@@ -208,7 +228,7 @@ class _Test:
                 index += 1
                 self._replay_left = len(recorded) - index
             else:
-                if self.sent >= self.planned:
+                if self.spent >= self.planned:
                     break
                 n, entry = n + 1, None
             if self._halt():
@@ -222,14 +242,28 @@ class _Test:
             if self.replay and self.replay.get("untilFirst") and (burst["findings"] or burst["stoppedBy"]):
                 self.result["reason"] = "replay stopped at the first finding"
                 break
-            if (index < len(recorded)) if self.replay else (self.sent < self.planned):
-                if self._halt():  # a stop request or the time limit comes before the next stressor, not after it
+            if (index < len(recorded)) if self.replay else (self.spent < self.planned):
+                if self._covered(n) or self._halt():  # a stop request or the time limit comes before the next stressor, not after it
                     break
                 self._stress(n)
 
+    def _covered(self, n):
+        """True when every button had its tap and every stressor its turn, with taps after it: more would say little more."""
+        if self.coverage is None or not self.coverage.complete(self._tested()) or n <= len(events.each_in_turn(self.recipe, self._available())):
+            return False
+        self.result["reason"] = "every button was tapped"
+        return True
+
+    def _tested(self):
+        """The activity of the tested screen."""
+        return activities.full(self.entry.get("expectedActivity"), self.package) or self.opened_on
+
+    def _late(self):
+        return self.limit is not None and self.session.clock() - self.started >= self.limit
+
     def _halt(self):
         """True when the test must not go on: the time limit is met (the test ends as run) or a stop was asked."""
-        if self.limit is not None and self.session.clock() - self.started >= self.limit:
+        if self._late():
             self.result["reason"] = "time limit reached"
             return True
         if self.session.stop():
@@ -238,7 +272,7 @@ class _Test:
         return False
 
     def _burst(self, n, entry):
-        """Steps 1 to 6 of one burst; sets `ended` when the test cannot go on."""
+        """One burst up to its boundary; sets `ended` when the test cannot go on."""
         script, seed, count = self._script(n, entry)
         self.burst_n = n
         relative = f"bursts/b{n:03d}.mks"
@@ -249,29 +283,29 @@ class _Test:
         if self.follow and self.aimed is not None:
             burst["follow"] = {"steps": 0, "backs": 0, "left": {}}
         if self.aimed is not None or self.replay_aims:
-            burst["aim"] = {"dumps": 0, "failed": 0, "targets": 0, "skipped": 0, "leftOut": 0, "outside": 0, "inner": 0, "learned": 0}
+            burst["aim"] = aim.new_counts()
         (self.folder / relative).write_bytes(script.encode("utf-8"))  # on disk before it is sent (FR-I1); an aimed burst grows step by step
         answer = self._hook("burst_started", self.id, n)
         if isinstance(answer, dict) and answer.get("abort"):  # the observer cannot watch this test: no input is sent
             self._end("aborted", str(answer["abort"]), answer.get("signal"))
             return burst
-        self._leave_blocked()  # after `burst_started`: the watcher is judging before the front is read, and Back is input
+        self._leave_blocked()  # after `burst_started`: the log is judged before the front is read, and Back is input
         if self.ended:
             return burst
         sent = self._steps(n, script, burst)
         if sent is None:  # the test ended inside the steps (a failure of Monkey or of the device)
             return burst
-        reached, landed, run, cut, stopped_by = sent
-        if cut:
-            burst["cut"] = cut
+        if sent.cut:
+            burst["cut"] = sent.cut.text
             self.last_screen = self.followed_move = None  # the boundary leaves the cut screen (Back or reopen): that return is no move
-        burst["stoppedBy"] = stopped_by
-        self.crashed = self.crashed or stopped_by is not None
-        self.empty_cuts = self.empty_cuts + 1 if cut and landed == 0 else 0
-        self.sent += reached
-        self.pids = self._measure(reached, burst)
+        burst["stoppedBy"] = sent.stopped_by
+        self.crashed = self.crashed or sent.stopped_by is not None
+        self.empty_cuts = self.empty_cuts + 1 if sent.cut and sent.begun == 0 else 0
+        self.spent += sent.spent
+        self.result["events"]["sent"] += sent.spent - sent.taps_out
+        self.pids = self._measure(sent.begun, burst)
         self._hook("measured", self.id, n, list(self.pids))
-        triggers = self._hooks(n, burst, run)
+        triggers = self._findings(n, burst, sent.last)
         if self.ended:
             return burst
         if triggers and not self._recover(n, burst, "; ".join(triggers)):
@@ -279,440 +313,333 @@ class _Test:
         if self.ended:
             return burst
         if self.empty_cuts >= MAX_EMPTY_CUTS:  # Back from the blocked screen did not help: no endless loop
-            self._end("aborted", f"{cut} {MAX_EMPTY_CUTS} times before any input landed")
+            self._end("aborted", f"{sent.cut.text} {MAX_EMPTY_CUTS} times before any input landed")
             return burst
         self._check(n, burst)
         if not self.ended:
             self._undo_last()
         return burst
 
+    # -- the steps of a burst -------------------------------------------------------------------
+
     def _steps(self, n, script, burst):
-        """Send the burst step by step: the front is read before each step, never while Monkey runs.
+        """Send the burst step by step; what it did, or None when the test ended here."""
+        sent, recorded = _Sent(), None if self.aimed else iter(events.split_steps(script))
+        plan, self.backs, self.unsteady = None, 0, 0
+        while sent.cut is None and sent.stopped_by is None and not (sent.last and self._late()):
+            plan = plan or (self.aimed.plan() if self.aimed else next(recorded, None))
+            if not plan:
+                break
+            step = self._ready(plan, burst)
+            if isinstance(step, Cut):
+                sent.cut = step
+            elif step is not None:  # None: not on this screen; look again at what is in front, the plan stays
+                plan = None
+                if not self._send(step, sent, burst, n):
+                    return None
+        if sent.cut is None and sent.stopped_by is None and burst.get("follow") is not None:
+            sent.cut = self._leave_at_end(burst)  # D04: the boundary measures on the tested screen, not on a followed one
+        sent.cut = self._close_watch(sent, n) or sent.cut  # the observer's own cut wins
+        return sent
 
-        Returns `(events spent, events begun, last run, cut text or None, stoppedBy)`, or None when the test ended here. Fail closed:
-        a front that cannot be read, another app, a blocked screen or (in a stay test) another screen sends no step.
-        """
-        reached, landed, cut, stopped_by, last, closed = 0, 0, None, None, None, False
-        carry = []  # markers of a step that sent nothing: they go with the next step that is sent
-        aimed = self.aimed
-        steps = iter(events.split_steps(script)) if aimed is None else None
-        pending, backs = None, 0  # an aimed plan kept while a followed screen is left; leaving Backs in a row (D04)
-        changed = 0  # dumps in a row whose screen was not the one in front when the step began (bounded like the Backs)
-        while True:
-            plan = None
-            if aimed is None:
-                step = next(steps, None)
-                if step is None:
-                    break
-            else:
-                plan, pending = pending or aimed.plan(), None
-                if not plan:
-                    break
-            seen = self._hook("burst_cut_seen", self.id)  # the observer stopped Monkey itself: no further step
-            if isinstance(seen, str) and seen:
-                cut = seen
-                self._cut_move(cut)
-                break
-            front = self._front_task()
-            cut = self._why_not(front)
-            verdict = self._follow_verdict(front, cut) if aimed is not None else None
-            self.on_followed = verdict is not None
-            if not verdict:
-                self.visit = ["", 0]  # the tested screen, a cut or a reopen ends the visit
-            self.leaving = bool(verdict and verdict[0] == "leave")
-            self._front_seen(front, None if verdict else cut)
-            if cut and not verdict and cut.startswith(TESTED_CUT) and self.last_by == "tap":
-                self.learned.update(self.last_via)  # F4: what this tap opened is above the tested screen; never aimed at again here
-            if verdict and verdict[0] == "leave":
-                backs, cut = self._leave_followed(front, verdict[1], burst, backs)
-                if cut:
-                    break
-                pending = plan
-                continue
-            if cut and not verdict:
-                break
-            cut = None  # a followed screen to tap is no cut
-            self.dump_cut = self.depth_after = self.leave_reason = self.after_front = self.moved_reason = None
-            if self.open_depth is None:
-                self.open_depth = front[2]  # the read that passed `_why_not` is the record; no extra device call
-            left = 0
-            self.step_via = []
-            if plan is not None:  # the dump comes after the front read and before this step is put on the device (D4)
-                step, left, cut = self._aim(aimed, plan, front, burst)
-                if cut:  # nothing of this step is sent or written
-                    break
-                if self.leave_reason:  # the dump shows a skip word or cannot be read: no step is sent here (D05)
-                    after = self.after_front
-                    if after is None and self.depth_after is None:  # the dump failed before any read: read the front once now
-                        after = self.after_front = self._front_task()
-                        self.depth_after = after[2] if after and after[0] else 0
-                    if after is None:
-                        cut = "front not readable: no input sent"
-                        break
-                    if after[:2] != front[:2] or not self._back_allowed(after[2]) \
-                            or (flow.level(after[2], self.open_depth) or 0) < 1:
-                        changed += 1
-                        if changed > self.follow[0] + 1:
-                            cut = f"front kept changing while {flow.simple(front[1])} was read: no input sent"
-                            break
-                        pending = plan  # the screen is not the one dumped: the next front read decides, no Back now
-                        continue
-                    if backs == 0 and self.visit[1] == 0 and self.followed_move \
-                            and flow.full(self.followed_move[1]) == flow.full(front[1]):
-                        self.flow.relabel(self.followed_move, "followed", "left")  # the dump decided: the way in was a left screen
-                        self.followed_move = None
-                    backs, cut = self._leave_followed(front, self.leave_reason, burst, backs)
-                    if cut:
-                        break
-                    changed = 0  # a Back was sent: the next changes count from zero
-                    pending = plan
-                    continue
-            elif self.replay_aims and _tap_lines(step):  # a recorded tap is looked at against a fresh tree; the file stays as it is
-                step, left, cut = self._aim_replay(step, front, burst)
-                if cut:
-                    break
-            depth = front[2] if self.depth_after is None else self.depth_after  # the newer read, when the dump moved the front
-            sent, skipped = step, left
-            if events.ends_with_back(step) and not self._back_allowed(depth):  # Back could leave the app; the file on disk is unchanged
-                sent, skipped = events.drop_last_back(step), skipped + 1
-                burst["backSkipped"] = burst.get("backSkipped", 0) + 1
-            if carry:
-                sent = events.HEADER + "".join(f"{line}\n" for line in carry + events._script_lines(sent))
-                carry = []
-            count = events.count_events(sent)
-            burst["steps"].append(count)  # what each step was given (0: only a left-out Back); a replay is compared with it (D6)
-            burst["stepsOn"].append(flow.simple(front[1]))  # parallel to `steps`: the screen each step was sent on
-            if count == 0:
-                carry = events._script_lines(sent)
-                reached += skipped  # a left-out Back still spends its place, so the budget moves on
-                continue
-            self.flow.sent(front[1], count)
-            self._sent_by(sent)
-            backs = changed = 0
-            if self.on_followed:
-                self.visit[1] += 1
-                burst["follow"]["steps"] += 1
-            change = monkey.put_script(self.device, self.journal, sent)
-            cost = sum(events._cost(line) for line in events._script_lines(sent))  # Monkey's event count: drags are many
-            run = monkey.run(self.device, self.package, self.throttle, max(cost, count), script=change)
-            last = run
-            burst["injected"] += run.injected
-            seen = self._hook("burst_cut_seen", self.id)
-            cut = seen if isinstance(seen, str) and seen else None
+    def _close_watch(self, sent, n):
+        """End the observer's watch of this burst, once; its cut or None."""
+        if sent.closed:
+            return None
+        sent.closed = True
+        return self._observed(self._hook("burst_cut", self.id, n))
+
+    def _observed(self, cut):
+        """A cut the observer made: a blocked screen that opened is a move to it, which no front read has seen."""
+        if cut and cut.kind == cuts.BLOCKED and self.last_screen is not None \
+                and activities.full(self.last_screen) != activities.full(cut.activity):
+            self._move(self.last_screen, cut.activity, None, "blocked")
+            self.last_screen = cut.activity
+        return cut
+
+    def _ready(self, plan, burst):
+        """The step to send now, the `Cut` that ends the burst, or None: the screen in front gets no step, look again."""
+        cut = self._observed(self._hook("burst_cut_seen", self.id))
+        if cut:
+            return cut
+        step = _Step(self._front_task(), self.entry)
+        cut = self._why_not(step.front)
+        if self.aimed is not None:
+            self._follow(step, cut)
+        if not step.followed:
+            self.visit = ["", 0]  # the tested screen, a cut or a reopen ends the visit
+        self._front_seen(step.front, None if step.followed else cut, leaving=step.leave is not None)
+        if cut and not step.followed:
+            if cut.kind == cuts.LEFT_SCREEN and self.last_by == "tap":
+                self.aim.learned.update(self.last_via)  # F4: what this tap opened is above the tested screen; not aimed at again here
+            return cut
+        if step.leave:
+            return self._leave(step, burst)
+        if self.open_depth is None:
+            self.open_depth = step.front[2]  # the read that passed `_why_not` is the record; no extra device call
+        if self.aimed is not None:
+            return self._aim(plan, step, burst)
+        step.text = plan
+        if self.replay_aims and aim.has_taps(plan):  # a recorded tap is looked at against a fresh tree; the file stays as it is
+            items = self._look(step, burst)
+            cut = self._cut_after_look(step)
             if cut:
-                self._cut_move(cut)
-            begun = events.position(sent, run.injected)
-            if not cut and not closed and (run.error or not run.finished or begun == 0):  # a stopped Monkey ends like a failed one
-                final, closed = self._hook("burst_cut", self.id, n), True  # ask the observer for good (it ends the watcher)
-                cut = final if isinstance(final, str) and final else None
-                if cut:
-                    self._cut_move(cut)
-            stopped_by = ({**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None)
-            if cut and run.error and not str(run.error).startswith(EXPECTED_AFTER_CUT):  # anything else is not lost
-                burst["cutError"] = redact.redact(str(run.error), self.session.profile.get("redact_patterns") or ())[:200]
-            if run.error and not cut:
-                return self._steps_failed(n, run.error, closed)
-            if not run.finished and stopped_by is None and not cut:  # Monkey quit by itself with no crash and no ANR (FR-K3)
-                return self._steps_failed(n, f"Monkey did not finish: {run.tail}", closed)
-            if count > 0 and begun == 0 and stopped_by is None and not cut:  # the loop would send the same events for ever
-                return self._steps_failed(n, f"Monkey made no progress: {run.injected} events injected, none of the {count} listed begun", closed)
-            reached += begun
-            landed += begun
-            if stopped_by is None and not cut:
-                reached += skipped  # only when the step ran through: a cut step with nothing landed moves nothing
-            if stopped_by is not None or cut:
-                break
-        if not cut and stopped_by is None and burst.get("follow") is not None:
-            cut = self._leave_at_end(burst)  # D04: the boundary measures on the tested screen, not on a followed one
-        final = None
-        if not closed:
-            final = self._hook("burst_cut", self.id, n)  # ends the watcher; the observer's own cut wins
-            final = final if isinstance(final, str) and final else None
-            if final:
-                self._cut_move(final)
-        return reached, landed, last or monkey.MonkeyResult(0, True, None, None, None, ""), final or cut, stopped_by
+                return cut
+            step.text, step.left_out = self.aim.recorded(plan, items, step.front[1], [step.entry])
+            burst["aim"]["leftOut"] += step.left_out
+        return step
 
-    def _aim(self, aimed, plan, front, burst):
-        """The next aimed step `(text, taps left out, cut)`: one UI dump when the step holds a tap, then the step is
-        appended to the burst file (on disk before it is sent, FR-I1). A cut (the observer, or a front that moved
-        while the dump was read) gives no step: nothing is built, counted or written."""
-        targets = self._targets(front, burst["aim"]) if events.holds_tap(plan) or self.on_followed else None  # a followed screen is always looked at
-        cut = self._cut_after_dump()
-        if cut:
-            return None, 0, cut
-        if self.leave_reason:  # nothing of this step is built, counted or written
-            return None, 0, None
-        step, left = aimed.build(plan, targets)
-        self.step_via = self._via(step, targets)
-        burst["aim"]["leftOut"] += left
-        (self.folder / burst["eventsFile"]).write_bytes(aimed.text.encode("utf-8"))
-        return step, left, None
+    def _aim(self, plan, step, burst):
+        """The aimed step for the screen in front, as `_ready` answers. It is appended to the burst's file before it is sent
+        (FR-I1); a step that is not sent is not built, counted or written."""
+        targets = None
+        self.step_via = []
+        if events.holds_tap(plan) or step.followed:  # a followed screen is always looked at
+            items = self._look(step, burst)
+            entries = [self.entry] + ([step.entry] if step.followed else [])
+            if step.followed and step.leave is None and (not items or self.aim.asks_for_money(items, entries)):
+                step.leave = "money"  # D05: a skip word on a followed screen, or one that cannot be read: no tap there
+            cut = self._cut_after_look(step)
+            if cut:
+                return cut
+            if step.leave:
+                return self._leave_after_look(step, burst)
+            targets = self.aim.targets(items, step.front[1], entries, burst["aim"]) if items else []
+        instead = None
+        if self.coverage is not None and targets is not None and items:
+            step.pick = self.coverage.choose(step.front[1], items, targets)
+            if step.pick:
+                targets = [step.pick.element]
+            else:
+                instead = events.scroll_on(self.aim.area, self.coverage.down(step.front[1]))
+        step.text, step.left_out = self.aimed.build(plan, targets, instead)
+        self.step_via = self.aim.labels(step.text, targets)
+        burst["aim"]["leftOut"] += step.left_out
+        self.taps["leftOut"] += step.left_out
+        (self.folder / burst["eventsFile"]).write_bytes(self.aimed.text.encode("utf-8"))
+        return step
 
-    def _cut_after_dump(self):
-        """The cut text after a look at the screen, or None: the front moved to another app or a screen that is not
-        tapped, or the observer stopped Monkey while the tree was read."""
-        if self.dump_cut:
-            return self.dump_cut
-        seen = self._hook("burst_cut_seen", self.id)
-        return seen if isinstance(seen, str) and seen else None
-
-    def _aim_replay(self, step, front, burst):
-        """`(step, taps left out, cut)` for a recorded step that holds taps: one fresh tree, then each recorded Tap or
-        PressAndHold that lands on the skip list (or that cannot be checked: no tree) is left out of what is sent (G6, D5).
-        The recorded file is not touched. A cut gives nothing to send."""
-        counts = burst["aim"]
-        items = self._tree(front, counts)
-        cut = self._cut_after_dump()
-        if cut:
-            return step, 0, cut
-        blocked = self.entry.get("blocked") or {}
-        texts, ids = blocked.get("texts") or (), blocked.get("ids") or ()
-        kept, left = [], 0
-        for line in events._script_lines(step):
-            point = _tap_point(line)
-            if point and (not items or point == (-1, -1) or elements.lands_on_skip(items, point[0], point[1], texts, ids)):
-                left += 1
-                continue
-            kept.append(line)
-        counts["leftOut"] += left
-        return events.HEADER + "".join(f"{line}\n" for line in kept), left, None
-
-    def _tree(self, front, counts):
-        """The elements of one journaled dump of the screen in front, or `[]` (a note, once) when the screen is not
-        captured (FR-S12), the tree cannot be read or the screen moved while it was read: taps are then left out, never
-        aimed at random points (G5)."""
-        activity = front[1]
-        entry = self.follow_entry if self.on_followed else self.entry
-        if entry.get("noCapture") or not self.session.policy.may_take(activity, entry.get("id")):
-            return self._aim_note(f"Taps on {activity} were left out: its screen is not captured, so no UI tree was read to aim them.")
-        counts["dumps"] += 1
-        self._note(AIM_COST_NOTE)
-        try:
-            text = screens._read_dump(self.device, self.journal)
-            items = elements.parse(text)
-        except Exception as error:  # a dump that fails costs the taps of this step, not the test
-            items, problem = [], f"{type(error).__name__}: {error}"
-        else:
-            problem = "no elements in the answer"
-        if items:
-            moved = self._moved(front)  # the front is read again, as `screens.check_marker` does: the dump must belong to this screen
-            if moved:
-                counts["failed"] += 1
-                return self._aim_note(moved)
-            self._keep_tree(activity, text)
-        if not items:
-            counts["failed"] += 1
-            return self._aim_note(f"The UI tree could not be read before a step ({problem}); its taps were left out.")
-        return items
-
-    def _keep_tree(self, activity, text):
-        """D12: the first tree of each screen in this test, redacted, owner-only, named `screens/<SimpleName>.ui.xml`
-        (relative to the test folder). Best effort: a file that cannot be written is no failure."""
-        key = flow.full(activity)
-        if not key or key in self.trees or self.folder is None:
-            return
-        base = re.sub(r"[^A-Za-z0-9_$-]", "_", flow.simple(key)) or "screen"
-        if base.split(".")[0].upper() in WINDOWS_RESERVED:
-            base = f"{base}_"  # CON, NUL, COM1 ... cannot be file names on Windows
-        taken = {value.lower() for value in self.trees.values()}  # file systems may ignore case
-        try:
-            make_private_folder(str(self.folder / "screens"))
-            taken |= {f"screens/{name}".lower() for name in os.listdir(str(self.folder / "screens"))}
-            patterns = tuple(self.session.profile.get("redact_patterns") or ())
-            data = redact.redact(text or "", patterns).encode("utf-8")
-            number = 1
-            while True:
-                name = base if number == 1 else f"{base}-{number}"
-                relative = f"screens/{name}.ui.xml"
-                number += 1
-                if relative.lower() in taken:
-                    continue
-                try:
-                    descriptor = os.open(str(self.folder / relative),
-                                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-                except FileExistsError:
-                    continue  # never overwrite or follow what is already there
-                with os.fdopen(descriptor, "wb") as handle:
-                    handle.write(data)
-                break
-        except Exception:
-            return
-        self.trees[key] = relative
-        self.flow.tree(activity, relative)
-
-    def _targets(self, front, counts):
-        """The elements a tap may go to on the screen in front, from one journaled dump; `[]` when there is no tree."""
-        items = self._tree(front, counts)
-        if not items:
-            if self.on_followed:
-                self.leave_reason = self.moved_reason or "money"  # a followed screen that cannot be read is not tapped (fail closed)
+    def _look(self, step, burst):
+        """The elements of the screen the step is for, `[]` when they are not to be used. The front is read again after the
+        dump, which takes a second or more, and longest when it fails: the tree must belong to the screen that was checked
+        (`step.after`), and what is left of the step may go only where the front is known."""
+        activity, counts = step.front[1], burst["aim"]
+        seen = self.aim.look(activity, step.entry, counts)
+        if seen is None:
             return []
-        activity = front[1]
-        texts, ids = self._blocked()
-        if self.on_followed and (elements.withheld_count(items, self.area, texts, ids) > 0):
-            self.leave_reason = "money"  # D05: a skip word or blocked id on a followed screen: no tap is sent there
-            return []
-        found = elements.targets(items, self.area, texts, ids)
-        if self.learned:
-            patterns = tuple(self.session.profile.get("redact_patterns") or ())
-            kept = [item for item in found if flow.label(item, patterns) not in self.learned]
-            counts["learned"] = counts.get("learned", 0) + len(found) - len(kept)
-            found = kept
-        counts["targets"] += len(found)
-        counts["skipped"] += elements.withheld_count(items, self.area, texts, ids)  # inner points are copies, not clickable in the dump
-        counts["outside"] += elements.outside_count(items, self.area)
-        counts["inner"] += sum(1 for item in found if item.inner)
-        if not found:
-            return self._aim_note(f"No element on {activity} may be tapped (none, or all on the skip list); its taps were left out.")
-        return found
-
-    def _moved(self, front):
-        """A fixed note when the dump may not be used and only the taps are left out, else "" when it still belongs to
-        the screen checked before the step. A front that is another app or that `_why_not` cuts sets `self.dump_cut`
-        (the burst stops, as after the check before a step)."""
-        try:
-            now = screens.front_task(self.device)  # the same read as the check before a step
-        except DeviceTimeout:
-            now = None
-        self.after_front = now if now and now[0] else None
-        self.depth_after = now[2] if now and now[0] else 0  # an unreadable depth sends no Back (fail closed)
-        if not now or not now[0]:
-            return "The front could not be read after a UI tree was read; the taps of that step were left out."
-        cut = self._why_not(now)
-        if cut and self.on_followed and cut.startswith(TESTED_CUT) and now[:2] == front[:2] \
-                and (flow.level(now[2], self.open_depth) or 0) >= 1:
+        items, text = seen
+        step.after = self._front_after_look()
+        cut = self._why_not(step.after) if step.after[0] else None
+        same = step.after[:2] == step.front[:2]
+        if cut and step.followed and cut.kind == cuts.LEFT_SCREEN and same and self._level(step.after) >= 1:
             cut = None  # the followed screen is still the one in front
-        self._front_seen(now, cut, "none")  # found by the read after the dump: no step is known to have caused it
-        if cut:
-            self.dump_cut = cut
-            return "While a UI tree was read, another app or a screen that is not tapped came to the front; the burst was cut."
-        if now[:2] != front[:2]:
-            return "The screen changed while a UI tree was read; the taps of that step were left out."
-        entry = self.follow_entry if self.on_followed else self.entry
-        if not self.session.policy.may_take(now[1], entry.get("id")):  # defence in depth: the same screen cannot start to be withheld
-            self.moved_reason = "noCapture"
-            return "The screen in front is not captured after a UI tree was read; the taps of that step were left out."
-        return ""
+        if step.after[0]:
+            self._front_seen(step.after, cut, "none")  # no step is known to have caused it
+        if not step.after[0]:
+            problem = "The front could not be read after a UI tree was read; the burst was cut."
+        elif cut:
+            problem = "While a UI tree was read, another app or a screen that is not tapped came to the front; the burst was cut."
+        elif not same:
+            problem = "The screen changed while a UI tree was read; the taps of that step were left out."
+        elif not items:
+            return []  # the look itself said why
+        elif not self.aim.may_look(activity, step.entry):  # defence in depth: the same screen cannot start to be withheld
+            problem, step.leave = "The screen in front is not captured after a UI tree was read; the taps of that step were left out.", "noCapture"
+        else:
+            self.aim.keep(activity, text)
+            return items
+        counts["failed"] += 1
+        self._note(problem)
+        return []
+
+    def _front_after_look(self):
+        try:
+            return screens.front_task(self.device)
+        except DeviceError:
+            return None, None, 0
+
+    def _cut_after_look(self, step):
+        """The cut a look at the screen found: another app or a screen that gets no input came up, nobody can say what is in
+        front, or the observer's."""
+        if step.after is not None:
+            cut = self._why_not(step.after if step.after[0] else None)
+            if cut and not (step.followed and cut.kind == cuts.LEFT_SCREEN and step.after[:2] == step.front[:2] and self._level(step.after) >= 1):
+                return cut
+        return self._hook("burst_cut_seen", self.id) or None
+
+    def _send(self, step, sent, burst, n):
+        """Run one step with Monkey. False when the test ended here."""
+        text, left_out = step.text, step.left_out
+        if events.ends_with_back(text) and not self._back_allowed(step.depth):  # Back could leave the app; the file is unchanged
+            text, left_out = events.drop_last_back(text), left_out + 1
+            burst["backSkipped"] = burst.get("backSkipped", 0) + 1
+        lines = sent.carry + [line for line in events._script_lines(text) if line != events.STEP_MARK]
+        text, sent.carry = events.as_script(lines), []
+        count = events.count_events(text)
+        burst["steps"].append(count)  # what each step was given (0: only a left-out Back); a replay is compared with it (D6)
+        burst["stepsOn"].append(activities.simple(step.front[1]))  # parallel to `steps`: the screen each step was sent on
+        if count == 0:
+            sent.carry, sent.spent = lines, sent.spent + left_out  # what is left out spends its place, so the budget moves on
+            sent.taps_out += step.left_out
+            return True
+        self.flow.sent(step.front[1], count)
+        self._sent_by(text)
+        self.backs = self.unsteady = 0
+        if step.followed:
+            self.visit[1] += 1
+            burst["follow"]["steps"] += 1
+        cost = sum(events._cost(line) for line in lines)  # Monkey's event count: drags are many
+        run = sent.last = monkey.run(self.device, self.package, self.throttle, text, max(cost, count))
+        burst["injected"] += run.injected
+        begun = events.position(text, run.injected)
+        cut = self._observed(self._hook("burst_cut_seen", self.id))
+        if not cut and (run.error or not run.finished or begun == 0):
+            cut = self._close_watch(sent, n)  # a Monkey that was stopped ends like one that failed: ask for good
+        sent.stopped_by = {**run.crash, "kind": "crash"} if run.crash else {**run.anr, "kind": "anr"} if run.anr else None
+        if cut and run.error and not run.error.startswith(monkey.UNEXPECTED):  # anything else is not lost
+            burst["cutError"] = redact.redact(run.error, self.profile.get("redact_patterns") or ())[:200]
+        if not cut:
+            problem = run.error
+            if problem is None and sent.stopped_by is None and not run.finished:  # Monkey quit by itself (FR-K3)
+                problem = f"Monkey did not finish: {run.tail}"
+            elif problem is None and sent.stopped_by is None and begun == 0:  # the loop would send the same events for ever
+                problem = f"Monkey made no progress: {run.injected} events injected, none of the {count} listed begun"
+            if problem is not None:
+                self._close_watch(sent, n)
+                self._fail(problem)
+                return False
+        if step.pick and begun:
+            self.coverage.tapped(step.front[1], step.pick)
+            burst.setdefault("tapped", []).append(step.pick.label)
+        sent.cut = cut
+        sent.begun += begun
+        sent.spent += begun
+        if not cut and sent.stopped_by is None:  # only when the step ran through: a cut step with nothing landed moves nothing
+            sent.spent += left_out
+            sent.taps_out += step.left_out
+        self.taps["sent"] += sum(1 for line in lines if aim.tap_point(line)) if self.aimed is not None else 0
+        return True
 
     # -- following (D01 to D06) -----------------------------------------------------------------
 
-    def _blocked(self):
-        """Blocked texts and ids for the taps of this step: the tested entry's, plus the followed screen's own (D06)."""
-        texts, ids = [], []
-        for entry in (self.entry, self.follow_entry if self.on_followed else {}):
-            blocked = entry.get("blocked") or {}
-            texts += list(blocked.get("texts") or ())
-            ids += list(blocked.get("ids") or ())
-        return texts, ids
-
-    def _follow_verdict(self, front, cut):
-        """`("tap", None)`, `("leave", reason)` or None (keep the cut). Only the cut `input left the tested screen` of a test
-        that follows can be followed, and only a screen above the tested one that Back may leave (fail closed: an unreadable
-        depth, no recorded `open_depth` or a Back that is not allowed keep today's cut)."""
-        self.follow_entry = {}
-        if not self.follow or not cut or not cut.startswith(TESTED_CUT) or not front or not front[1]:
-            return None
+    def _level(self, front):
+        """Task depth above the depth at open; -1 when either is unknown (fail closed)."""
         level = flow.level(front[2], self.open_depth)
-        if level is None or level < 1 or not self._back_allowed(front[2]):
-            return None
-        key = flow.full(front[1])
-        if self.visit[0] != key:
-            self.visit = [key, 0]  # a new visit
-        depth, per_screen = self.follow
-        self.follow_entry = flow.entry_for(self.session.catalogue, front[1]) or {}
-        if level > depth:
-            return "leave", "depth"
-        if self.visit[1] >= per_screen:
-            return "leave", "budget"
-        if self.follow_entry.get("noCapture") or not self.session.policy.may_take(front[1], self.follow_entry.get("id")):
-            return "leave", "noCapture"
-        if flow.money_name(front[1]):
-            return "leave", "money"
-        return "tap", None
+        return -1 if level is None else level
 
-    def _leave_followed(self, front, reason, burst, backs):
-        """Send Back from a followed screen: `(Backs in a row, cut or None)`. At most `depth + 1` in a row (D04); the
-        reason is counted once per leave. The caller reads the front again before anything else."""
-        activity = front[1]
-        if backs >= self.follow[0] + 1:
-            return backs, f"follow could not leave {activity}"
-        if backs == 0:
+    def _follow(self, step, cut):
+        """Whether the screen in front is one to follow (`step.followed`) and why it gets no tap (`step.leave`). Only a screen
+        above the tested one that Back may leave; an unreadable depth or a Back that is not allowed keeps the cut."""
+        if not self.follow or not cut or cut.kind != cuts.LEFT_SCREEN or not step.front[1]:
+            return
+        level = self._level(step.front)
+        if level < 1 or not self._back_allowed(step.front[2]):
+            return
+        activity, (depth, per_screen) = step.front[1], self.follow
+        if self.visit[0] != activities.full(activity):
+            self.visit = [activities.full(activity), 0]  # a new visit
+        step.followed, step.entry = True, flow.entry_for(self.session.catalogue, activity) or {}
+        if level > depth:
+            step.leave = "depth"
+        elif self.visit[1] >= per_screen:
+            step.leave = "budget"
+        elif not self.aim.may_look(activity, step.entry):
+            step.leave = "noCapture"
+        elif flow.money_name(activity):
+            step.leave = "money"
+
+    def _leave(self, step, burst):
+        """Send Back from a followed screen, at most one time more than such screens may be deep (D04); the reason counts
+        once per leave. None: read the front again before anything else."""
+        activity = step.front[1]
+        stuck = Cut(cuts.STUCK, f"follow could not leave {activity}", activity)
+        if self.backs > self.follow[0]:
+            return stuck
+        if self.backs == 0:
             left = burst["follow"]["left"]
-            left[reason] = left.get(reason, 0) + 1
-            self.flow.left(activity, reason)
+            left[step.leave] = left.get(step.leave, 0) + 1
+            self.flow.left(activity, step.leave)
         try:
             self.device.shell(BACK_COMMAND)
-        except DeviceTimeout:
-            return backs, f"follow could not leave {activity}"
+        except DeviceError:
+            return stuck
         self.last_by, self.last_via = "back", []
         burst["follow"]["backs"] += 1
+        self.backs += 1
         self.session.sleep(BACK_SETTLE)
-        return backs + 1, None
+        return None
 
-    def _leave_at_end(self, burst):
-        """The end of a burst: a followed screen in front is left by Back so the boundary measures on the tested one (D04).
-        Returns a cut text when it could not be left, else None."""
-        backs = 0
-        self.on_followed = False
-        while True:
+    def _leave_after_look(self, step, burst):
+        """The look decided that a followed screen gets no tap: leave it, if it is still the one in front."""
+        activity = step.front[1]
+        if step.after is None:  # the look ended before the front was read again: read it once now
             front = self._front_task()
             if front is None:
+                return Cut(cuts.UNREADABLE, FRONT_UNREADABLE)
+            step.after = front
+        elif not step.after[0]:
+            return Cut(cuts.UNREADABLE, FRONT_UNREADABLE)
+        if step.after[:2] != step.front[:2] or not self._back_allowed(step.after[2]) or self._level(step.after) < 1:
+            self.unsteady += 1
+            if self.unsteady > self.follow[0] + 1:
+                return Cut(cuts.STUCK, f"front kept changing while {activities.simple(activity)} was read: no input sent", activity)
+            return None  # the screen is not the one that was looked at: the next front read decides, no Back now
+        if self.backs == 0 and self.visit[1] == 0 and self.followed_move and activities.full(self.followed_move[1]) == activities.full(activity):
+            self.flow.relabel(self.followed_move, "followed", "left")  # the way in was a left screen
+            self.followed_move = None
+        cut = self._leave(step, burst)
+        if cut is None:
+            self.unsteady = 0
+        return cut
+
+    def _leave_at_end(self, burst):
+        """The end of a burst: a followed screen in front is left by Back, so that the boundary measures on the tested one
+        (D04). A cut when it could not be left, else None."""
+        self.backs = 0
+        while True:
+            step = _Step(self._front_task(), self.entry)
+            if step.front is None:
                 return None
-            cut = self._why_not(front)
-            verdict = self._follow_verdict(front, cut)
-            self.leaving = bool(verdict)
-            self._front_seen(front, None if verdict else cut)
-            if not verdict:
+            cut = self._why_not(step.front)
+            self._follow(step, cut)
+            self._front_seen(step.front, None if step.followed else cut, leaving=step.followed)
+            if not step.followed:
                 return None  # the tested screen, or a cut the boundary handles as it always did
             seen = self._hook("burst_cut_seen", self.id)
-            if isinstance(seen, str) and seen:
+            if seen:
                 return seen
-            backs, cut = self._leave_followed(front, "end", burst, backs)
+            step.leave = "end"
+            cut = self._leave(step, burst)
             if cut:
                 return cut
 
     # -- the flow (D07, D08) --------------------------------------------------------------------
 
-    def _outcome(self, activity, cut):
+    def _outcome(self, activity, cut, leaving):
         if cut:
-            if cut.startswith("input left the app"):
-                return "other-app"
-            if cut.startswith("login screen"):
-                return "login"
-            if cut.startswith("blocked screen"):
-                return "blocked"
-            return "cut"
+            return {cuts.LEFT_APP: "other-app", cuts.LOGIN: "login", cuts.BLOCKED: "blocked"}.get(cut.kind, "cut")
         if self.boundary is not None and not self.boundary.stay:
             return "roam"
-        if self.leaving:
+        if leaving:
             return "left"
         if self._is_tested(activity):
             return "tested"
-        if not self.entry.get("expectedActivity"):
-            return "roam"  # a stay test that names no screen: 4b decides what following is
-        return "followed"
+        return "followed" if self.entry.get("expectedActivity") else "roam"  # a stay test that names no screen has none to follow from
 
     def _is_tested(self, activity):
         return bool(self.entry.get("expectedActivity")) and self.boundary is not None and self.boundary._expected(activity)
 
-    def _front_seen(self, front, cut, by=None):
+    def _front_seen(self, front, cut, by=None, leaving=False):
         """Feed the flow from a front read: a change of activity since the last read is a move."""
         if not front or not front[1]:
             return
         package, activity, depth = front
         level = flow.level(depth, self.open_depth if self.open_depth is not None else (None if cut else depth))
-        if self.last_screen is not None and flow.full(self.last_screen) != flow.full(activity):
-            self._move(self.last_screen, activity, level, self._outcome(activity, cut), by)
+        if self.last_screen is not None and activities.full(self.last_screen) != activities.full(activity):
+            self._move(self.last_screen, activity, level, self._outcome(activity, cut, leaving), by)
         if package == self.package:
             self.flow.seen(activity, level, self.entry.get("id") if self._is_tested(activity) else None)
         self.last_screen = activity
-
-    def _cut_move(self, cut):
-        """A cut `blocked screen <activity> opened` (the log watcher) is a move to that activity."""
-        found = BLOCKED_OPENED.match(cut or "")
-        if found and self.last_screen is not None and flow.full(self.last_screen) != flow.full(found.group(1)):
-            self._move(self.last_screen, found.group(1), None, "blocked")
-            self.last_screen = found.group(1)
 
     def _move(self, frm, to, level, outcome, by=None):
         by = by or self.last_by
@@ -720,7 +647,7 @@ class _Test:
         self.flow.move(frm, to, level, outcome, by, via)
         if outcome == "followed":
             self.followed_move = (frm, to)
-        self._emit("screen", test=self.id, burst=self.burst_n, **{"from": flow.simple(frm)}, to=flow.simple(to),
+        self._emit("screen", test=self.id, burst=self.burst_n, **{"from": activities.simple(frm)}, to=activities.simple(to),
                    level=level, outcome=outcome, by=by, via=list(via))
 
     def _sent_by(self, sent):
@@ -728,31 +655,14 @@ class _Test:
         lines = events._script_lines(sent)
         if events.ends_with_back(sent):
             self.last_by, self.last_via = "back", []
-        elif any(_tap_point(line) for line in lines):
+        elif any(aim.tap_point(line) for line in lines):
             self.last_by, self.last_via = "tap", list(self.step_via)
         else:
             self.last_by, self.last_via = "other", []
 
-    def _via(self, step, targets):
-        """Labels of the targets whose centres the step taps: redacted, at most 40 characters, at most 5."""
-        patterns = tuple(self.session.profile.get("redact_patterns") or ())
-        by_centre = {element.centre: element for element in targets or ()}
-        found = []
-        for line in events._script_lines(step):
-            point = _tap_point(line)
-            if point in by_centre:
-                text = flow.label(by_centre[point], patterns)
-                if text not in found and len(found) < flow.VIA_MAX:
-                    found.append(text)
-        return found
-
     def _note(self, note):
         if note not in self.notes:
             self.notes.append(note)
-
-    def _aim_note(self, note):
-        self._note(note)
-        return []
 
     def _back_allowed(self, depth):
         """G2, G8: a roam test sends Back with two screens or more in the task; a stay test only above the depth the
@@ -761,40 +671,32 @@ class _Test:
             return self.open_depth is not None and depth >= 2 and depth > self.open_depth  # a read of 0 (no Hist lines) never permits Back
         return depth >= 2
 
-    def _steps_failed(self, n, detail, closed):
-        if not closed:
-            self._hook("burst_cut", self.id, n)  # the watcher ends with the burst, as it does after a run that ended it
-        self._fail(detail)
-        return None
-
     def _front_task(self):
         """`(package, activity, depth)` in front, or None (a note, once) when it could not be read."""
         try:
             found = screens.front_task(self.device)
             problem = None if found[0] else "no activity in the answer"
-        except DeviceTimeout as error:
+        except DeviceError as error:
             found, problem = None, str(error)
         if problem is None:
             return found
-        note = f"The front activity before a step could not be read ({problem}); no input was sent for it."
-        if note not in self.notes:
-            self.notes.append(note)
+        self._note(f"The front activity before a step could not be read ({problem}); no input was sent for it.")
         return None
 
     def _why_not(self, front):
-        """The cut text when the step must not be sent, or None."""
+        """The cut when no step may be sent to the screen in front, or None."""
         if front is None:
-            return "front not readable: no input sent"
+            return Cut(cuts.UNREADABLE, FRONT_UNREADABLE)
         package, activity, _ = front
         if package != self.package:
-            return f"input left the app: {package}/{activity} came to the front"
-        if ready.on_login_screen(activity, self.session.profile):
-            return f"login screen {activity} is in front"
-        if _listed(self.session.profile.get("blocked_screens"), activity):
-            return f"blocked screen {activity} is in front"
+            return cuts.left_app(package, activity)
+        if ready.on_login_screen(activity, self.profile):
+            return cuts.login(activity)
+        if activities.listed(self.profile.get("blocked_screens"), activity):
+            return cuts.blocked(activity)
         if self.boundary is not None and self.boundary.stay and self.entry.get("expectedActivity") \
                 and not self.boundary._expected(activity):
-            return f"input left the tested screen: {activity} is in front"
+            return cuts.left_screen(activity)
         return None
 
     def _front_before_burst(self):
@@ -804,7 +706,7 @@ class _Test:
         try:
             found = screens._front(self.device)
             problem = None if found[0] else "no activity in the answer"
-        except DeviceTimeout as error:
+        except DeviceError as error:
             found, problem = None, str(error)
         if problem is None:
             return found
@@ -817,11 +719,11 @@ class _Test:
         """FR-S9: a blocked screen in front when Monkey is about to start is left first (Back, then a reopen), or the
         test ends before Monkey runs. One read of the front at a burst boundary, only with `blocked_screens`; no loop.
         It runs after `burst_started`, so an abort of that hook sends no Back and reads no front."""
-        blocked = self.session.profile.get("blocked_screens")
+        blocked = self.profile.get("blocked_screens")
         if not blocked or self.boundary is None:
             return
         found = self._front_before_burst()
-        if found is None or found[0] != self.package or not _listed(blocked, found[1]):
+        if found is None or found[0] != self.package or not activities.listed(blocked, found[1]):
             return
         front = found[1]
         result = {"reopen": False, "back": False, "notes": []}
@@ -835,7 +737,7 @@ class _Test:
         if self.ended:
             return
         found = self._front_before_burst()
-        if found is not None and found[0] == self.package and _listed(blocked, found[1]):
+        if found is not None and found[0] == self.package and activities.listed(blocked, found[1]):
             self._end("aborted", f"blocked screen {found[1]} in front before a burst, after Back and a reopen")
 
     def _script(self, n, entry):
@@ -850,11 +752,11 @@ class _Test:
             seed = entry["seed"] if isinstance(entry.get("seed"), int) and not isinstance(entry.get("seed"), bool) else None
             return text, seed, events.count_events(text)
         seed = events.burst_seed(self.test["seed"], n)
-        count = min(self.burst_size, self.planned - self.sent)
-        if recipes.aim(self.recipe) == "elements":  # made step by step, each after its own look at the screen
-            self.aimed = events.AimedBurst(seed, self.recipe, self.area, count, f"{self.id}b{n}")
+        count = min(self.burst_size, self.planned - self.spent)
+        if aim.is_aimed(self.recipe):  # made step by step, each after its own look at the screen
+            self.aimed = events.AimedBurst(seed, self.recipe, self.aim.area, count, f"{self.id}b{n}")
             return events.HEADER, seed, count
-        return events.make_burst(seed, self.recipe, self.area, count, f"{self.id}b{n}"), seed, count
+        return events.make_burst(seed, self.recipe, self.aim.area, count, f"{self.id}b{n}"), seed, count
 
     def _last_burst(self):
         """True at the boundary after the last planned burst: the one place the end PSS is read (once, NFR-3)."""
@@ -862,19 +764,19 @@ class _Test:
             return True  # the time limit ends the test after this boundary (`_halt`)
         if self.replay:
             return self._replay_left <= 0
-        return self.sent >= self.planned
+        return self.spent >= self.planned
 
     def _measure(self, reached, burst):
         """The one reading of this boundary, before anything that could kill the process; the pids for the next one."""
         burst["rssMb"] = self.meter.boundary(self.pids, reached, pss=self._last_burst())["rssMb"]
         return self.meter.pids
 
-    def _hooks(self, n, burst, run):
+    def _findings(self, n, burst, run):
         """What Monkey and the detectors found: findings, a backend change, and the reasons to recover (FR-K1)."""
         triggers = []
-        if run.crash:
+        if run is not None and run.crash:
             triggers.append(f"Monkey: crash of {run.crash['process']}: {run.crash['shortMsg']}")
-        if run.anr:
+        if run is not None and run.anr:
             triggers.append(f"Monkey: ANR in {run.anr['process']}: {run.anr['reason']}")
         backend = None
         for found in self._hook("boundary", self.id, n) or []:
@@ -886,7 +788,7 @@ class _Test:
                 continue
             burst["findings"].append(found)
             self.result["findings"].append(found)
-            if kind in RECOVERY_KINDS:
+            if kind in SEVERE:
                 triggers.append(f"{kind} found in the log")
         if backend is not None:
             self._end("aborted", f"{BACKEND_CHANGED}: {backend.get('host') or 'unknown host'}", "backend")
@@ -910,9 +812,9 @@ class _Test:
         self.result["recoveries"].append({"burst": n, "detail": detail})
         burst["recovery"] = True
         self._emit("recovery", test=self.id, burst=n, detail=detail)
-        ready.keep_screen_on(self.journal)
+        ready.hold_settings(self.journal)
         self.boundary.rebaseline()  # the restore moved settings the guard had in its baseline
-        if not self.replay:
+        if not self.replay or self.replay_aims:
             self._read_area()
         self._reopen()
         return not self.ended
@@ -923,7 +825,7 @@ class _Test:
         opened, why = self._open()
         if opened is not None:
             self.meter.record_launch_ms(opened.launch_ms)
-            if ready.on_login_screen(opened.activity, self.session.profile):
+            if ready.on_login_screen(opened.activity, self.profile):
                 return self._end("aborted", "logged out", "logged-out")
             why = opened.reason
         self._more_pids()
@@ -986,8 +888,7 @@ class _Test:
     def _next_stressor(self, n):
         """`(name, values)` to apply after burst `n`, or None."""
         s = self.session
-        available = [name for name in s.stressors if name not in s.skipped]
-        name = events.stressor_for(self.test["seed"], n + 1, self.recipe, available)
+        name = events.stressor_for(self.test["seed"], n + 1, self.recipe, self._available())
         if name is None:
             return None
         return name, s.stressors[name]["pick"](events.values_rng(self.test["seed"], n + 1), s.facts)
@@ -1022,11 +923,11 @@ class _Test:
         self.last_by, self.last_via = "other", []
         self.result["bursts"][-1]["stressor"] = {key: result.get(key) for key in ("name", "label", "effect", "detail", "values")}
         self._emit("stressor", test=self.id, burst=n, name=result["name"], label=result["label"], effect=result["effect"],
-                   detail=result["detail"], values=result["values"])
+                   detail=result["detail"], values=result["values"], **({"killed": True} if result.get("killed") else {}))
         if table is not None and table.get("undo"):
             self.undo = (table, record)
         self.boundary.rebaseline()
-        if table is not None and table.get("display") and not self.replay:
+        if table is not None and table.get("display") and (not self.replay or self.replay_aims):
             self._read_area()
         if result.get("killed"):
             self._more_pids()
@@ -1044,13 +945,13 @@ class _Test:
 
     def _fail(self, detail):
         """A failure inside Strata or Monkey: the test ends as `error`, and the log says why (FR-K3)."""
+        detail = redact.redact(home_as_tilde(detail), self.profile.get("redact_patterns") or ())
         self._emit("strata-error", test=self.id, detail=detail)
         self._end("error", f"Strata error: {detail}")
 
     def _finish(self):
         result = self.result
         result["flow"] = self.flow.to_dict()
-        result["events"]["sent"] = self.sent
         if self.meter is not None:
             try:
                 result["metrics"] = self.meter.summary()
@@ -1058,9 +959,19 @@ class _Test:
                 self._emit("strata-error", test=self.id, detail=f"metrics: {type(error).__name__}: {error}")
         if self.notes:
             result["notes"] = list(self.notes)
-        if not self.ended and (result["findings"] or self.crashed):
+        if self.coverage is not None:
+            result["coverage"] = self.coverage.summary(self._tested())
+            try:
+                self.coverage.save()
+            except Exception as error:  # the next run then taps the same buttons first: no reason to lose this one
+                self._note(f"What was tapped could not be remembered: {type(error).__name__}.")
+                result["notes"] = list(self.notes)
+        if any(self.taps.values()):
+            result["events"]["taps"] = dict(self.taps)
+        if not self.ended and self.crashed:
             result["state"] = "found"
         self._hook("test_ended", result)
+        settle(result)
         if self.notes:  # also a note that the hook itself caused; a note the hook added to the result stays
             result["notes"] = self.notes + [n for n in result.get("notes", []) if n not in self.notes]
         self._emit("test-ended", test=self.id, state=result["state"], reason=result["reason"])
@@ -1074,6 +985,8 @@ class _Test:
             pass
 
     def _hook(self, name, *args):
+        if name not in HOOKS:
+            raise AttributeError(name)  # a misspelt hook would never be answered, and nobody would notice
         function = getattr(getattr(self.session, "hooks", None), name, None)
         if function is None:
             return None

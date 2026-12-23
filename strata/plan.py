@@ -3,14 +3,12 @@ import copy
 import difflib
 import json
 import math
-import os
 import random
-import re
-import tempfile
 from pathlib import Path
 
 from strata import captures, profile as profiles, recipes, rules
 from strata.errors import Refused
+from strata.files import write_private
 
 OPEN_S = 6.0
 BOUNDARY_S = 2.5
@@ -215,15 +213,7 @@ def save_plan(path, name, tests, max_minutes=None) -> None:
                       "events": t["events"], "seed": t["seed"]} for t in tests]
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as out:
-            out.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-        os.replace(temp, path)
-    except BaseException:
-        if os.path.exists(temp):
-            os.unlink(temp)
-        raise
+    write_private(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def _figure(value):
@@ -245,9 +235,8 @@ def estimate(tests) -> dict:
 
 
 def _item(test):
-    recipe = test["recipe"]
-    return {"name": recipe.get("name", INLINE_NAME), "no_tap": recipe.get("noTap") is True,
-            "types": recipes.types_text(recipe), "test": test}
+    item = recipes.rule_item(test["recipe"])
+    return dict(item, name=item["name"] or INLINE_NAME, test=test)
 
 
 def dry_run(tests, backend_class, acknowledged, skipped, captures_off=False, taps=False, profile=None) -> dict:

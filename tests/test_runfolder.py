@@ -79,7 +79,7 @@ class RunFolderTest(unittest.TestCase):
         self.assertEqual(path.read_bytes().decode("utf-8"), '{"a": "ظهر", "n": 1}')
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
-        with mock.patch("strata.runfolder.os.replace", side_effect=OSError("disk full")):
+        with mock.patch("strata.files.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 runfolder.write_json(path, {"a": "new"})
         self.assertEqual(runfolder.read_json(path), {"a": "ظهر", "n": 1})
@@ -100,7 +100,7 @@ class RunFolderTest(unittest.TestCase):
             real(source, target)
 
         sleeps = []
-        with mock.patch("strata.runfolder.os.replace", side_effect=replace):
+        with mock.patch("strata.files.os.replace", side_effect=replace):
             runfolder.write_json(path, {"a": "new"}, os_name="nt", sleep=sleeps.append)
         self.assertEqual(sleeps, [0.05, 0.05])
         self.assertEqual(runfolder.read_json(path), {"a": "new"})
@@ -112,7 +112,7 @@ class RunFolderTest(unittest.TestCase):
         path = self.root / "results.json"
         runfolder.write_json(path, {"a": "old"})
         sleeps = []
-        with mock.patch("strata.runfolder.os.replace", side_effect=PermissionError("locked")) as replace:
+        with mock.patch("strata.files.os.replace", side_effect=PermissionError("locked")) as replace:
             with self.assertRaises(PermissionError):
                 runfolder.write_json(path, {"a": "new"}, os_name="nt", sleep=sleeps.append)
         self.assertEqual(replace.call_count, 10)
@@ -126,7 +126,7 @@ class RunFolderTest(unittest.TestCase):
         path = self.root / "results.json"
         runfolder.write_json(path, {"a": "old"})
         sleeps = []
-        with mock.patch("strata.runfolder.os.replace", side_effect=PermissionError("denied")) as replace:
+        with mock.patch("strata.files.os.replace", side_effect=PermissionError("denied")) as replace:
             with self.assertRaises(PermissionError):
                 runfolder.write_json(path, {"a": "new"}, os_name="posix", sleep=sleeps.append)
         self.assertEqual(replace.call_count, 1)
@@ -198,7 +198,7 @@ class RunFolderTest(unittest.TestCase):
                     runfolder.read_json(path)
                 self.assertIn(path.name, str(caught.exception))
 
-    def test_events_are_read_from_an_index_and_a_partial_last_line_waits(self):
+    def test_events_are_read_on_from_where_the_last_read_ended_and_a_partial_line_waits(self):
         """FR-C6, FR-U7"""
         folder = self.root / "r"
         folder.mkdir(parents=True)
@@ -207,13 +207,14 @@ class RunFolderTest(unittest.TestCase):
         log.write_bytes(b'{"type": "run-started", "tests": 1}\n{"type": "burst", "n"')
         events, next_index = runfolder.read_events(folder)
         self.assertEqual(events, [{"type": "run-started", "tests": 1}])
-        self.assertEqual(next_index, 1)
+        self.assertEqual(next_index, len(b'{"type": "run-started", "tests": 1}\n'))
         with log.open("ab") as handle:
             handle.write(b': 1}\nthis is not json\n{"type": "run-ended"}\n')
         events, next_index = runfolder.read_events(folder, next_index)
         self.assertEqual(events, [{"type": "burst", "n": 1}, {"type": "run-ended"}])  # the unreadable line is skipped
-        self.assertEqual(next_index, 4)  # but counted
-        self.assertEqual(runfolder.read_events(folder, next_index), ([], 4))
+        self.assertEqual(next_index, log.stat().st_size)  # and not read again
+        self.assertEqual(runfolder.read_events(folder, next_index), ([], next_index))
+        self.assertEqual(runfolder.read_events(folder, 10 ** 9), ([], 10 ** 9))  # a number the page made up
         everything, _ = runfolder.read_events(folder)
         self.assertEqual(len(everything), 3)
 
@@ -221,7 +222,17 @@ class RunFolderTest(unittest.TestCase):
         folder = self.root / "r"
         folder.mkdir(parents=True)
         (folder / runfolder.EVENTS).write_bytes(b'[1]\n"x"\n{"type": "a"}\n\xff\xfe\n')
-        self.assertEqual(runfolder.read_events(folder), ([{"type": "a"}], 4))
+        self.assertEqual(runfolder.read_events(folder)[0], [{"type": "a"}])
+
+    def test_the_last_events_are_found_from_the_end_of_a_long_file(self):
+        folder = self.root / "r"
+        folder.mkdir(parents=True)
+        lines = ['{"type": "test-started", "test": "t1"}'] + ['{"type": "burst", "n": %d}' % n for n in range(5000)] + ['{"type": "finding"}']
+        (folder / runfolder.EVENTS).write_text("\n".join(lines) + "\n")
+        self.assertEqual(runfolder.last_events(folder, ("burst",)), [{"type": "burst", "n": 4999}, {"type": "finding"}])
+        self.assertEqual(runfolder.last_events(folder, ("test-started",))[0], {"type": "test-started", "test": "t1"})  # far from the end
+        self.assertEqual(len(runfolder.last_events(folder, ("run-ended",))), 5002)
+        self.assertEqual(runfolder.last_events(self.root / "none", ("burst",)), [])
 
     def test_stop_requests_count_up_to_two(self):
         """FR-K4"""

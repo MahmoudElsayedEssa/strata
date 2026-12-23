@@ -13,9 +13,9 @@ from strata import (device as device_module, engine, events, history, manifests,
                     results, runfolder)
 from strata import runner
 from strata.observe import BACKEND_CHANGED
-from strata.errors import Refused
+from strata.errors import home_as_tilde, Refused
 from strata.detectors import Detection
-from strata.evidence import DATE_COMMAND
+from strata.logline import CLOCK_COMMAND
 from strata.journal import Journal
 from strata.lock import DeviceLock
 from tests.fakes import FakeDevice, FakeStream
@@ -32,11 +32,10 @@ DESIGNED = ("profile", "device", "package", "screens", "recipes", "plan", "event
             "runs", "from_request", "replay")
 
 
-def inline_except_watchers(target):
-    """Runs a job at once, except a burst watcher's loop: inline it would read for ever. Its first read already ran."""
-    if isinstance(getattr(target, "__self__", None), observe._Watcher):
-        return
-    inline(target)
+def spawn(target):
+    """Runs a log reader until it has read what there is; what stops Monkey after a cut would go on until the burst ends."""
+    if "CutWatch" not in target.__qualname__:
+        inline(target)
 
 
 class RunnerCase(unittest.TestCase):
@@ -345,7 +344,7 @@ class RunDevice(BurstDevice):
         super().__init__(**kwargs)
         self.cold_lines, self.test_lines = [], []
         self.date_reads = 0
-        self.on(DATE_COMMAND, self._read_date)
+        self.on(CLOCK_COMMAND, self._read_date)
 
     def _read_date(self):
         self.date_reads += 1
@@ -389,7 +388,7 @@ class RunCase(RunnerCase):
         self.fake_run = FakeRun(EMULATOR)
         answers = phone_answers()
         answers.update({
-            prepare.ENV_COMMAND: environment_text(), DATE_COMMAND: CLOCK_NOW, FRONT: MAIN_FRONT,
+            prepare.ENV_COMMAND: environment_text(), CLOCK_COMMAND: CLOCK_NOW, FRONT: MAIN_FRONT,
             LOCK: read_screen("window-unlocked.txt"), GUARD: (WRITTEN / "guard" / "guard-before.txt").read_text(
                 encoding="utf-8"),
             PS: "PID RSS NAME\n%d 150000 %s" % (APP_PID, PACKAGE), events.AREA_COMMAND: "Physical size: 1080x2400\n---strata---\n"})
@@ -399,7 +398,7 @@ class RunCase(RunnerCase):
     def env(self, run=None, **changes):
         changes.setdefault("clock", self.clock.clock)
         changes.setdefault("sleep", self.clock.sleep)
-        changes.setdefault("spawn", inline_except_watchers)
+        changes.setdefault("spawn", spawn)
         changes.setdefault("install_interrupts", False)
         return super().env(run, **changes)
 
@@ -557,7 +556,7 @@ class RunTest(RunCase):
         self.assertEqual(outcome.exit_code, 0)
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
         self.assertEqual(data["tests"][0]["state"], "passed")
-        self.assertIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
+        self.assertIn("taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
 
     def test_a_tap_recipe_on_production_with_both_flags_needs_the_profile_lists(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
@@ -617,12 +616,12 @@ class RunTest(RunCase):
         self.assertEqual(data["backend"]["class"], "test")
         self.assertEqual(data["tests"][1]["state"], "passed")
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
-        self.assertIn("random taps were sent", page)
+        self.assertIn("taps were sent", page)
 
     def test_a_switch_with_only_the_backend_flag_drops_tap_tests_and_records_no_taps(self):
         _, data, page = self.switched_run(allow_production_backend=True)
         self.assertNotIn("taps", data.get("acknowledged", ""))
-        self.assertNotIn("random taps were sent", page)
+        self.assertNotIn("taps were sent", page)
         self.assertEqual({t["id"]: t["state"] for t in data["tests"] if t["recipe"]["name"] == "taps"}["t3"], "notrun")
 
     def test_a_switch_with_both_flags_but_no_login_activities_drops_the_later_tap_tests(self):
@@ -634,7 +633,7 @@ class RunTest(RunCase):
     def test_a_backend_change_found_only_at_the_end_of_the_run_records_the_opt_in(self):
         change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
         cases = (("both flags", dict(allow_production_backend=True, allow_production_taps=True),
-                  "--allow-production-backend --allow-production-taps", "random taps were sent"),
+                  "--allow-production-backend --allow-production-taps", "taps were sent"),
                  ("backend flag only", dict(allow_production_backend=True), "--allow-production-backend", None),
                  ("no flag", {}, None, None))
         for name, flags, expected, line in cases:
@@ -647,7 +646,7 @@ class RunTest(RunCase):
                 data = self.results_of(outcome)
                 page = (outcome.folder / "report.html").read_text(encoding="utf-8")
                 self.assertEqual(data.get("acknowledged"), expected)
-                self.assertEqual("random taps were sent" in page, line is not None)
+                self.assertEqual("taps were sent" in page, line is not None)
 
     def test_a_backend_change_at_the_end_with_no_tap_test_run_records_no_taps(self):
         change = [{"kind": "backend", "class": "production", "host": "mab.etisalat.com.eg"}]
@@ -658,7 +657,7 @@ class RunTest(RunCase):
                                                   allow_production_taps=True), self.env(run_test=self.fake_test()))
         self.assertEqual(self.results_of(outcome).get("acknowledged"), "--allow-production-backend")
         page = (outcome.folder / "report.html").read_text(encoding="utf-8")
-        self.assertNotIn("random taps were sent", page)
+        self.assertNotIn("taps were sent", page)
         self.assertIn("mab.etisalat.com.eg", page)
 
     def test_a_tap_test_cut_off_and_a_backend_change_at_the_end_still_records_the_taps(self):
@@ -678,7 +677,7 @@ class RunTest(RunCase):
             outcome = runner.run(options, self.env())
         data = self.results_of(outcome)
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
-        self.assertIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
+        self.assertIn("taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
 
     def test_a_tap_test_whose_start_never_reached_the_listeners_still_records_the_taps(self):
         """R17: the run log fails at `test-started` (listeners never see it); the started hook still ran."""
@@ -703,7 +702,7 @@ class RunTest(RunCase):
         options = self.run_options(allow_production_backend=True, allow_production_taps=True)
         outcome = runner.run(options, self.env(run_test=self.fake_test()))
         self.assertEqual(outcome.exit_code, 2)
-        self.assertNotIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
+        self.assertNotIn("taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
         self.assertNotIn("taps", self.results_of(outcome).get("acknowledged", ""))
 
     def test_a_tap_test_cut_off_before_its_end_still_records_the_taps(self):
@@ -724,7 +723,7 @@ class RunTest(RunCase):
                 self.assertNotIn("test-ended", [e["type"] for e in self.event_types(outcome)])
                 data = self.results_of(outcome)
                 self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
-                self.assertIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
+                self.assertIn("taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
 
     def test_the_running_results_carry_the_taps_flag_on_the_same_event(self):
         self.ready_profile()
@@ -742,13 +741,13 @@ class RunTest(RunCase):
     def test_a_switch_with_only_the_backend_flag_records_the_backend_flag(self):
         _, data, page = self.switched_run(recipes=("sweep",), allow_production_backend=True)
         self.assertEqual(data["acknowledged"], "--allow-production-backend")
-        self.assertNotIn("random taps were sent", page)
+        self.assertNotIn("taps were sent", page)
 
     def test_a_tap_test_that_ends_with_the_switch_records_both_flags(self):
         _, data, page = self.switched_run(recipes=("taps", "sweep"), screens=("Home",),
                                           allow_production_backend=True, allow_production_taps=True)
         self.assertEqual(data["acknowledged"], "--allow-production-backend --allow-production-taps")
-        self.assertIn("random taps were sent", page)
+        self.assertIn("taps were sent", page)
 
     def test_a_run_of_no_tap_recipes_with_both_flags_has_no_taps_row(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(PRODUCTION))]
@@ -756,7 +755,7 @@ class RunTest(RunCase):
         outcome = runner.run(options, self.env(run_test=self.fake_test()))
         data = self.results_of(outcome)
         self.assertEqual(data["acknowledged"], "--allow-production-backend")
-        self.assertNotIn("random taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
+        self.assertNotIn("taps were sent", (outcome.folder / "report.html").read_text(encoding="utf-8"))
 
     def test_a_run_on_test_without_a_switch_records_no_acknowledgement(self):
         self.device.cold_lines = [log_line(50, APP_PID, request(STAGING))]
@@ -1028,6 +1027,19 @@ class EndOfRunTest(RunCase):
                          [("passed", None), ("notrun", "not run: stopped")])
         self.assertTrue((outcome.folder / "report.html").exists())
         self.assertEqual(self.locks_left(), [])
+
+    def test_the_observer_reads_the_log_on_from_where_the_cold_start_stopped(self):
+        """FR-S2: a production call between the two is seen."""
+        real, times = prepare.cold_start, []
+
+        def cold_start(*args, **kwargs):
+            cold = real(*args, **kwargs)
+            times.append(cold.log_time)
+            return cold
+        with mock.patch.object(prepare, "cold_start", cold_start), mock.patch.object(observe, "Observer", wraps=observe.Observer) as made:
+            runner.run(self.two_tests(), self.env())
+        self.assertTrue(times[0])
+        self.assertEqual(made.call_args.kwargs["since"], times[0])
 
     def test_a_stop_request_ends_the_leak_wait_at_the_end_of_the_run_at_once(self):
         """7n-2 round 3 (FR-K4): the runner gives the Observer the stop source, so a run that was asked to stop does not
@@ -1335,7 +1347,7 @@ class EndOfRunTest(RunCase):
         )
         for name, os_name, home, text, expected in cases:
             with self.subTest(name):
-                self.assertEqual(runner._home_as_tilde(text, home=home, os_name=os_name), expected)
+                self.assertEqual(home_as_tilde(text, home=home, os_name=os_name), expected)
 
     def test_an_error_that_cannot_be_printed_still_ends_the_run(self):
         class Unprintable(Exception):

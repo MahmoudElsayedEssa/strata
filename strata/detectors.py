@@ -6,19 +6,17 @@ its last line (device time), or at `flush()`. An ANR is reported at its `Reason:
 The stack of a detection is a list of message texts and is not redacted yet.
 """
 import re
-from collections import namedtuple
 from dataclasses import dataclass
 from typing import List, Optional
 
+from strata.logline import elapsed, parse
+from strata.logstream import BLOCK_GAP_S
+
 MAX_STACK = 40
-BLOCK_GAP_S = 2.0
+# Every kind of finding, the worst first. The page has the same list (`KIND_ORDER` in strata/web/app.js).
+KINDS = ("crash", "native-crash", "anr", "process-death", "leak", "strictmode", "http-error", "http-loop", "input-escaped")
+SEVERE = KINDS[:4]  # the app went away: it is started again before the test goes on
 
-LogLine = namedtuple("LogLine", "time pid tid level tag msg")
-
-_THREADTIME = re.compile(
-    r"^(?P<time>\d\d-\d\d \d\d:\d\d:\d\d\.\d+)\s+(?P<pid>\d+)\s+(?P<tid>\d+)\s+(?P<level>[VDIWEF])\s+"
-    r"(?P<tag>[^:]+?)\s*:\s?(?P<msg>.*)$")
-_TIME = re.compile(r"^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d+)$")
 _PROCESS = re.compile(r"^Process:\s*(?P<process>[^,\s]+),\s*PID:\s*(?P<pid>\d+)")
 _EXCEPTION_TYPE = re.compile(r"^(?:Caused by:\s*)?(?P<type>[\w.$]+)")
 _NATIVE_HEADER = re.compile(r"\bpid:\s*(?P<pid>\d+),\s*tid:\s*\d+,.*>>>\s*(?P<process>\S+)\s*<<<")
@@ -48,40 +46,11 @@ class Detection:
     approximate: bool = False
 
 
-def parse_line(line) -> Optional[LogLine]:
-    """One `logcat -v threadtime` line, or None for any other text."""
-    found = _THREADTIME.match(line)
-    if not found:
-        return None
-    return LogLine(found["time"], int(found["pid"]), int(found["tid"]), found["level"], found["tag"], found["msg"])
-
-
-# February is counted as 29 days: the log has no year, so a leap year is assumed
-_DAYS_BEFORE = (0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335)
-YEAR_S = 366 * 86400.0
-
-
-def seconds(time):
-    """Seconds since 1 January of an unknown year. Compare two of them with `elapsed`, not by subtraction."""
-    found = _TIME.match(time)
-    if not found:
-        return 0.0
-    month, day, hour, minute, second, fraction = found.groups()
-    days = _DAYS_BEFORE[min(max(int(month), 1), 12) - 1] + int(day)
-    return ((days * 24 + int(hour)) * 60 + int(minute)) * 60 + int(second) + int(fraction) / 10 ** len(fraction)
-
-
-def elapsed(since, now):
-    """Seconds from one `seconds()` value to a later one; a log that passes 31 December goes on in January."""
-    delta = now - since
-    return delta + YEAR_S if delta < -YEAR_S / 2 else delta
-
-
 class _Open:
     def __init__(self, line):
         self.pid = line.pid
         self.time = line.time
-        self.last = seconds(line.time)
+        self.last = line.at
         self.lines = []
         self.component = None
         self.violation = None
@@ -90,7 +59,7 @@ class _Open:
         self.preamble = None
 
     def add(self, line):
-        self.last = seconds(line.time)
+        self.last = line.at
         self.lines.append(line.msg.strip())
 
 
@@ -152,6 +121,9 @@ def _leak_frame(lines):
     return ""
 
 
+FAILURES = ("crash", "native-crash", "anr")
+
+
 class LogScanner:
     """Feed log lines one at a time; each call returns the detections that just ended.
 
@@ -168,11 +140,8 @@ class LogScanner:
         self.analysis_running = False
         self._open = {}
 
-    def reset_heap_dumped(self):
-        self.heap_dumped = False
-
     def feed(self, line) -> List[Detection]:
-        parsed = parse_line(line)
+        parsed = parse(line)
         if parsed is None:
             return []
         found = self._expire(parsed)
@@ -187,11 +156,21 @@ class LogScanner:
             found += self._close(key)
         return found
 
+    def failure_lines(self) -> int:
+        """How many lines the crash or ANR that is still being read has so far; 0 when there is none."""
+        return sum(len(block.lines) for key, block in self._open.items() if key[0] in FAILURES)
+
+    def end_failure(self) -> List[Detection]:
+        """The crash or ANR that is still being read, taken as complete: only a later line would end it."""
+        found = []
+        for key in [key for key in self._open if key[0] in FAILURES]:
+            found += self._close(key)
+        return found
+
     def _expire(self, line):
         found = []
-        now = seconds(line.time)
         for key, block in list(self._open.items()):
-            if elapsed(block.last, now) > BLOCK_GAP_S:
+            if elapsed(block.last, line.at) > BLOCK_GAP_S:
                 found += self._close(key)
         return found
 
@@ -325,7 +304,7 @@ class LogScanner:
         block = self._open.get(key)
         if not block:
             return []
-        block.last = seconds(line.time)
+        block.last = line.at
         if not message:
             return []
         if set(message) <= {"="}:
@@ -392,21 +371,3 @@ def escaped(setting, before, after, time) -> Optional[Detection]:
         return None
     return Detection("input-escaped", "input-escaped|%s" % setting, setting, [], time, None,
                      "%s was %s and is now %s; Strata put it back" % (setting, before, after))
-
-
-class LeakWait:
-    """At the end of a run: keep waiting while a LeakCanary analysis runs, but not past the limit."""
-
-    def __init__(self, clock, limit_s):
-        self._clock = clock
-        self._limit = limit_s
-        self._started = clock()
-        self.timed_out = False
-
-    def waiting(self, analysis_running) -> bool:
-        if not analysis_running:
-            return False
-        if self._clock() - self._started >= self._limit:
-            self.timed_out = True
-            return False
-        return True

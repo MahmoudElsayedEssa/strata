@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Strata from any folder: put this folder on your PATH, or link to this file from a folder that is."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from strata.cli import main  # noqa: E402
+
+sys.exit(main(sys.argv[1:]))

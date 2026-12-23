@@ -144,6 +144,17 @@ class HistoryTest(unittest.TestCase):
         self.assertFalse(history.covers(test_entry(sent=129), "MyUsage", DIGEST, 130))
         self.assertTrue(history.covers(test_entry(sent=130), "MyUsage", DIGEST, 130))
 
+    def test_the_same_run_again_covers_a_finding_also_when_taps_could_not_be_aimed(self):
+        """FR-R5: what it took to hit is a place in the event list; a tap that was left out is a place too."""
+        self.seed_finding()
+        again = test_entry(sent=90)
+        again["events"]["taps"] = {"sent": 60, "leftOut": 40}
+        self.update(results(RUN2, [again]))
+        (state,) = self.states()
+        self.assertEqual((state["state"], state["quietRuns"]), ("quiet", 1))
+        again["events"]["taps"]["leftOut"] = 39
+        self.assertFalse(history.covers(again, "MyUsage", DIGEST, 130))
+
     def test_an_aborted_or_not_run_test_does_not_cover(self):
         """FR-R5"""
         self.seed_finding()

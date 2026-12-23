@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from strata.errors import Refused
-from strata.manifest import Manifest, burst_files, read_manifest, stressor_order
+from strata.manifest import Manifest, read_manifest
 
 APP = {"package": "com.etisalat", "versionName": "5.1", "versionCode": 510, "buildType": "debug",
        "installTime": "2026-12-01 09:00:00"}
@@ -148,7 +148,7 @@ class ManifestTest(Case):
         manifest = self.make()
         manifest.add_burst(1, 111, "bursts/b001.mks", 98)
         before = self.path.read_bytes()
-        with mock.patch("json.dump", side_effect=TypeError("not serializable")):
+        with mock.patch("json.dumps", side_effect=TypeError("not serializable")):
             self.assertFalse(manifest.add_burst(2, 222, "bursts/b002.mks", 100))
         self.assertIn("not serializable", manifest.error)
         self.assertEqual(self.path.read_bytes(), before)
@@ -159,12 +159,9 @@ class ManifestTest(Case):
         self.fill(manifest)
         data = read_manifest(self.path)
         self.assertEqual(data, manifest.to_dict())
-        self.assertEqual(burst_files(data), [(1, "bursts/b001.mks"), (2, "bursts/b002.mks")])
-        self.assertEqual(stressor_order(data), [{"burst": 1, "name": "rotation", "values": {"degrees": 90}},
+        self.assertEqual([(b["n"], b["eventsFile"]) for b in data["bursts"]], [(1, "bursts/b001.mks"), (2, "bursts/b002.mks")])
+        self.assertEqual([{key: s[key] for key in ("burst", "name", "values")} for s in data["stressors"]], [{"burst": 1, "name": "rotation", "values": {"degrees": 90}},
                                                 {"burst": 2, "name": "offline", "values": {"seconds": 5}}])
-        # read back in the order they were run, even when the file lists them differently
-        data["stressors"].reverse()
-        self.assertEqual([s["name"] for s in stressor_order(data)], ["rotation", "offline"])
 
     def test_unreadable_or_foreign_manifest_is_refused(self):
         self.folder.mkdir(parents=True)

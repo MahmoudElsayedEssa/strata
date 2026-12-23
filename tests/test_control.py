@@ -450,6 +450,18 @@ class ControlTest(unittest.TestCase):
                     self.assertEqual(fake.handlers[21], "old-break")
 
 
+    def test_a_run_started_with_nohup_goes_on_when_the_terminal_closes(self):
+        """FR-K4: `nohup` starts a program with the hang-up signal ignored."""
+        fake = FakeSignal(with_break=False)
+        fake.SIGHUP, fake.SIGTERM, fake.SIG_IGN = 1, 15, "ignored"
+        fake.handlers.update({1: "ignored", 15: "default"})
+        restore = control.StopSource(self.folder).install(fake)
+        self.assertEqual(fake.handlers[1], "ignored")
+        with self.assertRaises(KeyboardInterrupt):
+            fake.handlers[15](15, None)
+        restore()
+        self.assertEqual((fake.handlers[1], fake.handlers[15]), ("ignored", "default"))
+
     def test_put_back_uses_the_default_handler_where_there_was_none(self):
         """FR-K4"""
         fake = FakeSignal(with_break=True, previous=None)

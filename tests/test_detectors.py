@@ -1,7 +1,8 @@
 import unittest
 from pathlib import Path
 
-from strata.detectors import Detection, LeakWait, LogScanner, elapsed, escaped, parse_line, process_death, seconds
+from strata.detectors import Detection, LogScanner, escaped, process_death
+from strata.logline import elapsed, parse, seconds
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written" / "detectors"
 PACKAGE = "com.etisalat"
@@ -243,8 +244,6 @@ class LeakTest(unittest.TestCase):
         self.assertFalse(scanner.heap_dumped)
         self.assertEqual(scanner.feed(fixture("leakcanary.txt")[0]), [])
         self.assertTrue(scanner.heap_dumped)
-        scanner.reset_heap_dumped()
-        self.assertFalse(scanner.heap_dumped)
 
     def test_heap_dump_counts_without_pids(self):  # FR-M7
         scanner = LogScanner(PACKAGE, PREFIXES)
@@ -268,36 +267,7 @@ class LeakTest(unittest.TestCase):
         self.assertTrue(scanner.heap_dumped)
         self.assertTrue(scanner.analysis_running)
 
-    def test_end_of_run_waits_for_a_running_leak_analysis_up_to_the_limit(self):
-        class Clock:
-            now = 0.0
 
-            def __call__(self):
-                return self.now
-
-        clock = Clock()
-        scanner = LogScanner(PACKAGE, PREFIXES, pids={31687})
-        scanner.feed(fixture("leakcanary.txt")[0])
-        self.assertTrue(scanner.analysis_running)
-        wait = LeakWait(clock, 60)
-        clock.now = 59.9
-        self.assertTrue(wait.waiting(scanner.analysis_running))
-        clock.now = 60.0
-        self.assertFalse(wait.waiting(scanner.analysis_running))
-        self.assertTrue(wait.timed_out)
-
-        clock.now = 0.0
-        quick = LeakWait(clock, 60)
-        clock.now = 12.0
-        for line in fixture("leakcanary.txt")[1:]:
-            scanner.feed(line)
-        self.assertFalse(scanner.analysis_running)
-        self.assertFalse(quick.waiting(scanner.analysis_running))
-        self.assertFalse(quick.timed_out)
-
-    def test_no_wait_when_no_heap_was_dumped(self):
-        wait = LeakWait(lambda: 0.0, 60)
-        self.assertFalse(wait.waiting(LogScanner(PACKAGE, PREFIXES).analysis_running))
 
 
 class StrictModeTest(unittest.TestCase):
@@ -361,9 +331,9 @@ class InputEscapedTest(unittest.TestCase):
 
 class ParseLineTest(unittest.TestCase):
     def test_threadtime_line_is_split_and_other_text_is_not(self):
-        parsed = parse_line(log("12-16 10:15:02.101", 31687, "DEBUG  ", "x: y", level="F", tid=5))
+        parsed = parse(log("12-16 10:15:02.101", 31687, "DEBUG  ", "x: y", level="F", tid=5))
         self.assertEqual((parsed.time, parsed.pid, parsed.tid, parsed.tag, parsed.msg), ("12-16 10:15:02.101", 31687, 5, "DEBUG", "x: y"))
-        self.assertIsNone(parse_line("--------- beginning of main"))
+        self.assertIsNone(parse("--------- beginning of main"))
 
 
 if __name__ == "__main__":

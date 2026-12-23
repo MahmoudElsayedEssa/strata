@@ -1,7 +1,7 @@
 # 0001 Agent setup: one contract, guided not enforced, a lead that routes and escalates
 
 Status: Accepted
-Date: <YYYY-MM-DD when you adopt this template>
+Date: 2026-12-16
 
 ## Context
 

@@ -1,6 +1,14 @@
-"""Text evidence: keep little, then redact (FR-S7): secrets, tokens, phone numbers and device paths.
-Best effort, never "safe"."""
+"""Text evidence: keep little, then redact (FR-S7): secrets, tokens, phone and card numbers, e-mail addresses, one-time
+codes and device paths. Best effort, never "safe".
+
+Every pass has a cheap gate (a word or a sign without which it cannot match), because most text holds nothing to redact.
+"""
+import functools
 import re
+import xml.etree.ElementTree as ElementTree
+from typing import Optional
+
+from strata.logline import parse
 
 REDACTED = "<redacted>"
 
@@ -9,11 +17,8 @@ DEFAULT_HTTP_PATTERNS = {
     "response": r"^<-- (?P<status>\d{3})\b.*?(?P<url>https?://\S+?)(?: \((?P<ms>\d+)ms\))?\s*$",
 }
 
-HTTP_TAGS = ("okhttp", "httplogging", "retrofit")
+HTTP_TAGS = ("okhttp", "httplogging", "retrofit")  # a call to a test host counts only from these: see `backend.call_host`
 SYSTEM_TAGS = ("ActivityTaskManager", "ActivityManager", "AndroidRuntime")
-
-_LINE = re.compile(
-    r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(?P<pid>\d+)\s+\d+\s+[VDIWEF]\s+(?P<tag>\S+?)\s*:\s?(?P<msg>.*)$")
 
 # Device paths hold personal names (a file named after a user, a downloaded document): after the
 # app's own folders and the shared storage only the root stays. The mask runs to the next `: `, ` (`,
@@ -32,21 +37,36 @@ _PATH_REST = r"(?:(?!: | \()[^\"',\n\r\t])+"
 _APP_PATH = re.compile(r"(?<![\w.~-])(?P<root>" + _PATH_ROOT + r")" + _PATH_REST)
 _COOKIE_TO_END = re.compile(r"(?P<key>\b(?:set-)?cookies?[\"']?[ \t]*[:=][ \t]*[\"']?).*$", re.I | re.M)
 _DIGEST_TO_END = re.compile(r"(?P<key>\bDigest[ \t]+)(?=\w+=).*$", re.I | re.M)
-_REPLACED_WHOLE = [
-    re.compile(r"Bearer\s+[\w\-.~+/=]{6,}", re.I),
-    re.compile(r"eyJ[\w\-]{5,}\.eyJ[\w\-]{5,}\.[\w\-]*"),
-    re.compile(r"\+\d[\d \-]{8,14}\d"),
+_BEARER = re.compile(r"Bearer\s+[\w\-.~+/=]{6,}", re.I)
+_JWT = re.compile(r"eyJ[\w\-]{5,}\.eyJ[\w\-]{5,}\.[\w\-]*")
+_PLUS_NUMBER = re.compile(r"\+\d[\d \-]{8,14}\d")
+_EMAIL = re.compile(r"(?<![\w.%+-])[\w.%+-]+(?:@|%40)[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+_LONG_NUMBER = re.compile(r"\d{10}|\d{3}[ -]\d{3,6}[ -]\d{4}")  # the gate of the passes below: each needs one of the two
+_NUMBERS = [
     re.compile(r"(?<!\d)00\d{10,13}(?!\d)"),
     re.compile(r"(?<!\d)0\d{2,3}[ -]\d{3,4}[ -]\d{4}(?!\d)"),
     re.compile(r"(?<!\d)0\d{9,10}(?!\d)"),
     re.compile(r"(?<!\d)(?:20)?1[0125]\d{8}(?!\d)"),
+    re.compile(r"(?<!\d)971(?:5\d{8}|\d{8})(?!\d)"),
 ]
-_KEY_NAME = (r"(?:\b\w*(?:token|api[_-]?key|password|passwd|pwd|secret(?:[_-]?key)?|private[_-]?key|"
-             r"authorization|session[_-]?id|jsessionid)|\bsid|"
-             r"\bpass(?![ \t]*:[ \t]*(?:\d|true\b|false\b|null\b)))")
+_CARD = re.compile(  # in one piece or as it is printed on the card; an expiry date or a full stop may follow
+    r"(?<!\w)(?<!\d\.)(?:\d{15,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{4}(?:\1\d{3})?|\d{4}([ -])\d{6}\2\d{5})(?!\w|\.\d)")
+_CODE_WORDS = ("otp", "verification", "activation", "one-time", "one time", "رمز", "كود")
+_ONE_TIME_CODE = re.compile(
+    r"(?P<key>(?:\botp\b|(?:verification|activation|one[- ]time) (?:code|password)|رمز|كود)[^\d\n]{0,15})(?<!\d)\d{4,8}(?!\d)", re.I)
+
+# The name of a secret. A search starts at the word itself and not at the start of the name that holds it: `accessToken`
+# is found at `Token`, and what stands before it stays where it is.
+_SECRET = (r"(?:token|api[_-]?key|password|passwd|pwd|secret(?:[_-]?key)?|private[_-]?key|authorization|session[_-]?id|jsessionid)")
+_WHOLE_WORD = (r"(?:\bsid|\b(?:msisdn|otp|pin(?:[_-]?code)?|passcode|cvv2?|cvc)|"
+               r"\bpass(?![ \t]*:[ \t]*(?:\d|true\b|false\b|null\b)))")
+_KEY_WORDS = ("token", "api", "pass", "pwd", "secret", "private", "authori", "session", "sid", "msisdn", "otp", "pin", "cvv", "cvc")
+_KEY_START = r"(?:" + _SECRET + r"|" + _WHOLE_WORD + r")"
+_KEY_NAME = r"(?:\b\w*" + _SECRET + r"|" + _WHOLE_WORD + r")"  # the whole name, for where a value must stop before it
 # the key, its (possibly escaped) closing quote, the separator
-_NAME_SEP_NO_BLANKS = _KEY_NAME + r"(?:\\?[\"'])?[ \t]*[:=]"
+_NAME_SEP_NO_BLANKS = _KEY_START + r"(?:\\?[\"'])?[ \t]*[:=]"
 _KEY_SEP = _NAME_SEP_NO_BLANKS + r"[ \t]*"
+_ANY_KEY = re.compile(_NAME_SEP_NO_BLANKS, re.I)  # the gate of the passes for a key and its value: each starts with it
 # a value in quotes: up to the matching quote (an escaped character inside does not
 # end it) or, when the quote never closes, to the end of the line
 _QUOTED_VALUES = [
@@ -75,7 +95,7 @@ _VALUE_CHAR = r"(?:[^\s\"'&,;})\]\\]|\\(?![\"']))"
 # no secret is left)
 _KEY_THEN_VALUE = re.compile(
     r"(?P<key>" + _NAME_SEP_NO_BLANKS + _ALREADY + r"[ \t]*(?:[\[(][ \t]*)?(?:\\?[\"'])?"
-    r"(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)(?:" + _KEY_AHEAD + r"[ \t]*)*" + _VALUE_CHAR + r"(?:(?!" + _KEY_AHEAD + r")" + _VALUE_CHAR + r")*", re.I)
+    r"(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)(?:" + _KEY_AHEAD + r"[ \t]*(?:(?:Bearer|Basic|Token|Digest)[ \t]+)?)*" + _VALUE_CHAR + r"(?:(?!" + _KEY_AHEAD + r")" + _VALUE_CHAR + r")*", re.I)
 
 
 _QUOTE_THEN_SEP = re.compile(r"[\"'][ \t]*[:=]")
@@ -120,23 +140,74 @@ def _redact_key_path(match):
     return match.group("key") + REDACTED + tail
 
 
+def _hide_card(match):
+    """The number, hidden when its check digit is right (Luhn): about 1 in 10 other numbers of that length pass too."""
+    digits = [int(c) for c in match.group(0) if c.isdigit()][::-1]
+    total = sum(digits[0::2]) + sum(sum(divmod(2 * digit, 10)) for digit in digits[1::2])
+    return match.group(0) if total % 10 else REDACTED
+
+
+def _keep_key(match):
+    return match.group("key") + REDACTED
+
+
 def redact(text, extra_patterns=()):
     """Replace secret-looking parts with <redacted>. The profile's patterns are added.
 
-    The order: cookie and digest, quoted values, a secret key's path value, key and value, whole tokens,
-    the profile's `extra_patterns`, then the path mask. So a profile pattern sees the path as logged, never
+    The order: cookie and digest, quoted values, a secret key's path value, key and value, one-time codes, whole tokens
+    and numbers, the profile's `extra_patterns`, then the path mask. So a profile pattern sees the path as logged, never
     `<path>`."""
-    out = _COOKIE_TO_END.sub(lambda m: m.group("key") + REDACTED, text)
-    out = _DIGEST_TO_END.sub(lambda m: m.group("key") + REDACTED, out)
-    for quoted in _QUOTED_VALUES:
-        out = quoted.sub(_redact_quoted, out)
-    out = _KEY_THEN_PATH.sub(_redact_key_path, out)
-    out = _KEY_THEN_VALUE.sub(_redact_value, out)
-    for pattern in _REPLACED_WHOLE:
-        out = pattern.sub(REDACTED, out)
+    # the patterns ignore case as `re` does: a Turkish dotless i and a long s count as i and s
+    out, low = text, text.casefold().replace("\u0131", "i").replace("\u0307", "")
+    if "cookie" in low:
+        out = _COOKIE_TO_END.sub(_keep_key, out)
+    if "digest" in low:
+        out = _DIGEST_TO_END.sub(_keep_key, out)
+    if any(word in low for word in _KEY_WORDS) and _ANY_KEY.search(out):
+        for quoted in _QUOTED_VALUES:
+            out = quoted.sub(_redact_quoted, out)
+        out = _KEY_THEN_PATH.sub(_redact_key_path, out)
+        out = _KEY_THEN_VALUE.sub(_redact_value, out)
+    if any(word in low for word in _CODE_WORDS):
+        out = _ONE_TIME_CODE.sub(_keep_key, out)
+    if "bearer" in low:
+        out = _BEARER.sub(REDACTED, out)
+    if "eyJ" in out:
+        out = _JWT.sub(REDACTED, out)
+    if "@" in out or "%40" in out:
+        out = _EMAIL.sub(REDACTED, out)
+    if "+" in out:
+        out = _PLUS_NUMBER.sub(REDACTED, out)
+    if _LONG_NUMBER.search(out):
+        for number in _NUMBERS:
+            out = number.sub(REDACTED, out)
+        out = _CARD.sub(_hide_card, out)
     for pattern in extra_patterns or ():
         out = re.sub(pattern, REDACTED, out)
-    return _APP_PATH.sub(_mask_path, out)
+    if "/data/" in out or "/storage/" in out or "/sdcard/" in out:
+        out = _APP_PATH.sub(_mask_path, out)
+    return out
+
+
+# What a UI dump says about the shape of the screen: never about the person. Every other attribute is redacted.
+_TREE_SHAPE = frozenset((
+    "index", "class", "package", "checkable", "checked", "clickable", "enabled", "focusable", "focused",
+    "scrollable", "long-clickable", "password", "selected", "bounds", "rotation", "drawing-order", "visible-to-user"))
+
+
+def redact_tree(xml, extra_patterns=()) -> Optional[str]:
+    """A `uiautomator dump` with its texts redacted, still a tree that can be read; None when `xml` is not one."""
+    try:
+        root = ElementTree.fromstring((xml or "").strip().encode("utf-8"))
+    except (ElementTree.ParseError, ValueError, RecursionError):  # ValueError: a lone surrogate cannot be encoded
+        return None
+    for node in root.iter():
+        for name, value in node.attrib.items():
+            if name not in _TREE_SHAPE:
+                node.set(name, redact(value, extra_patterns))
+        if node.get("password") == "true":
+            node.set("text", REDACTED)
+    return ElementTree.tostring(root, encoding="unicode")
 
 
 def redaction_note():
@@ -144,22 +215,17 @@ def redaction_note():
             "private: it is not safe to share as it is.")
 
 
-def _parse(line):
-    return _LINE.match(line)
-
-
-def _package_in(text, package):
-    return re.search(r"(?<![\w.])" + re.escape(package) + r"(?![\w-]|\.\w)", text) is not None
+@functools.lru_cache(maxsize=8)
+def _name_of(package):
+    return re.compile(r"(?<![\w.])" + re.escape(package) + r"(?![\w-]|\.\w)")
 
 
 def keep_line(line, app_pids, package):
     """Keep the app's own lines and the system's lines about the app; drop the rest."""
-    m = _parse(line)
-    if not m:
+    line = parse(line)
+    if line is None:
         return False
-    if int(m.group("pid")) in {int(p) for p in app_pids}:
-        return True
-    return m.group("tag") in SYSTEM_TAGS and _package_in(m.group("msg"), package)
+    return line.pid in app_pids or (line.tag in SYSTEM_TAGS and _name_of(package).search(line.msg) is not None)
 
 
 def is_http_tag(tag, http_tags=HTTP_TAGS):
@@ -167,38 +233,29 @@ def is_http_tag(tag, http_tags=HTTP_TAGS):
 
     The match is a substring: a short custom tag such as `net` also matches `NetworkAnalytics`.
     """
-    return any(t.lower() in tag.lower() for t in http_tags)
+    low = tag.lower()
+    return any(name.lower() in low for name in http_tags)
+
+
+_URL = re.compile(r"(?:\w+://)?(?:[^/?#]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?")
 
 
 def reduce_http(line, patterns):
     """Method, host, path (query names only), status, ms; None for anything else."""
-    m = _parse(line)
-    if not m:
+    line = parse(line)
+    if line is None:
         return None
-    msg = m.group("msg")
-    request = re.search(patterns["request"], msg)
-    response = None if request else re.search(patterns["response"], msg)
-    found = request or response
-    if not found:
+    found = re.search(patterns["request"], line.msg) or re.search(patterns["response"], line.msg)
+    url = _URL.match(found["url"]) if found else None
+    if url is None:
         return None
     groups = found.groupdict()
-    url = re.match(r"(?:\w+://)?(?:[^/?#]*@)?(?P<host>[^/:?#]+)(?::\d+)?(?P<path>[^?#]*)(?:\?(?P<query>[^#]*))?",
-                   groups["url"])
-    if not url:
-        return None
-    path = url.group("path") or "/"
-    if url.group("query") is not None:
-        names = [p.split("=", 1)[0] for p in url.group("query").split("&") if "=" in p]
-        path += "?" + "&".join(names)
-    status = groups.get("status")
-    ms = groups.get("ms")
-    return {
-        "method": groups.get("method"),
-        "host": url.group("host"),
-        "path": path,
-        "status": int(status) if status else None,
-        "ms": int(ms) if ms else None,
-    }
+    path = url["path"] or "/"
+    if url["query"] is not None:
+        path += "?" + "&".join(part.split("=", 1)[0] for part in url["query"].split("&") if "=" in part)
+    status, ms = groups.get("status"), groups.get("ms")
+    return {"method": groups.get("method"), "host": url["host"], "path": path,
+            "status": int(status) if status else None, "ms": int(ms) if ms else None}
 
 
 def format_http(reduced):
@@ -211,13 +268,12 @@ def format_http(reduced):
     return text
 
 
-def evidence_line(line, app_pids, package, patterns, extra_patterns=(), http_tags=HTTP_TAGS):
-    """What may be stored for one log line: reduced HTTP, redacted text, or None."""
-    if not keep_line(line, app_pids, package):
+def evidence_text(line, patterns, extra_patterns=(), http_tags=HTTP_TAGS):
+    """What may be stored of a line of the app: reduced HTTP, redacted text, or None (what else an HTTP client logs)."""
+    line = parse(line)
+    if line is None:
         return None
     reduced = reduce_http(line, patterns)
     if reduced:
         return redact(format_http(reduced), extra_patterns)
-    if is_http_tag(_parse(line).group("tag"), http_tags):
-        return None
-    return redact(line, extra_patterns)
+    return None if is_http_tag(line.tag, http_tags) else redact(line.text, extra_patterns)

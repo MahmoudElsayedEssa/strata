@@ -2,8 +2,10 @@
   "name": "rotate",
   "description": "Taps with rotation and large-screen switches.",
   "noTap": false,
-  "events": 600,
-  "burst": 60,
+  "aim": "elements",
+  "tapsPerStep": 1,
+  "events": 240,
+  "burst": 30,
   "throttleMs": 250,
   "mix": {
     "tap": 60,

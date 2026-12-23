@@ -6,8 +6,7 @@ from strata.adb import DeviceTimeout
 from strata.device import AppFacts
 from strata.errors import Refused
 from strata.journal import Journal
-from strata.ready import (after_logout, keep_screen_on, on_login_screen, refuse_if_locked, screen_locked,
-                          wait_for_unlock)
+from strata.ready import (after_logout, hold_settings, on_login_screen, refuse_if_locked, screen_locked)
 from tests.fakes import FakeDevice
 
 WRITTEN = Path(__file__).parent / "fixtures" / "device" / "written"
@@ -59,31 +58,33 @@ class ReadyTest(unittest.TestCase):
         self.device.answers[LOCK] = window("unlocked")
         refuse_if_locked(self.device)
 
-    def test_lock_mid_run_waits_up_to_60_seconds(self):
-        def state():
-            self.device.answers[LOCK] = window("unlocked" if self.clock.now >= 30 else "locked")
-        self.device.on(LOCK, state)
-        self.assertTrue(wait_for_unlock(self.device, self.clock, self.clock.sleep))
-        self.assertGreaterEqual(self.clock.now, 30)
-        self.assertLess(self.clock.now, 60)
-        self.clock.now = 0.0
-        self.device.on(LOCK, lambda: self.device.answers.update({LOCK: window("locked")}))
-        self.assertFalse(wait_for_unlock(self.device, self.clock, self.clock.sleep))
-        self.assertEqual(self.clock.now, 60.0)
-        self.assertTrue(wait_for_unlock(self.device, self.clock, self.clock.sleep, limit=0) is False)
-
     def test_screen_timeout_is_raised_through_the_journal(self):
         self.device.settings["system screen_off_timeout"] = "60000"
         journal = Journal(self.device, "phone-1", self.folder)
         seen = {}
         self.device.on("settings put system screen_off_timeout 1800000",
                        lambda: seen.update(entries=[e.key for e in journal.pending()]))
-        change = keep_screen_on(journal)
-        self.assertEqual(seen["entries"], ["settings system screen_off_timeout"])
+        change = hold_settings(journal)
+        self.assertEqual(seen["entries"], [
+            "settings system accelerometer_rotation", "settings system user_rotation", "settings system accelerometer_rotation_inner",
+            "settings system user_rotation_inner", "settings system screen_off_timeout"])
         self.assertEqual((change.original, change.now, change.took), ("60000", "1800000", True))
         self.assertEqual(journal.restore(), [])
         self.assertEqual(self.device.settings["system screen_off_timeout"], "60000")
         self.assertIn("settings put system screen_off_timeout 60000", self.device.log)
+
+    def test_the_auto_rotate_that_monkey_turns_on_goes_back_to_what_it_was(self):
+        for name, before in (("accelerometer_rotation", "0"), ("accelerometer_rotation", None),  # None: never set on this device
+                             ("accelerometer_rotation_inner", "0")):  # the second copy that Xiaomi keeps
+            name = "system " + name
+            device = FakeDevice(settings={"system screen_off_timeout": "60000", **({name: before} if before else {})})
+            with tempfile.TemporaryDirectory() as folder:
+                journal = Journal(device, "s1", Path(folder))
+                hold_settings(journal)
+                device.shell("settings put %s 1" % name)  # what Monkey does each time it ends
+                hold_settings(journal)  # after a recovery or another test: the value Monkey left is not taken for the original
+                self.assertEqual(journal.restore(), [])
+            self.assertEqual(device.settings.get(name), before)
 
     def test_login_screen_is_recognised_by_profile_activity_names(self):
         self.assertTrue(on_login_screen("com.etisalat.view.login.LoginActivity", PROFILE))

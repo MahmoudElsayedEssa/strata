@@ -1,5 +1,6 @@
 """What the device and the app are. Reads only: no command here changes the device (FR-S4)."""
 import re
+import shlex
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -9,9 +10,23 @@ MIN_API = 26
 LAUNCHER_QUERY = "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER {}"
 
 
+SERIAL_COMMAND = "getprop ro.serialno"
+_NO_SERIAL = ("", "unknown", "0123456789ABCDEF")  # what a device without a number of its own says
+
+
+def device_key(serial: str, own: str) -> str:
+    """The name of a device in Strata's files (lock, journal, consent): its own number, `ro.serialno`, so that one phone
+    is one device over a cable and over the network; the adb serial when it has none that tells it apart."""
+    own = (own or "").strip()
+    if serial.startswith("emulator-") or own in _NO_SERIAL or own.upper().startswith("EMULATOR") or len(set(own)) == 1:
+        return serial
+    return own
+
+
 @dataclass
 class DeviceFacts:
     serial: str
+    key: str = ""  # see `device_key`; the serial when it is not given
     model: str = ""
     manufacturer: str = ""
     android: str = ""
@@ -27,6 +42,9 @@ class DeviceFacts:
     network_adb: bool = False
     telephony: bool = False
 
+    def __post_init__(self):
+        self.key = self.key or self.serial
+
 
 @dataclass
 class AppFacts:
@@ -39,7 +57,7 @@ class AppFacts:
 
     @property
     def launch_command(self) -> str:
-        return f"am start -W -n {self.launcher}"
+        return f"am start -W -n {shlex.quote(self.launcher)}"
 
 
 def _props(text: str) -> dict:
@@ -69,6 +87,7 @@ def read_facts(device, serial: str) -> DeviceFacts:
     features = device.shell("pm list features")
     return DeviceFacts(
         serial=serial,
+        key=device_key(serial, props.get("ro.serialno", "")),
         model=props.get("ro.product.model", ""),
         manufacturer=props.get("ro.product.manufacturer", ""),
         android=props.get("ro.build.version.release", ""),

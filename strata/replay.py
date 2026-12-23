@@ -14,7 +14,6 @@ from . import (backend as hosts, device, events, findings, manifest as manifests
                runfolder)
 from .errors import Refused
 
-TARGET = re.compile(r"^(F-[0-9]{4,}|t[0-9]+)$")
 MANIFEST = manifests.FILE_NAME
 
 NO_TAP_MIN_DRAG_PX = 100  # a shorter drag is a tap (`events._scroll` is at least 40% of the area tall)
@@ -38,7 +37,7 @@ Replay = collections.namedtuple("Replay", "run_folder results test_id finding ma
 
 def load(root, target, run_ref):
     """The `Replay` of `target` (`F-NNNN` or `tN`) in run `run_ref` under `root`; `Refused` when it cannot be found."""
-    if not isinstance(target, str) or not TARGET.fullmatch(target):
+    if not isinstance(target, str) or not findings.TARGET.fullmatch(target):
         raise Refused("%r is not something to replay: give a finding such as F-0003 or a test such as t2." % (target,))
     run_folder = runfolder.find_run(root, run_ref)
     results = runfolder.read_json(run_folder / runfolder.RESULTS)
@@ -54,7 +53,7 @@ def load(root, target, run_ref):
             raise Refused("Run %s has no finding %s." % (run_ref, target))
         first = finding.get("first")
         test_id = first.get("test") if isinstance(first, dict) else None
-        if not isinstance(test_id, str) or not TARGET.fullmatch(test_id) or test_id.startswith("F-"):
+        if not isinstance(test_id, str) or not findings.TARGET.fullmatch(test_id) or test_id.startswith("F-"):
             raise Refused("Finding %s does not say which test showed it first, so it cannot be replayed." % target)
     else:
         test_id = target
@@ -216,6 +215,8 @@ def _check_events(path, no_tap, recipe, longest):
                       % (path, first + len(parts) - 1, parts[-1][:60]))
     count, off_screen = 0, None
     sent = {kind for kind, weight in events._weights(recipe) if weight > 0}
+    if recipe.get("coverage") is True:
+        sent.add("scroll")  # what such a test sends when each button in view had its tap
     for k, line in enumerate(parts[:-1], first):
         if MARKER.fullmatch(line) or line == events.STEP_MARK:
             continue

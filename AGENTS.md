@@ -1,12 +1,13 @@
 # Strata agent guide
 
-For every agent: Codex and Copilot read this file, Claude Code through `CLAUDE.md`, Gemini CLI through `.gemini/settings.json`. Keep it under 4 KB. Read a guide below when your work needs it, not before.
+For every agent: Codex and Copilot read this file, Claude Code through `CLAUDE.md`, Gemini CLI through `.gemini/settings.json`. Keep this text under 4 KB. Read a guide when you need it, not before.
 
 ## Start
 
-- Read `STATE.md`, then your task file `tasks/T-NNN-*.md`. Keep its Log current and write a Handoff before you stop.
-- Search before reading: find the place, then read only the lines you need. A lookup that needs many reads goes to a cheap scout.
-- Spend context where it buys something, also when a request does not say how: a new topic gets a new session; work moves between agents through files (Contract, Handoff, receipt), not chat; a change is reviewed by an agent that did not write it; a new task or a request with two readings is restated and confirmed before work starts (`docs/autopilot.md#intent-build-what-was-asked`). The formula: `docs/autopilot.md#routing-who-does-what`.
+- Read `STATE.md`, then your task file `tasks/T-NNN-*.md`. Keep its Log current; write a Handoff before you stop.
+- Search first, then read only the lines you need.
+- **Any code change, also when the request does not mention quality:** read `docs/guides/quality.md` first, cover the areas it touches (design, growth, failures, security, speed) and name them in one closing line. That guide says which gaps stop a step; the rest is advice.
+- Also when a request does not say how: a new topic gets a new session; work moves between agents through files, not chat; a change is reviewed by an agent that did not write it; a new task or a request with two readings is restated and confirmed first (`docs/autopilot.md#intent-build-what-was-asked`). Who does what: `docs/autopilot.md#routing-who-does-what`.
 
 ## The product
 
@@ -15,6 +16,10 @@ For every agent: Codex and Copilot read this file, Claude Code through `CLAUDE.m
 - Every device change goes through the recovery journal (read, save, apply, verify, restore, verify).
 - macOS, Windows, Linux; Python 3.9+; devices API 26+.
 - One engine, three faces: command line (`--json`), web page (`strata ui`), files in `strata-runs/`.
+- Real target: a phone or emulator over `adb`, with a debuggable app open.
+- Size to plan for (proposed 2026-12-22, owner to confirm): 1,000 stored runs; 1,000 events a test; a log that never pauses.
+- Speed (proposed, owner to confirm): `history` and the web page answer within 1 s at 1,000 runs; device reads only at burst boundaries.
+- Private: logs, screens, UI trees and run folders show a logged-in account. Only the person who ran it sees them; phone numbers, emails, cards, codes and tokens never reach a report.
 - Repo map: `strata/` tool, `tests/` tests (`tests/fixtures/` recorded device output), `profiles/` per-app settings, `docs/`, `tasks/`.
 - Branches: `main` only; agent state lives there (`scripts/agent/config.sh`).
 
@@ -28,12 +33,13 @@ For every agent: Codex and Copilot read this file, Claude Code through `CLAUDE.m
 
 ## Only with the product owner's yes in chat
 
-Merging into or committing on a protected branch; pushing; opening a PR; deploying; touching servers, databases or secrets; deleting a folder recursively (one such delete wiped sibling worktrees); running Strata on a production or unknown backend, or with `--yes` on a real phone. Git hooks and the Claude shell guard hold agents to this; after a yes, prefix that one command with `AGENT_ALLOW_PUSH=1`, `AGENT_ALLOW_PROTECTED=1` or `AGENT_ALLOW_DELETE=1`. Secrets never go in code, logs, tests, docs, chat or URLs.
+Merging into or committing on a protected branch; pushing; opening a PR; deploying; touching servers, databases or secrets; deleting a folder recursively; running Strata on a production or unknown backend, or with `--yes` on a real phone. Git hooks and the shell guard hold agents to this; after a yes, prefix that one command with `AGENT_ALLOW_PUSH=1`, `AGENT_ALLOW_PROTECTED=1` or `AGENT_ALLOW_DELETE=1`. Secrets never go in code, logs, tests, docs, chat or URLs.
 
 ## Guides
 
 | When you are | Read |
 |---|---|
+| Changing any code | `docs/guides/quality.md` |
 | Planning a task or a fix | `docs/guides/planning.md` |
 | Writing tests | `docs/guides/testing.md` |
 | Writing code | `docs/guides/code.md` |
@@ -43,18 +49,20 @@ Merging into or committing on a protected branch; pushing; opening a PR; deployi
 
 ## Done
 
-Run `sh scripts/agent/gate.sh <base-branch>` and quote `build/agent-receipt.md`: tests run, failures, notes for the reviewer. (A builder in the step pipeline does not: it runs only its own tests and the verifier runs the gate, `docs/autopilot.md#who-runs-the-tests`.) Say where the change is: branch, merged or deployed. A UI change also needs screenshots in every supported language.
+Run `sh scripts/agent/gate.sh <base-branch>` and quote `build/agent-receipt.md`: tests run, failures, notes for the reviewer. Green tests prove the Contract, not the product: say working or fixed only for what ran on the real target (the receipt's Real run line); otherwise "tests pass, not run for real". (A pipeline builder runs only its own tests: `docs/autopilot.md#who-runs-the-tests`.) Say where the change is: branch, merged or deployed. A UI change also needs screenshots in every supported language.
 
 ## Commands
 
 | What | Command |
 |---|---|
-| Set up a clone (git guards) | `sh scripts/agent/setup.sh` |
+| Set up a clone | `sh scripts/agent/setup.sh` |
 | Gate | `sh scripts/agent/gate.sh <base-branch>` |
+| Real run | `sh scripts/agent/real-run.sh` |
 | Self-check of the gate | `sh scripts/agent/gate-selftest.sh` |
 | Self-check of the shell guard | `sh .claude/hooks/guard-bash.sh --check` |
 | Task board | `sh scripts/agent/board.sh` |
-| Token usage and estimated cost by model, session and step | `python scripts/agent/usage.py` |
+| Token usage and estimated cost | `python scripts/agent/usage.py` |
+| Archive merged steps | `python3 scripts/agent/archive-task.py tasks/<file> --handoff` |
 | Push a protected branch (after a yes) | `AGENT_ALLOW_PUSH=1 sh scripts/agent/push.sh <branch>` |
 | Tests (standard library `unittest`, nothing to install) | `python3 -m unittest discover -s tests -t .` |
 | Run Strata | `python3 -m strata <command>` |

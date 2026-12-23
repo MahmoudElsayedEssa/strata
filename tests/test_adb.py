@@ -4,8 +4,10 @@ import subprocess
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from strata.adb import Adb, AdbNotFound, DeviceTimeout, NoDevice, SeveralDevices, choose_device, find_adb, parse_devices
+from strata.adb import (OWN_GROUP, Adb, AdbNotFound, DeviceError, DeviceLost, DeviceTimeout, NoDevice, SeveralDevices, choose_device,
+                        find_adb, parse_devices)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "adb"
 
@@ -55,24 +57,131 @@ class ChooseDeviceTest(unittest.TestCase):
             choose_device(parse_devices(listing("devices-one.txt")), "emulator-5554")
 
 
+def local_shell(calls=None):
+    """`popen` for `Adb`: this computer's `sh` in place of `adb shell`, so the framing meets a real shell."""
+    def popen(argv, **options):
+        if calls is not None:
+            calls.append(argv)
+        return subprocess.Popen(["/bin/sh"], **options)
+    return popen
+
+
+@unittest.skipUnless(os.path.exists("/bin/sh"), "needs a POSIX shell")
 class ShellTest(unittest.TestCase):
-    def test_shell_timeout_becomes_device_timeout(self):
-        def hung(args, **kwargs):
-            raise subprocess.TimeoutExpired(args, kwargs.get("timeout"))
-        adb = Adb("/usr/local/bin/adb", "phone-1", run=hung)
-        with self.assertRaises(DeviceTimeout) as caught:
-            adb.shell("dumpsys meminfo com.example", timeout=5)
-        self.assertIn("dumpsys meminfo com.example", str(caught.exception))
+    def adb(self, popen=None, calls=None):
+        adb = Adb("/usr/local/bin/adb", "phone-1", popen=popen or local_shell(calls))
+        self.addCleanup(adb.close)
+        return adb
 
-    def test_shell_returns_trimmed_output_for_the_chosen_serial(self):
+    def test_the_output_is_trimmed_and_the_errors_are_left_out(self):
+        self.assertEqual(self.adb().shell("echo ' 1.0 '; echo oops >&2"), "1.0")
+
+    def test_many_commands_use_one_open_shell_of_the_chosen_serial(self):
         calls = []
+        adb = self.adb(calls=calls)
+        self.assertEqual([adb.shell("echo %d" % n) for n in range(20)], [str(n) for n in range(20)])
+        self.assertEqual(calls, [["/usr/local/bin/adb", "-s", "phone-1", "shell", "-T"]])
 
-        def ok(args, **kwargs):
-            calls.append(args)
-            return subprocess.CompletedProcess(args, 0, stdout=b"1.0\r\n", stderr=b"")
-        adb = Adb("/usr/local/bin/adb", "phone-1", run=ok)
-        self.assertEqual(adb.shell("settings get system font_scale"), "1.0")
-        self.assertEqual(calls[0], ["/usr/local/bin/adb", "-s", "phone-1", "shell", "settings get system font_scale"])
+    def test_a_command_with_no_output_answers_an_empty_text(self):
+        self.assertEqual(self.adb().shell("true"), "")
+
+    def test_a_command_that_fails_is_still_an_answer(self):
+        adb = self.adb()
+        self.assertEqual(adb.shell("echo before; false"), "before")
+        self.assertEqual(adb.shell("no-such-command-here"), "")
+        self.assertEqual(adb.shell("echo still here"), "still here")
+
+    def test_a_command_of_many_lines_and_output_without_a_last_newline(self):
+        script = "cat <<'EOF'\none $HOME `x`\n  two\nEOF"
+        adb = self.adb()
+        self.assertEqual(adb.shell(script), "one $HOME `x`\n  two")
+        self.assertEqual(adb.shell("printf 'no newline'"), "no newline")
+
+    def test_a_command_cannot_read_the_commands_after_it(self):
+        adb = self.adb()
+        self.assertEqual(adb.shell("cat; echo read"), "read")
+        self.assertEqual(adb.shell("echo next"), "next")
+
+    def test_large_output_and_other_languages_come_through_whole(self):
+        adb = self.adb()
+        self.assertEqual(len(adb.shell("i=0; while [ $i -lt 3000 ]; do echo 0123456789012345678901234567890123456789; i=$((i+1)); done")), 3000 * 41 - 1)
+        self.assertEqual(adb.shell("echo '\u062a\u0623\u0643\u064a\u062f'"), "\u062a\u0623\u0643\u064a\u062f")
+
+    def test_a_shell_that_ends_during_a_command_is_device_lost_not_an_empty_answer(self):
+        adb = self.adb()
+        for command in ("exit 0", "echo half; exit 0", "kill -9 $$"):
+            with self.subTest(command=command), self.assertRaises(DeviceLost) as caught:
+                adb.shell(command)
+            self.assertIn("phone-1", str(caught.exception))
+        self.assertEqual(adb.shell("echo back"), "back")  # the next command opens a new one
+
+    def test_a_device_that_cannot_be_reached_says_what_adb_said(self):
+        def refused(argv, **options):
+            return subprocess.Popen(["/bin/sh", "-c", "echo \"error: device 'phone-1' not found\" >&2; exit 1"], **options)
+        with self.assertRaises(DeviceLost) as caught:
+            self.adb(popen=refused).shell("settings get system font_scale")
+        self.assertIn("error: device 'phone-1' not found", str(caught.exception))
+        self.assertIn("settings get system font_scale", str(caught.exception))
+
+    def test_a_connection_that_ended_between_two_commands_is_opened_again(self):
+        opened = []
+
+        def popen(argv, **options):
+            opened.append(subprocess.Popen(["/bin/sh"], **options))
+            return opened[-1]
+        adb = self.adb(popen=popen)
+        adb.shell("echo one")
+        opened[0].kill()  # nobody was using it: no answer is lost
+        opened[0].wait()
+        self.assertEqual(adb.shell("echo two"), "two")
+        self.assertEqual(len(opened), 2)
+
+    def test_no_answer_in_time_is_a_timeout_and_the_next_command_is_not_confused_by_it(self):
+        adb = self.adb()
+        with self.assertRaises(DeviceTimeout) as caught:
+            adb.shell("echo early; sleep 5; echo late", timeout=0.3)
+        self.assertIn("within 0.3 s", str(caught.exception))
+        self.assertEqual(adb.shell("echo next"), "next")
+
+    def test_a_long_command_is_named_by_its_first_line(self):
+        with self.assertRaises(DeviceTimeout) as caught:
+            self.adb().shell("cat > /dev/null <<'EOF'\nTap(1,2)\nEOF\nsleep 5", timeout=0.2)
+        self.assertNotIn("Tap(1,2)", str(caught.exception))
+
+    def test_two_threads_each_get_their_own_answer(self):
+        adb = self.adb()
+        slow = []
+        thread = threading.Thread(target=lambda: slow.append(adb.shell("sleep 0.4; echo slow")))
+        thread.start()
+        self.assertEqual([adb.shell("echo %d" % n) for n in range(5)], list("01234"))
+        self.assertEqual(slow, [])  # the quick ones did not wait for it
+        thread.join(5)
+        self.assertEqual(slow, ["slow"])
+
+    def test_an_interrupted_command_gives_its_shell_to_nobody(self):
+        adb = self.adb()
+        adb.shell("echo warm")
+        shell = adb._idle[0]
+        shell._chunks.get = mock.Mock(side_effect=KeyboardInterrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            adb.shell("echo x")
+        self.assertEqual(adb._idle, [])
+        self.assertEqual(adb.shell("echo again"), "again")
+
+    def test_close_ends_the_open_shells(self):
+        opened = []
+
+        def popen(argv, **options):
+            opened.append(subprocess.Popen(["/bin/sh"], **options))
+            return opened[-1]
+        adb = self.adb(popen=popen)
+        adb.shell("true")
+        adb.close()
+        self.assertIsNotNone(opened[0].poll())
+
+    def test_a_lost_device_is_not_a_timeout_and_both_are_device_errors(self):
+        self.assertTrue(issubclass(DeviceLost, DeviceError) and issubclass(DeviceTimeout, DeviceError))
+        self.assertFalse(issubclass(DeviceLost, DeviceTimeout))
 
 
 class ExecOutTest(unittest.TestCase):
@@ -94,6 +203,15 @@ class ExecOutTest(unittest.TestCase):
         with self.assertRaises(DeviceTimeout) as caught:
             adb.exec_out("screencap", timeout=5)
         self.assertIn("screencap", str(caught.exception))
+
+
+    def test_a_failed_connection_is_device_lost_not_an_empty_picture(self):
+        def lost(args, **kwargs):
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"error: device offline\n")
+        for call in (lambda adb: adb.exec_out("screencap"), lambda adb: adb.emu("avd name")):
+            with self.assertRaises(DeviceLost) as caught:
+                call(Adb("/usr/local/bin/adb", "phone-1", run=lost))
+            self.assertIn("error: device offline", str(caught.exception))
 
 
 class EmuTest(unittest.TestCase):
@@ -172,7 +290,22 @@ class StreamTest(unittest.TestCase):
         adb.stream("logcat -v threadtime")
         args, kwargs = calls[0]
         self.assertEqual(args, ["/usr/local/bin/adb", "-s", "phone-1", "shell", "logcat -v threadtime"])
-        self.assertEqual(kwargs, {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE})
+        self.assertEqual(kwargs, {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **OWN_GROUP})
+
+    def test_every_adb_has_a_group_of_its_own(self):
+        """Ctrl-C in a terminal goes to every program of its group; Strata still needs adb then, to put the phone back."""
+        seen = []
+
+        def start(args, **options):
+            seen.append(options)
+            raise OSError("not started")
+        adb = Adb("/usr/local/bin/adb", "phone-1", popen=start, run=start)
+        for call in (lambda: adb.shell("true"), lambda: adb.stream("logcat"), lambda: adb.exec_out("screencap"), lambda: adb.emu("avd name")):
+            with self.assertRaises(OSError):
+                call()
+        self.assertEqual(len(seen), 4)
+        for options in seen:
+            self.assertEqual({name: options.get(name) for name in OWN_GROUP}, OWN_GROUP)
 
     def test_leaving_the_loop_early_does_not_say_the_stream_ended(self):
         process = FakeProcess(b"one\ntwo\nthree\n")
